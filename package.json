@@ -1,6 +1,6 @@
 {
   "name": "view-log",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Fast, read-only desktop SSH & local log viewer with daily grouping, remote grep, stack-to-IDE jump, issue clustering, and live tail",
   "license": "MIT",
   "keywords": [

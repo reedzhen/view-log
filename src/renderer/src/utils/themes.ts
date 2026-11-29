@@ -120,12 +120,19 @@ const LEGACY_THEME_MAP: Record<string, ThemeId> = {
   sage: 'material'
 }
 
+export const DEFAULT_THEME_ID: ThemeId = 'linear'
+export const DEFAULT_THEME_MODE: ThemeMode = 'dark'
+
 export function getThemeOption(id: string | null): ThemeOption {
   const mapped = id && LEGACY_THEME_MAP[id] ? LEGACY_THEME_MAP[id] : id
-  return THEME_OPTIONS.find((t) => t.id === mapped) ?? THEME_OPTIONS[0]
+  return (
+    THEME_OPTIONS.find((t) => t.id === mapped) ??
+    THEME_OPTIONS.find((t) => t.id === DEFAULT_THEME_ID) ??
+    THEME_OPTIONS[0]
+  )
 }
 
 export function normalizeThemeMode(val: string | null): ThemeMode {
   if (val === 'light' || val === 'dark' || val === 'system') return val
-  return 'system'
+  return DEFAULT_THEME_MODE
 }

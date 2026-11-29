@@ -17,6 +17,7 @@ import { ProfileStore, type SecretCipher } from '../src/main/profileStore'
 import { SessionManager } from '../src/main/sessionManager'
 import { KnownHostsStore } from '../src/main/ssh/knownHosts'
 import { RemoteExecCancelledError, SSHConnection } from '../src/main/ssh/sshManager'
+import { getThemeOption, normalizeThemeMode } from '../src/renderer/src/utils/themes'
 
 const tmpDirs: string[] = []
 const cleanupCallbacks: Array<() => Promise<void> | void> = []
@@ -460,5 +461,16 @@ describe('version bumping and release artifact organization', () => {
         installRoots: [optDir]
       })
     ).toBe(toolboxGoland)
+  })
+
+  it('defaults to Linear theme in dark mode while preserving explicit and legacy choices', () => {
+    expect(getThemeOption(null).id).toBe('linear')
+    expect(getThemeOption('non-existent').id).toBe('linear')
+    expect(getThemeOption('absolutely').id).toBe('absolutely')
+    expect(getThemeOption('one-dark').id).toBe('linear')
+    expect(normalizeThemeMode(null)).toBe('dark')
+    expect(normalizeThemeMode('invalid')).toBe('dark')
+    expect(normalizeThemeMode('system')).toBe('system')
+    expect(normalizeThemeMode('light')).toBe('light')
   })
 })

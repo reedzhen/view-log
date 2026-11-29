@@ -130,10 +130,10 @@ export function useAppLayout(syncOverlayDeps: { connected: boolean; homeOpen: bo
       const cs = getComputedStyle(document.documentElement)
       const color =
         cs.getPropertyValue('--vl-surface').trim() ||
-        (resolvedMode === 'dark' ? '#1e222a' : '#f8fafc')
+        (resolvedMode === 'dark' ? '#17181d' : '#edeff5')
       const symbolColor =
         cs.getPropertyValue('--vl-text').trim() ||
-        (resolvedMode === 'dark' ? '#e2e8f0' : '#0f172a')
+        (resolvedMode === 'dark' ? '#eceef2' : '#1c1f29')
       void window.viewLog.syncTitleBarOverlay?.({ color, symbolColor })
     })
     return () => cancelAnimationFrame(rafId)
