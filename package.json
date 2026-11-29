@@ -1,0 +1,62 @@
+{
+  "name": "view-log",
+  "version": "1.0.0",
+  "description": "Fast, read-only desktop SSH & local log viewer with daily grouping, remote grep, stack-to-IDE jump, issue clustering, and live tail",
+  "license": "MIT",
+  "keywords": [
+    "ssh",
+    "log-viewer",
+    "logs",
+    "tail",
+    "electron",
+    "developer-tools"
+  ],
+  "main": "./out/main/index.js",
+  "author": "reedzhen",
+  "homepage": "https://github.com/reedzhen/view-log",
+  "private": true,
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "preview": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "version:patch": "node scripts/bump-version.mjs patch",
+    "version:minor": "node scripts/bump-version.mjs minor",
+    "version:major": "node scripts/bump-version.mjs major",
+    "package:mac": "pnpm build && electron-builder --mac dir --arm64",
+    "package:mac:dmg": "pnpm build && electron-builder --mac dmg --arm64 && node scripts/organize-release.mjs mac",
+    "package:win": "pnpm build && electron-builder --win nsis portable --x64 && node scripts/organize-release.mjs win",
+    "package:win:dir": "pnpm build && electron-builder --win dir --x64",
+    "package:linux": "pnpm build && electron-builder --linux deb AppImage --x64 && node scripts/organize-release.mjs linux",
+    "package:all": "pnpm build && electron-builder --mac dmg --arm64 && electron-builder --win nsis portable --x64 && node scripts/organize-release.mjs all"
+  },
+  "dependencies": {
+    "ssh2": "^1.16.0"
+  },
+  "devDependencies": {
+    "@phosphor-icons/react": "^2.1.10",
+    "@tailwindcss/vite": "^4.1.11",
+    "@types/node": "^22.15.3",
+    "@types/react": "^19.1.4",
+    "@types/react-dom": "^19.1.5",
+    "@types/ssh2": "^1.15.4",
+    "@vitejs/plugin-react": "^4.4.1",
+    "electron": "^35.2.2",
+    "electron-builder": "^26.0.12",
+    "electron-vite": "^3.1.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tailwindcss": "^4.1.11",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "electron",
+      "esbuild"
+    ]
+  }
+}

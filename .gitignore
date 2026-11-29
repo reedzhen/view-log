@@ -1,0 +1,12 @@
+node_modules/
+out/
+dist/
+release/
+.tmp/
+*.log
+*.tsbuildinfo
+.DS_Store
+coverage/
+AGENTS.md
+ROADMAP.md
+goals/

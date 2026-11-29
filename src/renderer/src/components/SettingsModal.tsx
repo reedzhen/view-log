@@ -1,0 +1,477 @@
+import { useEffect, useState } from 'react'
+import {
+  Check,
+  Palette,
+  PlugsConnected,
+  SlidersHorizontal,
+  Sparkle,
+  X
+} from '@phosphor-icons/react'
+import type {
+  DefaultDateRange,
+  IdleDisconnectPolicy,
+  IdleTimeoutMinutes,
+  Locale,
+  McpConfigPatch,
+  McpRuntimeState,
+  ThemeId,
+  ThemeMode
+} from '../../../shared/types'
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence'
+import { useI18n, type MessageKey } from '../i18n'
+import { THEME_OPTIONS, getThemeOption } from '../utils/themes'
+import { McpSettingsPanel } from './McpSettingsPanel'
+import { SwitchToggle } from './SlideOverDrawer'
+
+export type SettingsTab = 'appearance' | 'connection' | 'reading' | 'mcp'
+
+let cachedAppVersion = ''
+
+interface SettingsModalProps {
+  open: boolean
+  initialTab?: SettingsTab
+  theme: ThemeId
+  themeMode: ThemeMode
+  resolvedMode: 'light' | 'dark'
+  idlePolicy: IdleDisconnectPolicy
+  defaultSortOrder: 'asc' | 'desc'
+  defaultDateRange: DefaultDateRange
+  mcpState: McpRuntimeState | null
+  onChangeTheme: (theme: ThemeId) => void
+  onChangeThemeMode: (mode: ThemeMode) => void
+  onUpdateIdlePolicy: (patch: Partial<IdleDisconnectPolicy>) => void
+  onChangeDefaultSortOrder: (order: 'asc' | 'desc') => void
+  onChangeDefaultDateRange: (range: DefaultDateRange) => void
+  onUpdateMcpConfig: (patch: McpConfigPatch) => Promise<void>
+  onRegenerateMcpToken: () => Promise<void>
+  onClose: () => void
+}
+
+const MODE_OPTIONS: { id: ThemeMode; labelKey: MessageKey }[] = [
+  { id: 'system', labelKey: 'titlebar.mode.system' },
+  { id: 'light', labelKey: 'titlebar.mode.light' },
+  { id: 'dark', labelKey: 'titlebar.mode.dark' }
+]
+
+const IDLE_TIMEOUT_OPTIONS: { value: IdleTimeoutMinutes; labelKey: MessageKey }[] = [
+  { value: 5, labelKey: 'settings.idle.5m' },
+  { value: 15, labelKey: 'settings.idle.15m' },
+  { value: 30, labelKey: 'settings.idle.30m' },
+  { value: 60, labelKey: 'settings.idle.60m' },
+  { value: 0, labelKey: 'settings.idle.never' }
+]
+
+const DATE_RANGE_OPTIONS: { value: DefaultDateRange; labelKey: MessageKey }[] = [
+  { value: '7d', labelKey: 'sidebar.range.7d' },
+  { value: '30d', labelKey: 'sidebar.range.30d' },
+  { value: 'all', labelKey: 'sidebar.range.all' }
+]
+
+function ModeThumbnail({ mode }: { mode: ThemeMode }): React.JSX.Element {
+  if (mode === 'system') {
+    return (
+      <div className="flex h-full w-full overflow-hidden rounded-[6px]">
+        <div className="flex h-full w-1/2 flex-col gap-1 bg-[#f4f3ef] p-1.5">
+          <span className="h-1 w-4 rounded bg-[#d2cec4]" />
+          <span className="h-1 w-3 rounded bg-[#dfdcd4]" />
+        </div>
+        <div className="flex h-full w-1/2 flex-col gap-1 bg-[#1e1f23] p-1.5">
+          <span className="h-1 w-4 rounded bg-[#464952]" />
+          <span className="h-1 w-3 rounded bg-[#34363e]" />
+        </div>
+      </div>
+    )
+  }
+  const isLight = mode === 'light'
+  return (
+    <div
+      className={`flex h-full w-full overflow-hidden rounded-[6px] ${
+        isLight ? 'bg-[#f7f6f2]' : 'bg-[#1e1f23]'
+      }`}
+    >
+      <div
+        className={`w-4 border-r p-1 ${
+          isLight ? 'border-[#e4e1d8] bg-[#eeece6]' : 'border-[#2f3138] bg-[#17181c]'
+        }`}
+      >
+        <span className={`block h-1 w-2 rounded ${isLight ? 'bg-[#ccc8bd]' : 'bg-[#3c3f4a]'}`} />
+      </div>
+      <div className="flex flex-1 flex-col gap-1 p-1.5">
+        <span className={`h-1 w-6 rounded ${isLight ? 'bg-[#d6d2c8]' : 'bg-[#3b3e47]'}`} />
+        <span className={`h-1 w-4 rounded ${isLight ? 'bg-[#e2dfd7]' : 'bg-[#2d3038]'}`} />
+      </div>
+    </div>
+  )
+}
+
+function SegmentedPicker<T extends string | number>({
+  colsClass,
+  value,
+  accentActive = false,
+  options,
+  onSelect
+}: {
+  colsClass: string
+  value: T
+  accentActive?: boolean
+  options: Array<{ id: T; label: string; testId: string }>
+  onSelect: (id: T) => void
+}): React.JSX.Element {
+  return (
+    <div
+      className={`inline-grid ${colsClass} gap-1 rounded-lg border border-[var(--vl-border)] bg-[var(--vl-surface)] p-0.5`}
+    >
+      {options.map((opt) => {
+        const active = opt.id === value
+        return (
+          <button
+            key={String(opt.id)}
+            type="button"
+            data-testid={opt.testId}
+            onClick={() => onSelect(opt.id)}
+            className={`rounded-md px-3.5 py-1.5 text-xs transition ${
+              active
+                ? accentActive
+                  ? 'bg-[var(--vl-accent)] font-medium text-[var(--vl-accent-fg)] shadow-2xs'
+                  : 'bg-[var(--vl-bg)] font-medium text-[var(--vl-text)] shadow-2xs'
+                : 'text-[var(--vl-text-muted)] hover:text-[var(--vl-text)]'
+            }`}
+          >
+            {opt.label}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+export function SettingsModal({
+  open,
+  initialTab = 'appearance',
+  theme,
+  themeMode,
+  resolvedMode,
+  idlePolicy,
+  defaultSortOrder,
+  defaultDateRange,
+  mcpState,
+  onChangeTheme,
+  onChangeThemeMode,
+  onUpdateIdlePolicy,
+  onChangeDefaultSortOrder,
+  onChangeDefaultDateRange,
+  onUpdateMcpConfig,
+  onRegenerateMcpToken,
+  onClose
+}: SettingsModalProps): React.JSX.Element | null {
+  const { locale, setLocale, t } = useI18n()
+  const { mounted, visible } = useAnimatedPresence(open, 180)
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab)
+  const [appVersion, setAppVersion] = useState(cachedAppVersion)
+
+  useEffect(() => {
+    if (open) setActiveTab(initialTab)
+  }, [open, initialTab])
+
+  useEffect(() => {
+    if (!open || cachedAppVersion) return
+    let cancelled = false
+    window.viewLog
+      ?.getAppVersion?.()
+      .then((ver) => {
+        const cleaned = typeof ver === 'string' ? ver.trim() : ''
+        if (cleaned) {
+          cachedAppVersion = cleaned
+          if (!cancelled) setAppVersion(cleaned)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [open])
+
+  if (!mounted) return null
+
+  const navItems: { id: SettingsTab; labelKey: MessageKey; Icon: typeof Palette }[] = [
+    { id: 'appearance', labelKey: 'settings.tab.appearance', Icon: Palette },
+    { id: 'connection', labelKey: 'settings.tab.connection', Icon: PlugsConnected },
+    { id: 'reading', labelKey: 'settings.tab.reading', Icon: SlidersHorizontal },
+    { id: 'mcp', labelKey: 'settings.tab.mcp', Icon: Sparkle }
+  ]
+
+  const activeNav = navItems.find((item) => item.id === activeTab) ?? navItems[0]
+  const currentTheme = getThemeOption(theme)
+  const idleEnabled = idlePolicy.timeoutMinutes > 0
+
+  return (
+    <div
+      data-testid="settings-modal"
+      className={`app-no-drag fixed inset-0 z-50 flex items-center justify-center p-4 transition-opacity duration-180 ${
+        visible ? 'bg-black/45 opacity-100' : 'pointer-events-none bg-black/0 opacity-0'
+      }`}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('settings.title')}
+        className={`vl-ease-spring flex h-[560px] max-h-[90vh] w-full max-w-[704px] overflow-hidden rounded-2xl border border-[var(--vl-border)] bg-[var(--vl-bg)] shadow-2xl transition-all duration-180 ${
+          visible ? 'translate-y-0 scale-100 opacity-100' : 'translate-y-2 scale-[0.98] opacity-0'
+        }`}
+      >
+        <aside className="flex w-[168px] shrink-0 flex-col border-r border-[var(--vl-border)] bg-[var(--vl-surface)] p-3">
+          <div className="px-2.5 pt-1 pb-2 text-[11px] font-medium text-[var(--vl-text-dim)]">
+            {t('settings.navGroup')}
+          </div>
+          <nav className="space-y-0.5">
+            {navItems.map(({ id, labelKey, Icon }) => {
+              const active = activeTab === id
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  data-testid={`settings-tab-${id}`}
+                  onClick={() => setActiveTab(id)}
+                  className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition ${
+                    active
+                      ? 'bg-[var(--vl-surface-2)] font-medium text-[var(--vl-text)]'
+                      : 'text-[var(--vl-text-muted)] hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]'
+                  }`}
+                >
+                  <Icon size={15} weight={active ? 'fill' : 'regular'} className="shrink-0 opacity-85" />
+                  <span className="min-w-0 flex-1 truncate">{t(labelKey)}</span>
+                  {id === 'mcp' && mcpState?.running && (
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: 'var(--vl-ctx)' }}
+                    />
+                  )}
+                </button>
+              )
+            })}
+          </nav>
+          {appVersion && (
+            <div
+              data-testid="settings-app-version"
+              className="mt-auto px-2.5 pt-2 font-mono text-[11px] text-[var(--vl-text-dim)] select-all"
+            >
+              ViewLog v{appVersion}
+            </div>
+          )}
+        </aside>
+
+        <div className="flex min-w-0 flex-1 flex-col px-7 py-5">
+          <div className="mb-4 flex shrink-0 items-center justify-between">
+            <h2 className="text-[15px] font-semibold tracking-tight text-[var(--vl-text)]">
+              {t(activeNav.labelKey)}
+            </h2>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t('settings.close')}
+              data-testid="settings-close-btn"
+              className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+            >
+              <X size={15} />
+            </button>
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+            {activeTab === 'appearance' && (
+              <div className="space-y-6">
+                <div>
+                  <div className="mb-2.5 text-xs text-[var(--vl-text-muted)]">
+                    {t('titlebar.mode')}
+                  </div>
+                  <div className="flex items-center gap-3.5">
+                    {MODE_OPTIONS.map(({ id, labelKey }) => {
+                      const active = themeMode === id
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          data-testid={`settings-mode-${id}`}
+                          onClick={() => onChangeThemeMode(id)}
+                          className="group flex flex-col items-center gap-1.5"
+                        >
+                          <div
+                            className="h-11 w-[68px] overflow-hidden rounded-lg p-[1px] transition"
+                            style={{
+                              border: active
+                                ? '2px solid var(--vl-accent)'
+                                : '1px solid var(--vl-border)'
+                            }}
+                          >
+                            <ModeThumbnail mode={id} />
+                          </div>
+                          <span
+                            className={`text-[11px] transition ${
+                              active
+                                ? 'font-medium text-[var(--vl-text)]'
+                                : 'text-[var(--vl-text-muted)] group-hover:text-[var(--vl-text)]'
+                            }`}
+                          >
+                            {t(labelKey)}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-2.5 flex items-center justify-between">
+                    <span className="text-xs text-[var(--vl-text-muted)]">
+                      {t('titlebar.themePalette')}
+                    </span>
+                    <span className="text-xs font-medium text-[var(--vl-text)]">
+                      {currentTheme.name}
+                    </span>
+                  </div>
+                  <div className="flex flex-nowrap items-center justify-between gap-1 px-1.5 py-1.5">
+                    {THEME_OPTIONS.map((opt) => {
+                      const active = opt.id === theme
+                      const swatchAccent = resolvedMode === 'dark' ? opt.darkAccent : opt.lightAccent
+                      const swatchBg = resolvedMode === 'dark' ? opt.darkBg : opt.lightBg
+                      const checkColor =
+                        resolvedMode === 'dark' && (opt.id === 'notion' || opt.id === 'vercel')
+                          ? '#111113'
+                          : '#ffffff'
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          title={opt.name}
+                          aria-label={opt.name}
+                          data-testid={`settings-theme-${opt.id}`}
+                          onClick={() => onChangeTheme(opt.id)}
+                          className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-transform duration-150 hover:scale-108"
+                          style={{
+                            backgroundColor: swatchAccent,
+                            boxShadow: active
+                              ? `0 0 0 2px var(--vl-bg), 0 0 0 4px ${swatchAccent}`
+                              : `inset 0 0 0 2px ${swatchBg}40`
+                          }}
+                        >
+                          {active && <Check size={13} weight="bold" style={{ color: checkColor }} />}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-2 text-xs text-[var(--vl-text-muted)]">
+                    {t('settings.language.title')}
+                  </div>
+                  <SegmentedPicker<Locale>
+                    colsClass="grid-cols-2"
+                    value={locale}
+                    options={[
+                      { id: 'zh-CN', label: '简体中文', testId: 'settings-locale-zh-CN' },
+                      { id: 'en-US', label: 'English', testId: 'settings-locale-en-US' }
+                    ]}
+                    onSelect={setLocale}
+                  />
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'connection' && (
+              <div className="space-y-6">
+                <div>
+                  <div className="text-xs font-medium text-[var(--vl-text)]">
+                    {t('settings.idle.title')}
+                  </div>
+                  <p className="mt-1 mb-3 text-[11.5px] text-[var(--vl-text-muted)]">
+                    {t('settings.idle.desc')}
+                  </p>
+                  <SegmentedPicker<IdleTimeoutMinutes>
+                    colsClass="grid-cols-5"
+                    value={idlePolicy.timeoutMinutes}
+                    accentActive
+                    options={IDLE_TIMEOUT_OPTIONS.map(({ value, labelKey }) => ({
+                      id: value,
+                      label: t(labelKey),
+                      testId: `settings-idle-${value}`
+                    }))}
+                    onSelect={(timeoutMinutes) => onUpdateIdlePolicy({ timeoutMinutes })}
+                  />
+                </div>
+
+                <div
+                  className={`flex items-center justify-between gap-4 border-t border-[var(--vl-border-subtle)] pt-5 transition ${
+                    idleEnabled ? '' : 'opacity-45'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-[var(--vl-text)]">
+                      {t('settings.idle.tailTitle')}
+                    </div>
+                    <p className="mt-0.5 text-[11.5px] text-[var(--vl-text-muted)]">
+                      {t('settings.idle.tailDesc')}
+                    </p>
+                  </div>
+                  <SwitchToggle
+                    checked={idlePolicy.disconnectDuringTail}
+                    disabled={!idleEnabled}
+                    testId="settings-idle-tail-toggle"
+                    onChange={() =>
+                      onUpdateIdlePolicy({ disconnectDuringTail: !idlePolicy.disconnectDuringTail })
+                    }
+                  />
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'reading' && (
+              <div className="space-y-6">
+                <div>
+                  <div className="mb-2.5 text-xs text-[var(--vl-text-muted)]">
+                    {t('settings.reading.sortTitle')}
+                  </div>
+                  <SegmentedPicker<'desc' | 'asc'>
+                    colsClass="grid-cols-2"
+                    value={defaultSortOrder}
+                    options={[
+                      { id: 'desc', label: t('settings.reading.sortDescOpt'), testId: 'settings-sort-desc' },
+                      { id: 'asc', label: t('settings.reading.sortAscOpt'), testId: 'settings-sort-asc' }
+                    ]}
+                    onSelect={onChangeDefaultSortOrder}
+                  />
+                </div>
+
+                <div>
+                  <div className="mb-2.5 text-xs text-[var(--vl-text-muted)]">
+                    {t('settings.reading.rangeTitle')}
+                  </div>
+                  <SegmentedPicker<DefaultDateRange>
+                    colsClass="grid-cols-3"
+                    value={defaultDateRange}
+                    options={DATE_RANGE_OPTIONS.map(({ value, labelKey }) => ({
+                      id: value,
+                      label: t(labelKey),
+                      testId: `settings-range-${value}`
+                    }))}
+                    onSelect={onChangeDefaultDateRange}
+                  />
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'mcp' && (
+              <McpSettingsPanel
+                state={mcpState}
+                onUpdateConfig={onUpdateMcpConfig}
+                onRegenerateToken={onRegenerateMcpToken}
+              />
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

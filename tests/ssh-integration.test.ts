@@ -1,0 +1,827 @@
+import { spawn, type ChildProcess } from 'child_process'
+import crypto from 'crypto'
+import fs from 'fs'
+import net from 'net'
+import os from 'os'
+import path from 'path'
+import { Server as SSHServer, utils as sshUtils } from 'ssh2'
+import { afterEach, describe, expect, it } from 'vitest'
+import { SSHLogSource } from '../src/main/logsource/sshSource'
+import { ProfileStore } from '../src/main/profileStore'
+import { SessionManager } from '../src/main/sessionManager'
+import { HostKeyMismatchError, KnownHostsStore } from '../src/main/ssh/knownHosts'
+import { SSHConnection } from '../src/main/ssh/sshManager'
+import type { ConnectionStatus, LogEntry, TailEvent } from '../src/shared/types'
+
+interface TestSSHServerHandle {
+  port: number
+  close: () => Promise<void>
+  activeChildPids: Set<number>
+}
+
+function generateHostKeyPem(): string {
+  const { privateKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    publicKeyEncoding: { type: 'pkcs1', format: 'pem' }
+  })
+  return privateKey
+}
+
+async function startEmbeddedSSHServer(options: {
+  username: string
+  password?: string
+  authMode: 'password' | 'keyboard-interactive' | 'publickey'
+  allowedPublicKey?: Buffer
+  enableForwarding?: boolean
+  hostKeyPem?: string
+}): Promise<TestSSHServerHandle> {
+  const hostKey = options.hostKeyPem ?? generateHostKeyPem()
+  const activeChildren = new Set<ChildProcess>()
+  const activeChildPids = new Set<number>()
+
+  const server = new SSHServer({ hostKeys: [hostKey] }, (client) => {
+    client.on('error', () => {
+      // Expected when client disconnects on host key mismatch or auth failure
+    })
+    client.on('authentication', (ctx) => {
+      if (ctx.username !== options.username) {
+        ctx.reject()
+        return
+      }
+      if (options.authMode === 'password' && ctx.method === 'password') {
+        if (ctx.password === options.password) {
+          ctx.accept()
+        } else {
+          ctx.reject(['password'])
+        }
+        return
+      }
+      if (options.authMode === 'keyboard-interactive' && ctx.method === 'keyboard-interactive') {
+        ctx.prompt([{ prompt: 'Password: ', echo: false }], (answers) => {
+          if (answers[0] === options.password) {
+            ctx.accept()
+          } else {
+            ctx.reject(['keyboard-interactive'])
+          }
+        })
+        return
+      }
+      if (options.authMode === 'publickey' && ctx.method === 'publickey') {
+        if (
+          options.allowedPublicKey &&
+          ctx.key.data.equals(options.allowedPublicKey)
+        ) {
+          ctx.accept()
+        } else {
+          ctx.reject(['publickey'])
+        }
+        return
+      }
+      ctx.reject([options.authMode])
+    })
+
+    client.on('ready', () => {
+      if (options.enableForwarding) {
+        client.on('tcpip', (accept, reject, info) => {
+          const socket = net.connect(info.destPort, info.destIP, () => {
+            const upstream = accept()
+            upstream.pipe(socket)
+            socket.pipe(upstream)
+            upstream.on('close', () => socket.destroy())
+            socket.on('close', () => upstream.close())
+          })
+          socket.on('error', () => {
+            reject()
+          })
+        })
+      }
+
+      client.on('session', (accept) => {
+        const session = accept()
+        session.on('exec', (acceptExec, _rejectExec, info) => {
+          const stream = acceptExec()
+          const child = spawn('/bin/sh', ['-c', info.command], {
+            stdio: ['pipe', 'pipe', 'pipe']
+          })
+          activeChildren.add(child)
+          if (child.pid) activeChildPids.add(child.pid)
+
+          child.stdout.on('data', (chunk: Buffer) => stream.write(chunk))
+          child.stderr.on('data', (chunk: Buffer) => stream.stderr.write(chunk))
+          stream.pipe(child.stdin)
+          stream.on('end', () => {
+            child.stdin.end()
+          })
+
+          child.on('close', (code) => {
+            activeChildren.delete(child)
+            if (child.pid) activeChildPids.delete(child.pid)
+            stream.exit(code ?? 0)
+            stream.end()
+          })
+
+          stream.on('signal', () => {
+            child.kill('SIGTERM')
+          })
+          stream.on('close', () => {
+            if (!child.killed) {
+              child.kill('SIGTERM')
+            }
+          })
+        })
+      })
+    })
+  })
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve())
+  })
+
+  const addr = server.address()
+  const port = typeof addr === 'object' && addr ? addr.port : 0
+
+  return {
+    port,
+    activeChildPids,
+    close: async () => {
+      for (const child of activeChildren) {
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          // ignore
+        }
+      }
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  }
+}
+
+const cleanups: Array<() => Promise<void> | void> = []
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    const fn = cleanups.pop()!
+    await fn()
+  }
+})
+
+function prepareSampleLogDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-ssh-logs-'))
+  cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }))
+
+  const srcDir = path.resolve(__dirname, './fixtures')
+  for (const name of fs.readdirSync(srcDir)) {
+    fs.copyFileSync(path.join(srcDir, name), path.join(dir, name))
+  }
+  return dir
+}
+
+describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol integration', () => {
+  it('connects with password auth, lists daily logs, paginates, searches Chinese/Stack/special chars, traces cross-file, reads context, and tails live', async () => {
+    const logDir = prepareSampleLogDir()
+    const knownHostsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-kh-'))
+    cleanups.push(() => fs.rmSync(knownHostsDir, { recursive: true, force: true }))
+
+    const srv = await startEmbeddedSSHServer({
+      username: 'loguser',
+      password: 'test-password-123',
+      authMode: 'password'
+    })
+    cleanups.push(() => srv.close())
+
+    const knownHosts = new KnownHostsStore(path.join(knownHostsDir, 'known_hosts.json'))
+    const conn = new SSHConnection(
+      {
+        host: '127.0.0.1',
+        port: srv.port,
+        username: 'loguser',
+        password: 'test-password-123'
+      },
+      knownHosts
+    )
+    const source = new SSHLogSource(conn, logDir)
+    cleanups.push(() => source.close())
+
+    // 1. Test connection & fingerprint
+    const testRes = await source.testConnection()
+    expect(testRes.fileCount).toBe(3)
+    expect(testRes.fingerprint?.startsWith('SHA256:')).toBe(true)
+
+    // 2. Daily grouped file list
+    const groups = await source.listFiles()
+    expect(groups.map((g) => g.date)).toEqual(['2026-11-26', '2026-11-25'])
+    expect(groups[0].files.map((f) => f.name)).toEqual([
+      'error-20261126.log',
+      '2026-11-26.log'
+    ])
+
+    // 3. Read chunk & pagination
+    const chunk = await source.readChunk({ file: '2026-11-26.log', fromEnd: true })
+    expect(chunk.entries).toHaveLength(6)
+    expect(chunk.entries[2].level).toBe('ERRO')
+    expect(chunk.entries[2].stackLines?.length).toBeGreaterThan(3)
+
+    // 4. Remote keyword search (Chinese + multi-line Stack preserved)
+    const cnRes = await source.search({
+      file: '2026-11-26.log',
+      query: '设备凭证无效'
+    })
+    expect(cnRes.entries).toHaveLength(1)
+    expect(cnRes.entries[0].traceId).toBe('1f0b95a02174eb186a33b6551f2a304b')
+    expect(cnRes.entries[0].stackLines?.length).toBeGreaterThan(3)
+
+    // 5. Remote search matching inside Stack frame
+    const stackRes = await source.search({
+      file: 'error-20261126.log',
+      query: 'mqtt_down.go:131'
+    })
+    expect(stackRes.entries).toHaveLength(1)
+    expect(stackRes.entries[0].http?.path).toBe('/open/device/control')
+    expect(stackRes.entries[0].matchedLines?.[0]).toBeGreaterThan(stackRes.entries[0].startLine)
+
+    // 6. Keyword starting with hyphen (ensures `-e` guards grep flags) & zero hits
+    const dashRes = await source.search({
+      file: '2026-11-26.log',
+      query: '-non-existent-flag-keyword'
+    })
+    expect(dashRes.entries).toHaveLength(0)
+
+    // 7. Same-day cross-file TraceId lookup
+    const traceRes = await source.traceSearch({
+      traceId: '1f0b95a02174eb186a33b6551f2a304b',
+      date: '2026-11-26',
+      files: ['2026-11-26.log', 'error-20261126.log']
+    })
+    expect(traceRes.entries).toHaveLength(2)
+    expect(traceRes.entries.map((e) => e.sourceFile).sort()).toEqual([
+      '2026-11-26.log',
+      'error-20261126.log'
+    ])
+
+    // 8. Context reading via sed -n
+    const ctx = await source.readContext({
+      file: 'error-20261126.log',
+      line: 12,
+      radius: 4
+    })
+    expect(ctx.entries.length).toBeGreaterThan(0)
+
+    // 8b. JSONL file fast search & level filter over SSH
+    fs.writeFileSync(
+      path.join(logDir, 'json-2026-11-26.log'),
+      [
+        JSON.stringify({
+          time: '2026-11-26 14:02:30.698',
+          level: 'INFO',
+          traceId: '11112222333344445555666677778888',
+          ctx: 'DEV2026000001',
+          content: 'MQTT connected'
+        }),
+        JSON.stringify({
+          time: '2026-11-26 14:02:32.947',
+          level: 'ERRO',
+          traceId: '11112222333344445555666677778888',
+          ctx: 'DEV2026000001',
+          content: '设备上报解析失败'
+        })
+      ].join('\n') + '\n'
+    )
+    const jsonLevelRes = await source.search({
+      file: 'json-2026-11-26.log',
+      query: '',
+      levels: ['ERRO']
+    })
+    expect(jsonLevelRes.entries).toHaveLength(1)
+    expect(jsonLevelRes.entries[0].ctx).toBe('DEV2026000001')
+    expect(jsonLevelRes.entries[0].isJson).toBe(true)
+
+    // 8c. SSH analyzeFile head vs tail sampling over real SSH channel
+    const sampleLines: string[] = []
+    for (let i = 1; i <= 140; i++) {
+      const hour = i <= 100 ? '01' : '23'
+      const mm = String(Math.floor((i - 1) / 60)).padStart(2, '0')
+      const ss = String((i - 1) % 60).padStart(2, '0')
+      const msg = i <= 100 ? 'ssh-early-err' : 'ssh-late-err'
+      sampleLines.push(`2026-11-26T${hour}:${mm}:${ss}.000+08:00 [ERRO] {aaaa1111bbbb2222} ${msg} seq=${i}`)
+    }
+    fs.writeFileSync(path.join(logDir, 'error-sample-20261126.log'), `${sampleLines.join('\n')}\n`)
+    const sshHeadReport = await source.analyzeFile({
+      file: 'error-sample-20261126.log',
+      maxEntries: 100,
+      sampleFrom: 'head'
+    })
+    expect(sshHeadReport.truncated).toBe(true)
+    expect(sshHeadReport.sampleFrom).toBe('head')
+    expect(sshHeadReport.errorCount).toBe(100)
+    expect(sshHeadReport.clusters.some((c) => c.title.includes('ssh-early-err'))).toBe(true)
+    expect(sshHeadReport.clusters.some((c) => c.title.includes('ssh-late-err'))).toBe(false)
+
+    const sshTailReport = await source.analyzeFile({
+      file: 'error-sample-20261126.log',
+      maxEntries: 100,
+      sampleFrom: 'tail'
+    })
+    expect(sshTailReport.truncated).toBe(true)
+    expect(sshTailReport.sampleFrom).toBe('tail')
+    expect(sshTailReport.errorCount).toBe(100)
+    expect(sshTailReport.clusters.some((c) => c.title.includes('ssh-late-err'))).toBe(true)
+    expect(sshTailReport.clusters.find((c) => c.title.includes('ssh-late-err'))?.count).toBe(40)
+
+    // 9. Path traversal blocked before touching SSH
+    await expect(source.readChunk({ file: '../etc/passwd' })).rejects.toThrow(/越界|非法|超出/)
+
+    // 10. Live tail -F receives appended entries and terminates remote child cleanly
+    const tailed: LogEntry[] = []
+    const tailHandle = await source.startTail('2026-11-26.log', 10, {
+      onEntries: (entries) => tailed.push(...entries),
+      onError: () => {},
+      onClose: () => {}
+    })
+
+    await new Promise<void>((resolve, reject) => {
+      const start = Date.now()
+      const timer = setInterval(() => {
+        if (tailed.length > 0) {
+          clearInterval(timer)
+          resolve()
+        } else if (Date.now() - start > 3000) {
+          clearInterval(timer)
+          reject(new Error('Timed out waiting for initial tail entries'))
+        }
+      }, 100)
+    })
+
+    fs.appendFileSync(
+      path.join(logDir, '2026-11-26.log'),
+      '2026-11-26T12:00:01.000+08:00 [ERRO] {cccccccccccccccccccccccccccccccc} ssh live tail works\n'
+    )
+
+    await new Promise<void>((resolve, reject) => {
+      const start = Date.now()
+      const timer = setInterval(() => {
+        if (tailed.some((e) => e.message.includes('ssh live tail works'))) {
+          clearInterval(timer)
+          resolve()
+        } else if (Date.now() - start > 4000) {
+          clearInterval(timer)
+          reject(new Error('Timed out waiting for appended tail entry over SSH'))
+        }
+      }, 100)
+    })
+
+    tailHandle.stop()
+    await new Promise((r) => setTimeout(r, 300))
+    expect(srv.activeChildPids.size).toBe(0)
+  })
+
+  it('supports keyboard-interactive PAM auth and blocks wrong password / rotated host key', async () => {
+    const logDir = prepareSampleLogDir()
+    const knownHostsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-kh-pam-'))
+    cleanups.push(() => fs.rmSync(knownHostsDir, { recursive: true, force: true }))
+    const knownHosts = new KnownHostsStore(path.join(knownHostsDir, 'known_hosts.json'))
+
+    const srv = await startEmbeddedSSHServer({
+      username: 'ops',
+      password: 'pam-password',
+      authMode: 'keyboard-interactive'
+    })
+    cleanups.push(() => srv.close())
+
+    // Wrong password rejected with clear message
+    const badConn = new SSHConnection(
+      { host: '127.0.0.1', port: srv.port, username: 'ops', password: 'wrong' },
+      knownHosts
+    )
+    await expect(badConn.connect()).rejects.toThrow(/认证失败/)
+    badConn.close()
+
+    // Correct keyboard-interactive succeeds
+    const goodConn = new SSHConnection(
+      { host: '127.0.0.1', port: srv.port, username: 'ops', password: 'pam-password' },
+      knownHosts
+    )
+    const source = new SSHLogSource(goodConn, logDir)
+    const res = await source.testConnection()
+    expect(res.fileCount).toBe(3)
+    source.close()
+
+    // Simulate rotated host key on same host:port -> triggers HostKeyMismatchError
+    const srv2 = await startEmbeddedSSHServer({
+      username: 'ops',
+      password: 'pam-password',
+      authMode: 'keyboard-interactive',
+      hostKeyPem: generateHostKeyPem()
+    })
+    cleanups.push(() => srv2.close())
+
+    // Record key on srv2 port first, then mismatch by mutating known_hosts
+    const khPath = path.join(knownHostsDir, 'known_hosts.json')
+    const raw = JSON.parse(fs.readFileSync(khPath, 'utf8'))
+    raw.hosts[`[127.0.0.1]:${srv2.port}`] = {
+      fingerprint: 'SHA256:FakeOldFingerprint',
+      firstSeenAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    }
+    fs.writeFileSync(khPath, JSON.stringify(raw))
+
+    const mismatchConn = new SSHConnection(
+      { host: '127.0.0.1', port: srv2.port, username: 'ops', password: 'pam-password' },
+      knownHosts
+    )
+    await expect(mismatchConn.connect()).rejects.toBeInstanceOf(HostKeyMismatchError)
+    mismatchConn.close()
+  })
+
+  it('connects with privateKey auth through a ProxyJump bastion host and lists remote logs', async () => {
+    const logDir = prepareSampleLogDir()
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-ssh-jump-'))
+    cleanups.push(() => fs.rmSync(tempDir, { recursive: true, force: true }))
+    const knownHosts = new KnownHostsStore(path.join(tempDir, 'known_hosts.json'))
+
+    // Generate a real client RSA keypair for publickey authentication
+    const clientKeyPem = generateHostKeyPem()
+    const keyPath = path.join(tempDir, 'id_test_rsa')
+    fs.writeFileSync(keyPath, clientKeyPem, { mode: 0o600 })
+    const parsedKey = sshUtils.parseKey(clientKeyPem)
+    if (parsedKey instanceof Error) throw parsedKey
+    const allowedPubKey = parsedKey.getPublicSSH()
+
+    // Bastion server (publickey + tcpip forwarding)
+    const bastion = await startEmbeddedSSHServer({
+      username: 'bastion',
+      authMode: 'publickey',
+      allowedPublicKey: allowedPubKey,
+      enableForwarding: true
+    })
+    cleanups.push(() => bastion.close())
+
+    // Target server (publickey)
+    const target = await startEmbeddedSSHServer({
+      username: 'appuser',
+      authMode: 'publickey',
+      allowedPublicKey: allowedPubKey
+    })
+    cleanups.push(() => target.close())
+
+    const conn = new SSHConnection(
+      {
+        host: '127.0.0.1',
+        port: target.port,
+        username: 'appuser',
+        authType: 'privateKey',
+        privateKeyPath: keyPath,
+        jumpHost: {
+          host: '127.0.0.1',
+          port: bastion.port,
+          username: 'bastion',
+          authType: 'privateKey',
+          privateKeyPath: keyPath
+        }
+      },
+      knownHosts
+    )
+    const source = new SSHLogSource(conn, logDir)
+    cleanups.push(() => source.close())
+
+    const res = await source.testConnection()
+    expect(res.fileCount).toBe(3)
+    expect(res.fingerprint?.startsWith('SHA256:')).toBe(true)
+
+    const groups = await source.listFiles()
+    expect(groups.map((g) => g.date)).toEqual(['2026-11-26', '2026-11-25'])
+    source.close()
+  })
+
+  it('computes exact SSH backward pagination line numbers with knownEndLine and throttles sustained live tail without starvation', async () => {
+    const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-ssh-perf-'))
+    cleanups.push(() => fs.rmSync(logDir, { recursive: true, force: true }))
+    const knownHostsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-kh-perf-'))
+    cleanups.push(() => fs.rmSync(knownHostsDir, { recursive: true, force: true }))
+
+    const lines = Array.from(
+      { length: 900 },
+      (_, idx) =>
+        `2026-11-27T09:00:00.000+08:00 [INFO] {aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa} ssh-row-${idx + 1} ${'z'.repeat(70)}`
+    )
+    const filePath = path.join(logDir, '2026-11-27.log')
+    fs.writeFileSync(filePath, lines.join('\n') + '\n', 'utf8')
+
+    const srv = await startEmbeddedSSHServer({
+      username: 'ops',
+      password: 'pw',
+      authMode: 'password'
+    })
+    cleanups.push(() => srv.close())
+
+    const conn = new SSHConnection(
+      { host: '127.0.0.1', port: srv.port, username: 'ops', password: 'pw' },
+      new KnownHostsStore(path.join(knownHostsDir, 'known_hosts.json'))
+    )
+    const source = new SSHLogSource(conn, logDir)
+    cleanups.push(() => source.close())
+
+    // 1. Verify knownEndLine fast pagination matches full-scan line numbers
+    const tail = await source.readChunk({
+      file: '2026-11-27.log',
+      fromEnd: true,
+      limitBytes: 32 * 1024
+    })
+    const prevOffset = Math.max(0, tail.startOffset - 32 * 1024)
+    const prevLen = tail.startOffset - prevOffset
+    const fastPrev = await source.readChunk({
+      file: '2026-11-27.log',
+      offset: prevOffset,
+      limitBytes: prevLen,
+      fromEnd: false,
+      knownEndLine: tail.startLine
+    })
+    const fullPrev = await source.readChunk({
+      file: '2026-11-27.log',
+      offset: prevOffset,
+      limitBytes: prevLen,
+      fromEnd: false
+    })
+    expect(fastPrev.startLine).toBe(fullPrev.startLine)
+    expect(fastPrev.entries[fastPrev.entries.length - 1].endLine).toBe(tail.startLine - 1)
+
+    // 2. Verify high-frequency writes (< 80ms interval) still flush smoothly without debounce starvation
+    let batchCount = 0
+    const received: LogEntry[] = []
+    const handle = await source.startTail('2026-11-27.log', 10, {
+      onEntries: (entries) => {
+        batchCount++
+        received.push(...entries)
+      },
+      onError: () => {},
+      onClose: () => {}
+    })
+
+    // Wait for initial batch
+    await new Promise((r) => setTimeout(r, 200))
+    const initialBatches = batchCount
+
+    // Append every 25ms for 350ms (would starve an 80ms debounce forever)
+    for (let i = 0; i < 14; i++) {
+      fs.appendFileSync(
+        filePath,
+        `2026-11-27T09:05:00.000+08:00 [ERRO] {bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb} burst-${i}\n`
+      )
+      await new Promise((r) => setTimeout(r, 25))
+    }
+
+    // Even while burst was ongoing (before idle gap), throttled flushes must have delivered live batches
+    expect(batchCount).toBeGreaterThan(initialBatches)
+    await new Promise((r) => setTimeout(r, 180))
+    expect(received.some((e) => e.message.includes('burst-13'))).toBe(true)
+
+    handle.stop()
+  })
+
+  it('auto-disconnects idle SSH sessions (including active Tail by default), blocks silent reads, and restores on explicit reconnect()', async () => {
+    const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-idle-ssh-'))
+    const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-idle-store-'))
+    cleanups.push(() => fs.rmSync(logDir, { recursive: true, force: true }))
+    cleanups.push(() => fs.rmSync(storeDir, { recursive: true, force: true }))
+
+    fs.writeFileSync(
+      path.join(logDir, '2026-11-27.log'),
+      '2026-11-27T10:00:00.000+08:00 [INFO] {cccccccccccccccccccccccccccccccc} idle-test-line\n',
+      'utf8'
+    )
+
+    const srv = await startEmbeddedSSHServer({
+      username: 'ops',
+      password: 'pw',
+      authMode: 'password'
+    })
+    cleanups.push(() => srv.close())
+
+    const knownHosts = new KnownHostsStore(path.join(storeDir, 'known_hosts.json'))
+    const profiles = new ProfileStore(path.join(storeDir, 'profiles.json'), {
+      isEncryptionAvailable: () => false,
+      encryptString: (s) => Buffer.from(s, 'utf8'),
+      decryptString: (b) => b.toString('utf8')
+    })
+    // 1 policy minute = 25ms in test (5m => 125ms)
+    const manager = new SessionManager(knownHosts, profiles, { idleUnitMs: 25 })
+    cleanups.push(() => manager.dispose())
+
+    const statusHistory: ConnectionStatus[] = []
+    manager.onStatusChange((st) => statusHistory.push(st))
+    manager.setIdlePolicy({ timeoutMinutes: 5, disconnectDuringTail: true })
+
+    await manager.connect({
+      mode: 'ssh',
+      host: '127.0.0.1',
+      port: srv.port,
+      username: 'ops',
+      password: 'pw',
+      logDir
+    })
+
+    // Start live tail and verify default disconnectDuringTail=true stops Tail & disconnects SSH
+    const tailEvents: TailEvent[] = []
+    await manager.startTail({ file: '2026-11-27.log', initialLines: 10 }, (evt) =>
+      tailEvents.push(evt)
+    )
+
+    await new Promise((r) => setTimeout(r, 240))
+
+    expect(manager.getStatus().connected).toBe(true)
+    expect(manager.getStatus().idleDisconnected).toBe(true)
+    expect(statusHistory.some((s) => s.idleDisconnected === true)).toBe(true)
+    expect(tailEvents.some((e) => e.type === 'status' && e.status === 'stopped')).toBe(true)
+
+    // Regular reads must be rejected rather than silently reconnecting
+    await expect(
+      manager.readChunk({ file: '2026-11-27.log', fromEnd: true })
+    ).rejects.toThrow(/重新连接|Reconnect/)
+
+    // Explicit reconnect() restores connectivity and allows reading again
+    const reconnected = await manager.reconnect()
+    expect(reconnected.connected).toBe(true)
+    expect(reconnected.idleDisconnected).toBe(false)
+
+    const chunk = await manager.readChunk({ file: '2026-11-27.log', fromEnd: true })
+    expect(chunk.entries.some((e) => e.message.includes('idle-test-line'))).toBe(true)
+
+    // When disconnectDuringTail is false, active Tail suspends idle timeout until stopped
+    manager.setIdlePolicy({ timeoutMinutes: 5, disconnectDuringTail: false })
+    await manager.startTail({ file: '2026-11-27.log', initialLines: 10 }, () => {})
+    await new Promise((r) => setTimeout(r, 220))
+    expect(manager.getStatus().idleDisconnected).toBe(false)
+
+    manager.stopTail()
+    await new Promise((r) => setTimeout(r, 220))
+    expect(manager.getStatus().idleDisconnected).toBe(true)
+
+    // Local directory sessions must never auto-disconnect on SSH idle timeout
+    await manager.connect({
+      mode: 'local',
+      host: '',
+      port: 22,
+      username: '',
+      logDir
+    })
+    await new Promise((r) => setTimeout(r, 220))
+    expect(manager.getStatus().connected).toBe(true)
+    expect(manager.getStatus().idleDisconnected).toBe(false)
+  })
+
+  it('handles SSH combined keyword+level search without early INFO starvation, Serilog [HH:mm:ss ERR], and gzip tail trimming', async () => {
+    const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-ssh-search-'))
+    const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-ssh-search-store-'))
+    cleanups.push(() => fs.rmSync(logDir, { recursive: true, force: true }))
+    cleanups.push(() => fs.rmSync(storeDir, { recursive: true, force: true }))
+
+    // 1. Plain log: 350 INFO hits for `timeout` followed by 3 ERRO hits for `timeout` + Serilog format
+    const plainLines: string[] = []
+    for (let i = 1; i <= 350; i++) {
+      plainLines.push(`2026-11-27 10:00:00.000 [INFO] normal timeout config check #${i}`)
+    }
+    plainLines.push('2026-11-27 10:05:00.000 [ERRO] upstream timeout failure alpha')
+    plainLines.push('[10:05:01 ERR] serilog timeout failure beta')
+    plainLines.push('2026-11-27 10:05:02.000 [ERRO] upstream timeout failure gamma')
+    fs.writeFileSync(path.join(logDir, '2026-11-27.log'), plainLines.join('\n') + '\n', 'utf8')
+
+    // 2. JSONL log: 350 INFO hits for `timeout` followed by 2 ERROR hits
+    const jsonLines: string[] = []
+    for (let i = 1; i <= 350; i++) {
+      jsonLines.push(
+        JSON.stringify({ time: '2026-11-27T10:00:00Z', level: 'INFO', msg: `timeout probe ${i}` })
+      )
+    }
+    jsonLines.push(
+      JSON.stringify({ time: '2026-11-27T10:06:00Z', level: 'ERROR', msg: 'timeout fatal 1' })
+    )
+    jsonLines.push(
+      JSON.stringify({ time: '2026-11-27T10:06:01Z', level: 'ERROR', msg: 'timeout fatal 2' })
+    )
+    fs.writeFileSync(path.join(logDir, 'json-2026-11-27.log'), jsonLines.join('\n') + '\n', 'utf8')
+
+    // 3. Compressed .gz log larger than 16 KB so remote `tail -c` slices mid-line
+    const zlib = await import('zlib')
+    const gzLines = Array.from(
+      { length: 400 },
+      (_, idx) => `2026-11-27 11:00:00.000 [INFO] 压缩归档日志行-${idx + 1} payload=${'文'.repeat(20)}`
+    )
+    fs.writeFileSync(
+      path.join(logDir, 'archive-2026-11-27.log.gz'),
+      zlib.gzipSync(Buffer.from(gzLines.join('\n') + '\n', 'utf8'))
+    )
+
+    const srv = await startEmbeddedSSHServer({
+      username: 'ops',
+      password: 'pw',
+      authMode: 'password'
+    })
+    cleanups.push(() => srv.close())
+
+    const knownHosts = new KnownHostsStore(path.join(storeDir, 'known_hosts.json'))
+    const conn = new SSHConnection(
+      { host: '127.0.0.1', port: srv.port, username: 'ops', password: 'pw' },
+      knownHosts
+    )
+    const source = new SSHLogSource(conn, logDir)
+    cleanups.push(() => source.close())
+
+    // Combined keyword + ERRO search must find all 3 late ERRO lines despite 350 earlier INFO hits
+    const plainRes = await source.search({
+      file: '2026-11-27.log',
+      query: 'timeout',
+      levels: ['ERRO'],
+      maxMatches: 200
+    })
+    expect(plainRes.entries).toHaveLength(3)
+    expect(plainRes.entries.map((e) => e.startLine)).toEqual([351, 352, 353])
+
+    // Level-only search must match Serilog `[10:05:01 ERR]`
+    const serilogRes = await source.search({
+      file: '2026-11-27.log',
+      query: '',
+      levels: ['ERRO']
+    })
+    expect(serilogRes.entries.some((e) => e.message.includes('serilog timeout failure beta'))).toBe(
+      true
+    )
+
+    // Combined keyword + ERRO on JSONL must use remote level pipe and return exact line numbers
+    const jsonRes = await source.search({
+      file: 'json-2026-11-27.log',
+      query: 'timeout',
+      levels: ['ERRO'],
+      maxMatches: 200
+    })
+    expect(jsonRes.entries).toHaveLength(2)
+    expect(jsonRes.entries.map((e) => e.startLine)).toEqual([351, 352])
+
+    // Remote .gz readChunk with small limitBytes must trim leading cut fragment cleanly
+    const gzChunk = await source.readChunk({
+      file: 'archive-2026-11-27.log.gz',
+      fromEnd: true,
+      limitBytes: 4096
+    })
+    expect(gzChunk.entries.length).toBeGreaterThan(10)
+    expect(gzChunk.entries[0].level).toBe('INFO')
+    expect(gzChunk.entries[0].rawHeader.startsWith('2026-11-27')).toBe(true)
+
+    // Remote sampleFrom='tail' on a > 8 MB file must preserve exact file line numbers relative to line 1
+    const padLine = `2026-11-27 09:00:00.000 [INFO] ${'x'.repeat(900)}\n`
+    const prefixCount = 9200 // ~8.6 MB > 8 MB tail window
+    const tailErrLine = '2026-11-27 23:59:59.000 [ERRO] late-ssh-tail-sentinel\n'
+    const bigPath = path.join(logDir, 'big-2026-11-27.log')
+    fs.writeFileSync(bigPath, padLine.repeat(prefixCount) + tailErrLine, 'utf8')
+
+    const tailSampleRes = await source.search({
+      file: 'big-2026-11-27.log',
+      query: '',
+      levels: ['ERRO'],
+      sampleFrom: 'tail',
+      maxMatches: 100
+    })
+    expect(tailSampleRes.truncated).toBe(true)
+    expect(tailSampleRes.entries).toHaveLength(1)
+    expect(tailSampleRes.entries[0].startLine).toBe(prefixCount + 1)
+    expect(tailSampleRes.entries[0].message).toContain('late-ssh-tail-sentinel')
+
+    // 4. Rotated .gz without `.log.` (included), .tar.gz (excluded), plus remote Nginx Access Log & logfmt level/analyze
+    fs.writeFileSync(
+      path.join(logDir, 'syslog-20261127.gz'),
+      zlib.gzipSync(Buffer.from('Nov 27 12:00:00 srv kernel: remote archived syslog\n', 'utf8'))
+    )
+    fs.writeFileSync(path.join(logDir, 'dump-20261127.tar.gz'), Buffer.from('tarball', 'utf8'))
+    fs.writeFileSync(
+      path.join(logDir, 'nginx-access-2026-11-27.log'),
+      [
+        '198.51.100.1 - - [27/Nov/2026:12:00:00 +0800] "GET /ping HTTP/1.1" 200 2 "-" "probe"',
+        '198.51.100.2 - - [27/Nov/2026:12:01:00 +0800] "GET /missing HTTP/1.1" 404 90 "-" "curl/8.4"',
+        '198.51.100.3 - - [27/Nov/2026:12:02:00 +0800] "POST /api/checkout HTTP/1.1" 502 157 "-" "curl/8.4"'
+      ].join('\n') + '\n',
+      'utf8'
+    )
+    fs.writeFileSync(
+      path.join(logDir, 'logfmt-2026-11-27.log'),
+      [
+        'time=2026-11-27T12:00:00Z level=info service=billing msg="ready"',
+        'time=2026-11-27T12:01:00Z level=warn service=billing msg="retrying" attempt=2',
+        'time=2026-11-27T12:02:00Z level=error service=billing msg="charge failed" err="card declined"'
+      ].join('\n') + '\n',
+      'utf8'
+    )
+
+    const listedNames = (await source.listFiles()).flatMap((g) => g.files.map((f) => f.name))
+    expect(listedNames).toContain('syslog-20261127.gz')
+    expect(listedNames).not.toContain('dump-20261127.tar.gz')
+
+    const sshAccessReport = await source.analyzeFile({ file: 'nginx-access-2026-11-27.log' })
+    expect(sshAccessReport.errorCount).toBe(1)
+    expect(sshAccessReport.warnCount).toBe(1)
+    expect(sshAccessReport.clusters[0].httpEndpoint).toBe('POST /api/checkout')
+
+    const sshLogfmtReport = await source.analyzeFile({ file: 'logfmt-2026-11-27.log' })
+    expect(sshLogfmtReport.errorCount).toBe(1)
+    expect(sshLogfmtReport.warnCount).toBe(1)
+    expect(sshLogfmtReport.clusters[0].affectedCtx).toContain('billing')
+  })
+})

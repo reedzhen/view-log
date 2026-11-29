@@ -1,0 +1,643 @@
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  buildIdeUrl,
+  openCodeLocationInIde,
+  parseCodeLocation,
+  resolveLocalCodeFile,
+  toIdeUriPath
+} from '../src/main/ideOpener'
+import { groupFilesByDate } from '../src/main/parser/files'
+import { ProfileStore } from '../src/main/profileStore'
+import { expandTilde, parseSshConfigText } from '../src/main/ssh/sshConfigParser'
+import {
+  DEFAULT_WINDOW_HEIGHT,
+  DEFAULT_WINDOW_WIDTH,
+  MIN_WINDOW_HEIGHT,
+  MIN_WINDOW_WIDTH,
+  loadWindowState,
+  resolveInitialWindowBounds,
+  saveWindowState
+} from '../src/main/windowState'
+import {
+  DEFAULT_SIDEBAR_WIDTH,
+  MAX_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+  clampSidebarWidth,
+  getEffectiveMaxSidebarWidth
+} from '../src/shared/layout'
+import {
+  DEFAULT_SENTINEL_CONFIG,
+  matchSentinelEntries
+} from '../src/shared/sentinel'
+import { enUS } from '../src/renderer/src/i18n/en-US'
+import { zhCN } from '../src/renderer/src/i18n/zh-CN'
+import { findStackLocationSpan } from '../src/shared/codeLocation'
+import { getActiveLocale, pickLocaleText, setActiveLocale } from '../src/shared/locale'
+import { buildTimelineStats, isEntryInTimeRange } from '../src/shared/timeline'
+import {
+  DEFAULT_IDLE_POLICY,
+  isCancelledIpcError,
+  matchesProfileQuery,
+  normalizeIdlePolicy,
+  profileNeedsPasswordPrompt,
+  type LogEntry,
+  type ServerProfile
+} from '../src/shared/types'
+import { compileHighlightRegex, isValidRegex, splitHighlightWithRegex } from '../src/shared/logEntry'
+import { trimLeadingPartialLineFromBuffer } from '../src/main/logsource/shared'
+
+const tmpDirs: string[] = []
+afterEach(() => {
+  while (tmpDirs.length > 0) {
+    fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true })
+  }
+})
+
+function mkEntry(partial: Partial<LogEntry> & { id: string }): LogEntry {
+  return {
+    sourceFile: 'app.log',
+    startLine: 1,
+    endLine: 1,
+    timestamp: '2026-11-26 10:00:00.000',
+    displayTime: '10:00:00.000',
+    level: 'INFO',
+    message: 'ok',
+    rawHeader: '2026-11-26 10:00:00.000 [INFO] ok',
+    ...partial
+  }
+}
+
+describe('Feature 8: ~/.ssh/config parser & ProfileStore extensions', () => {
+  it('parses concrete hosts, expands ~, skips wildcards, and resolves ProxyJump aliases', () => {
+    const config = `
+# Global defaults
+Host *
+  User deploy
+  IdentityFile ~/.ssh/id_ed25519
+
+Host bastion
+  HostName 10.0.0.1
+  Port 2222
+  User jumpuser
+  IdentityFile ~/.ssh/bastion_key
+
+Host prod-api
+  HostName 192.168.10.25
+  ProxyJump bastion
+
+Host staging-*
+  HostName 10.1.1.1
+
+Host direct-box
+  HostName 203.0.113.50
+  Port 2200
+  ProxyJump ops@198.51.100.8:2202
+`
+    const hosts = parseSshConfigText(config, '/Users/tester', 'tester')
+    expect(hosts.map((h) => h.alias)).toEqual(['bastion', 'prod-api', 'direct-box'])
+
+    const prod = hosts.find((h) => h.alias === 'prod-api')!
+    expect(prod.host).toBe('192.168.10.25')
+    expect(prod.username).toBe('deploy')
+    expect(prod.identityFile).toBe('/Users/tester/.ssh/id_ed25519')
+    expect(prod.resolvedJumpHost).toEqual({
+      host: '10.0.0.1',
+      port: 2222,
+      username: 'jumpuser',
+      identityFile: '/Users/tester/.ssh/bastion_key'
+    })
+
+    const direct = hosts.find((h) => h.alias === 'direct-box')!
+    expect(direct.port).toBe(2200)
+    expect(direct.resolvedJumpHost).toEqual({
+      host: '198.51.100.8',
+      port: 2202,
+      username: 'ops'
+    })
+  })
+
+  it('persists privateKey, jumpHost (encrypted jump password), localProjectDir, and preferredIde', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-prof-ext-'))
+    tmpDirs.push(dir)
+    const filePath = path.join(dir, 'profiles.json')
+    const store = new ProfileStore(filePath, {
+      isEncryptionAvailable: () => true,
+      encryptString: (plain) => Buffer.from(`ENC:${plain}`, 'utf8'),
+      decryptString: (buf) => buf.toString('utf8').replace(/^ENC:/, '')
+    })
+
+    const saved = store.save({
+      name: '生产跳板机',
+      mode: 'ssh',
+      host: '10.0.1.9',
+      port: 22,
+      username: 'ops',
+      authType: 'privateKey',
+      privateKeyPath: '~/.ssh/id_ed25519',
+      password: 'key-passphrase-secret',
+      jumpHost: {
+        enabled: true,
+        host: '198.51.100.1',
+        port: 2222,
+        username: 'bastion',
+        authType: 'password',
+        password: 'jump-password-secret'
+      },
+      logDir: '/var/log/app',
+      localProjectDir: '/Users/dev/my-app',
+      preferredIde: 'goland',
+      rememberPassword: true
+    })
+
+    expect(saved.authType).toBe('privateKey')
+    expect(saved.privateKeyPath).toBe('~/.ssh/id_ed25519')
+    expect(saved.jumpHost?.enabled).toBe(true)
+    expect(saved.jumpHost?.hasSavedPassword).toBe(true)
+    expect(saved.localProjectDir).toBe('/Users/dev/my-app')
+    expect(saved.preferredIde).toBe('goland')
+    expect(store.getPassword(saved.id)).toBe('key-passphrase-secret')
+    expect(store.getJumpPassword(saved.id)).toBe('jump-password-secret')
+
+    // Ensure plaintext secrets never appear on disk
+    const rawDisk = fs.readFileSync(filePath, 'utf8')
+    expect(rawDisk).not.toContain('key-passphrase-secret')
+    expect(rawDisk).not.toContain('jump-password-secret')
+  })
+})
+
+describe('Feature 1: Local IDE code jump resolver', () => {
+  it('resolves relative & remote-prefixed stack paths safely inside localProjectDir and blocks traversal', async () => {
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-ide-'))
+    tmpDirs.push(projectDir)
+    const nestedDir = path.join(projectDir, 'internal', 'logic', 'mqtt')
+    fs.mkdirSync(nestedDir, { recursive: true })
+    const targetFile = path.join(nestedDir, 'mqtt_down.go')
+    fs.writeFileSync(targetFile, 'package mqtt\n')
+
+    expect(parseCodeLocation('internal/logic/mqtt/mqtt_down.go:131')).toEqual({
+      rawPath: 'internal/logic/mqtt/mqtt_down.go',
+      line: 131,
+      column: undefined
+    })
+
+    // Relative path match
+    const rel = resolveLocalCodeFile(projectDir, 'internal/logic/mqtt/mqtt_down.go:131')
+    expect(rel).toEqual({ filePath: targetFile, line: 131, column: undefined, exists: true })
+
+    // Remote build absolute path match via suffix stripping
+    const remote = resolveLocalCodeFile(
+      projectDir,
+      '/home/ci/workspace/service/internal/logic/mqtt/mqtt_down.go:131'
+    )
+    expect(remote).toEqual({ filePath: targetFile, line: 131, column: undefined, exists: true })
+
+    // Traversal blocked
+    expect(resolveLocalCodeFile(projectDir, '../../etc/passwd.go:1')).toBeNull()
+
+    // URL generation across built-in & custom IDEs
+    expect(buildIdeUrl('cursor', '/tmp/a.go', 42)).toBe('cursor://file/tmp/a.go:42')
+    expect(buildIdeUrl('vscode', '/tmp/a.go', 42, 7)).toBe('vscode://file/tmp/a.go:42:7')
+    expect(buildIdeUrl('goland', '/tmp/a.go', 42)).toContain('goland://open?')
+    expect(buildIdeUrl('pycharm', '/tmp/a.py', 18)).toContain('pycharm://open?')
+    expect(buildIdeUrl('webstorm', '/tmp/a.ts', 9)).toContain('webstorm://open?')
+    expect(buildIdeUrl('system', '/tmp/a.rs', 5)).toBeNull()
+    expect(
+      buildIdeUrl('custom', '/tmp/a.rs', 12, 3, 'windsurf://file{file}:{line}:{col}')
+    ).toBe('windsurf://file/tmp/a.rs:12:3')
+
+    // Multi-language stack trace formats (Python, PHP, Java basename fallback)
+    expect(parseCodeLocation('  File "/app/services/order.py", line 142, in handle')).toEqual({
+      rawPath: '/app/services/order.py',
+      line: 142
+    })
+    expect(parseCodeLocation('in /var/www/app/Controller.php on line 77')).toEqual({
+      rawPath: '/var/www/app/Controller.php',
+      line: 77
+    })
+    expect(parseCodeLocation('at com.acme.OrderService.create(OrderService.java:84)')).toEqual({
+      rawPath: 'OrderService.java',
+      line: 84,
+      column: undefined
+    })
+
+    // Bounded local basename lookup (Java / Python / Rust nested files)
+    const javaDir = path.join(projectDir, 'src', 'main', 'java', 'com', 'acme')
+    fs.mkdirSync(javaDir, { recursive: true })
+    const javaFile = path.join(javaDir, 'OrderService.java')
+    fs.writeFileSync(javaFile, 'class OrderService {}\n')
+    expect(
+      resolveLocalCodeFile(projectDir, 'at com.acme.OrderService.create(OrderService.java:84)')
+    ).toEqual({ filePath: javaFile, line: 84, column: undefined, exists: true })
+
+    // Open helper invokes openExternal with built URL
+    let openedUrl = ''
+    const res = await openCodeLocationInIde(
+      projectDir,
+      '/build/repo/internal/logic/mqtt/mqtt_down.go:131',
+      'cursor',
+      {
+        openExternal: async (url) => {
+          openedUrl = url
+        }
+      }
+    )
+    expect(res.ok).toBe(true)
+    expect(openedUrl).toBe(`cursor://file${encodeURI(targetFile)}:131`)
+
+    // System default editor mode invokes openPath
+    let openedSystemPath = ''
+    const sysRes = await openCodeLocationInIde(
+      projectDir,
+      'OrderService.java:84',
+      'system',
+      {
+        openExternal: async () => {},
+        openPath: async (p) => {
+          openedSystemPath = p
+          return ''
+        }
+      }
+    )
+    expect(sysRes.ok).toBe(true)
+    expect(openedSystemPath).toBe(javaFile)
+
+    // Missing file returns friendly error
+    const missing = await openCodeLocationInIde(
+      projectDir,
+      'internal/logic/nonexistent.go:9',
+      'cursor',
+      { openExternal: async () => {} }
+    )
+    expect(missing.ok).toBe(false)
+    expect(missing.message).toContain('未找到文件')
+
+    // Empty / whitespace localProjectDir must not fall back to process.cwd()
+    expect(resolveLocalCodeFile('   ', 'package.json:1')).toBeNull()
+
+    // Dangerous customIdeUrl schemes must be blocked
+    for (const badTpl of [
+      'file://{file}',
+      'smb://attacker/share{file}',
+      'http://evil.example{file}',
+      'https://evil.example{file}',
+      'ms-msdt:/id PCWDiagnostic?file={file}',
+      'javascript:alert(1)//{file}'
+    ]) {
+      expect(buildIdeUrl('custom', '/tmp/a.go', 1, 1, badTpl)).toBeNull()
+    }
+    expect(buildIdeUrl('custom', '/tmp/a.go', 1, 1, 'subl://open?url=file://{file}&line={line}')).toContain(
+      'subl://'
+    )
+
+    // Newly created file at direct path is still found even after a prior negative BFS lookup
+    expect(resolveLocalCodeFile(projectDir, 'internal/logic/created_later.go:10')?.exists).toBe(
+      false
+    )
+    const createdLater = path.join(projectDir, 'internal', 'logic', 'created_later.go')
+    fs.writeFileSync(createdLater, 'package logic\n')
+    expect(resolveLocalCodeFile(projectDir, 'internal/logic/created_later.go:10')).toEqual({
+      filePath: createdLater,
+      line: 10,
+      column: undefined,
+      exists: true
+    })
+
+    // Symlink escape inside localProjectDir pointing outside root must be rejected (POSIX)
+    if (process.platform !== 'win32') {
+      const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-outside-'))
+      tmpDirs.push(outsideDir)
+      const outsideSecret = path.join(outsideDir, 'secret.go')
+      fs.writeFileSync(outsideSecret, 'package secret\n')
+      const linkPath = path.join(projectDir, 'internal', 'escaped.go')
+      fs.symlinkSync(outsideSecret, linkPath)
+      expect(resolveLocalCodeFile(projectDir, 'internal/escaped.go:1')).toBeNull()
+    }
+  })
+
+  it('clamps out-of-range SSH ports and normalizes fallback names in ProfileStore', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-prof-port-'))
+    tmpDirs.push(dir)
+    const store = new ProfileStore(path.join(dir, 'profiles.json'), {
+      isEncryptionAvailable: () => false,
+      encryptString: (s) => Buffer.from(s, 'utf8'),
+      decryptString: (b) => b.toString('utf8')
+    })
+    const savedSsh = store.save({
+      name: '',
+      mode: 'ssh',
+      host: '10.0.0.1',
+      port: 99999,
+      username: 'ops',
+      logDir: '/var/log',
+      rememberPassword: false
+    })
+    expect(savedSsh.port).toBe(22)
+
+    const savedLocal = store.save({
+      name: '',
+      mode: 'local',
+      host: '',
+      port: 0,
+      username: '',
+      logDir: '/',
+      rememberPassword: false
+    })
+    expect(savedLocal.name.length).toBeGreaterThan(0)
+  })
+})
+
+describe('Feature 2: Timeline Sparkline bucketizer', () => {
+  it('builds severity buckets across timestamps and filters entries by selected slice', () => {
+    const entries: LogEntry[] = [
+      mkEntry({ id: '1', displayTime: '10:00:10.000', level: 'INFO' }),
+      mkEntry({ id: '2', displayTime: '10:05:12.000', level: 'WARN' }),
+      mkEntry({ id: '3', displayTime: '10:12:01.000', level: 'ERRO' }),
+      mkEntry({ id: '4', displayTime: '10:12:30.000', level: 'ERRO' }),
+      mkEntry({ id: '5', displayTime: '10:40:00.000', level: 'INFO' })
+    ]
+
+    const stats = buildTimelineStats(entries)
+    expect(stats).not.toBeNull()
+    expect(stats!.totalErro).toBe(2)
+    expect(stats!.totalWarn).toBe(1)
+    expect(stats!.buckets.length).toBeGreaterThan(2)
+
+    const spikeBucket = stats!.buckets.find((b) => b.erro === 2)!
+    expect(spikeBucket).toBeDefined()
+
+    const filtered = entries.filter((e) => isEntryInTimeRange(e, spikeBucket))
+    expect(filtered.map((e) => e.id)).toEqual(['3', '4'])
+  })
+})
+
+describe('Feature 4: Tail Sentinel matcher', () => {
+  it('filters live tail entries by level, keyword, regex, and handles disabled / invalid regex safely', () => {
+    const entries: LogEntry[] = [
+      mkEntry({ id: '1', level: 'INFO', rawHeader: 'INFO device SN=A01 online' }),
+      mkEntry({ id: '2', level: 'WARN', rawHeader: 'WARN retry timeout SN=A01' }),
+      mkEntry({ id: '3', level: 'ERRO', rawHeader: 'ERRO panic nil pointer SN=B02' })
+    ]
+
+    expect(matchSentinelEntries(entries, { ...DEFAULT_SENTINEL_CONFIG, enabled: false })).toEqual([])
+
+    // Default enabled watches ERRO
+    expect(
+      matchSentinelEntries(entries, { ...DEFAULT_SENTINEL_CONFIG, enabled: true }).map((e) => e.id)
+    ).toEqual(['3'])
+
+    // Keyword across all levels (levels empty)
+    expect(
+      matchSentinelEntries(entries, {
+        ...DEFAULT_SENTINEL_CONFIG,
+        enabled: true,
+        levels: [],
+        keyword: 'SN=A01'
+      }).map((e) => e.id)
+    ).toEqual(['1', '2'])
+
+    // Regex + level
+    expect(
+      matchSentinelEntries(entries, {
+        ...DEFAULT_SENTINEL_CONFIG,
+        enabled: true,
+        levels: ['WARN', 'ERRO'],
+        keyword: 'timeout|panic',
+        isRegex: true
+      }).map((e) => e.id)
+    ).toEqual(['2', '3'])
+
+    // Invalid regex does not throw
+    expect(
+      matchSentinelEntries(entries, {
+        ...DEFAULT_SENTINEL_CONFIG,
+        enabled: true,
+        levels: [],
+        keyword: '[invalid(',
+        isRegex: true
+      })
+    ).toEqual([])
+  })
+})
+
+describe('i18n dictionaries & unified codeLocation parser', () => {
+  it('keeps zh-CN and en-US keys and interpolation placeholders in strict parity', () => {
+    const zhKeys = Object.keys(zhCN).sort()
+    const enKeys = Object.keys(enUS).sort()
+    expect(enKeys).toEqual(zhKeys)
+
+    const extractPlaceholders = (s: string): string[] =>
+      Array.from(s.matchAll(/\{(\w+)\}/g), (m) => m[1]).sort()
+
+    for (const key of zhKeys as (keyof typeof zhCN)[]) {
+      expect(enUS[key].trim().length).toBeGreaterThan(0)
+      expect(zhCN[key].trim().length).toBeGreaterThan(0)
+      expect(extractPlaceholders(enUS[key])).toEqual(extractPlaceholders(zhCN[key]))
+    }
+  })
+
+  it('switches main-process active locale cleanly and parses stack spans consistently', () => {
+    const prev = getActiveLocale()
+    try {
+      setActiveLocale('en-US')
+      expect(pickLocaleText('中文', 'English')).toBe('English')
+      setActiveLocale('zh-CN')
+      expect(pickLocaleText('中文', 'English')).toBe('中文')
+    } finally {
+      setActiveLocale(prev)
+    }
+
+    const span = findStackLocationSpan('  File "/app/service/worker.py", line 88, in run')
+    expect(span?.loc).toBe('/app/service/worker.py:88')
+  })
+
+  it('supports Windows paths in codeLocation, IDE deep-link URLs, expandTilde, and file grouping', () => {
+    // 1. Windows drive-letter stack trace parsing
+    expect(parseCodeLocation('C:\\Users\\dev\\app\\main.go:42:5')).toEqual({
+      rawPath: 'C:/Users/dev/app/main.go',
+      line: 42,
+      column: 5
+    })
+    const winSpan = findStackLocationSpan('    at handler (D:\\workspace\\api\\server.ts:108:12)')
+    expect(winSpan?.loc).toBe('D:\\workspace\\api\\server.ts:108:12')
+
+    // 2. Windows URI normalization for IDE deep-links
+    expect(toIdeUriPath('C:\\Users\\alice\\My Project\\main.go')).toBe(
+      '/C:/Users/alice/My%20Project/main.go'
+    )
+    expect(buildIdeUrl('cursor', 'C:\\Users\\alice\\app\\main.go', 42, 7)).toBe(
+      'cursor://file/C:/Users/alice/app/main.go:42:7'
+    )
+    expect(buildIdeUrl('vscode', 'D:\\work\\my app\\index.ts', 19)).toBe(
+      'vscode://file/D:/work/my%20app/index.ts:19'
+    )
+    expect(buildIdeUrl('goland', 'C:\\Users\\alice\\app\\main.go', 42)).toBe(
+      'goland://open?file=C%3A%2FUsers%2Falice%2Fapp%2Fmain.go&line=42'
+    )
+    expect(
+      buildIdeUrl('custom', 'C:\\Users\\alice\\app\\main.go', 42, 3, 'windsurf://file{file}:{line}')
+    ).toBe('windsurf://file/C:/Users/alice/app/main.go:42')
+
+    // 3. Windows tilde & %USERPROFILE% expansion for SSH private keys
+    expect(expandTilde('~\\.ssh\\id_ed25519', 'C:\\Users\\alice')).toBe(
+      'C:\\Users\\alice\\.ssh\\id_ed25519'
+    )
+    expect(expandTilde('~/.ssh/id_rsa', 'C:\\Users\\alice')).toBe('C:\\Users\\alice\\.ssh\\id_rsa')
+    expect(expandTilde('%USERPROFILE%\\.ssh\\id_ed25519', 'C:\\Users\\alice')).toBe(
+      'C:\\Users\\alice\\.ssh\\id_ed25519'
+    )
+
+    // 4. Defensive backslash normalization in file grouping
+    const groups = groupFilesByDate([
+      { relativePath: 'service\\error-20261126.log', size: 128, mtimeMs: 1000 }
+    ])
+    expect(groups[0].files[0].directory).toBe('service')
+    expect(groups[0].files[0].relativePath).toBe('service/error-20261126.log')
+  })
+})
+
+describe('Responsive sidebar resizing & window bounds persistence', () => {
+  it('clamps sidebar width within absolute bounds and dynamic window budget', () => {
+    expect(clampSidebarWidth(100, 1360)).toBe(MIN_SIDEBAR_WIDTH)
+    expect(clampSidebarWidth(900, 1360)).toBe(MAX_SIDEBAR_WIDTH)
+    expect(clampSidebarWidth(340, 1360)).toBe(340)
+    expect(clampSidebarWidth(Number.NaN, 1360)).toBe(DEFAULT_SIDEBAR_WIDTH)
+
+    // On a narrow 760px window, main content keeps >= 420px so sidebar caps at 340px
+    expect(getEffectiveMaxSidebarWidth(760)).toBe(340)
+    expect(clampSidebarWidth(440, 760)).toBe(340)
+
+    // Even on minimum 680px window, sidebar caps at 260px and never drops below MIN_SIDEBAR_WIDTH
+    expect(getEffectiveMaxSidebarWidth(680)).toBe(260)
+    expect(clampSidebarWidth(400, 680)).toBe(260)
+    expect(getEffectiveMaxSidebarWidth(500)).toBe(MIN_SIDEBAR_WIDTH)
+  })
+
+  it('resolves and persists window bounds safely across screen sizes and unplugged monitors', () => {
+    const laptop = { x: 0, y: 25, width: 1280, height: 775 }
+    const external = { x: 1280, y: 0, width: 2560, height: 1440 }
+
+    // First launch on compact laptop fits within workArea instead of overflowing
+    expect(resolveInitialWindowBounds(null, [laptop], laptop)).toEqual({
+      width: 1280,
+      height: 775,
+      isMaximized: false
+    })
+
+    // First launch on large monitor uses default size
+    expect(resolveInitialWindowBounds(null, [external], external)).toEqual({
+      width: DEFAULT_WINDOW_WIDTH,
+      height: DEFAULT_WINDOW_HEIGHT,
+      isMaximized: false
+    })
+
+    // Saved state on active monitor restores cleanly and clamps undersized dimensions
+    expect(
+      resolveInitialWindowBounds(
+        { width: 500, height: 300, x: 1400, y: 120, isMaximized: true },
+        [laptop, external],
+        laptop
+      )
+    ).toEqual({
+      width: MIN_WINDOW_WIDTH,
+      height: MIN_WINDOW_HEIGHT,
+      x: 1400,
+      y: 120,
+      isMaximized: true
+    })
+
+    // Saved state from an unplugged external display falls back centered onto primary display
+    expect(
+      resolveInitialWindowBounds(
+        { width: 1100, height: 700, x: 2000, y: 200, isMaximized: false },
+        [laptop],
+        laptop
+      )
+    ).toEqual({
+      width: 1100,
+      height: 700,
+      isMaximized: false
+    })
+
+    // Persistence round-trip
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-winstate-'))
+    tmpDirs.push(dir)
+    const stateFile = path.join(dir, 'window-state.json')
+    expect(loadWindowState(stateFile)).toBeNull()
+    saveWindowState(stateFile, { width: 1024, height: 700, x: 80, y: 60, isMaximized: false })
+    expect(loadWindowState(stateFile)).toEqual({
+      width: 1024,
+      height: 700,
+      x: 80,
+      y: 60,
+      isMaximized: false
+    })
+  })
+
+  it('reuses precompiled highlight regex safely across multiple spans without stale lastIndex', () => {
+    const rx = compileHighlightRegex('err', { caseSensitive: false })
+    expect(rx).not.toBeNull()
+    expect(splitHighlightWithRegex('first ERR second err', rx)).toEqual([
+      { text: 'first ', highlighted: false },
+      { text: 'ERR', highlighted: true },
+      { text: ' second ', highlighted: false },
+      { text: 'err', highlighted: true }
+    ])
+    expect(splitHighlightWithRegex('err at start', rx)).toEqual([
+      { text: 'err', highlighted: true },
+      { text: ' at start', highlighted: false }
+    ])
+    expect(splitHighlightWithRegex('no match here', rx)).toEqual([
+      { text: 'no match here', highlighted: false }
+    ])
+  })
+
+  it('normalizes idle policy, trims split UTF-8 buffers accurately, and checks profile/regex helpers', () => {
+    expect(normalizeIdlePolicy({ timeoutMinutes: 30, disconnectDuringTail: false })).toEqual({
+      timeoutMinutes: 30,
+      disconnectDuringTail: false
+    })
+    expect(
+      normalizeIdlePolicy(
+        { timeoutMinutes: 999 as unknown as 15, disconnectDuringTail: undefined },
+        DEFAULT_IDLE_POLICY
+      )
+    ).toEqual(DEFAULT_IDLE_POLICY)
+
+    // Split right inside a 3-byte Chinese UTF-8 character (`中` = E4 B8 AD): trailing 1 byte 0xAD + `abc\nnext\n`
+    const full = Buffer.from('中abc\nnext\n', 'utf8')
+    const splitBuf = full.subarray(2) // starts at byte 2 (0xAD), exact 5 bytes before `next\n`
+    const trimmed = trimLeadingPartialLineFromBuffer(splitBuf, 100, false)
+    expect(trimmed.droppedLeadingLine).toBe(true)
+    expect(trimmed.startOffset).toBe(105) // exact raw byte offset (NOT 107 from \uFFFD expansion)
+    expect(trimmed.text).toBe('next\n')
+
+    const baseProfile: ServerProfile = {
+      id: 'p1',
+      name: 'Prod API',
+      mode: 'ssh',
+      host: '10.0.0.8',
+      port: 22,
+      username: 'ops',
+      authType: 'password',
+      logDir: '/var/log/api',
+      rememberPassword: true,
+      hasSavedPassword: false,
+      createdAt: '2026-11-27T00:00:00Z',
+      updatedAt: '2026-11-27T00:00:00Z'
+    }
+    expect(profileNeedsPasswordPrompt(baseProfile)).toBe(true)
+    expect(profileNeedsPasswordPrompt({ ...baseProfile, hasSavedPassword: true })).toBe(false)
+    expect(matchesProfileQuery(baseProfile, '10.0.0.8')).toBe(true)
+    expect(matchesProfileQuery(baseProfile, 'nonexistent')).toBe(false)
+    expect(isCancelledIpcError(new Error('Remote command superseded by newer request'))).toBe(true)
+    expect(
+      isCancelledIpcError(new Error('Remote command cancelled because connection closed'))
+    ).toBe(true)
+    expect(isCancelledIpcError(new Error('Permission denied'))).toBe(false)
+    expect(isValidRegex('^err.*\\d+$')).toBe(true)
+    expect(isValidRegex('[unclosed')).toBe(false)
+  })
+})

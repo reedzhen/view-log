@@ -1,0 +1,77 @@
+appId: cn.reedzhen.viewlog
+productName: ViewLog
+directories:
+  buildResources: build
+  output: release
+files:
+  - 'out/**'
+  - 'build/icon.png'
+  - 'package.json'
+  - 'node_modules/ssh2/**'
+  - '!node_modules/ssh2/{SFTP.md,README.md,install.js,.eslint*,test/**,examples/**,.github/**}'
+  - 'node_modules/asn1/**'
+  - 'node_modules/bcrypt-pbkdf/**'
+  - 'node_modules/tweetnacl/**'
+  - 'node_modules/safer-buffer/**'
+  - '!node_modules/cpu-features/**'
+  - '!node_modules/nan/**'
+  - '!node_modules/buildcheck/**'
+npmRebuild: false
+asar: true
+electronLanguages:
+  - en
+  - zh_CN
+mac:
+  icon: build/icon.icns
+  category: public.app-category.developer-tools
+  target:
+    - target: dir
+      arch:
+        - arm64
+  darkModeSupport: true
+  identity: '-'
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  notarize: false
+dmg:
+  artifactName: '${productName}-${version}-mac-${arch}.${ext}'
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  artifactName: '${productName}-${version}-win-${arch}-setup.${ext}'
+  include: build/installer.nsh
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+portable:
+  artifactName: '${productName}-${version}-win-${arch}-portable.${ext}'
+linux:
+  icon: build/icon.png
+  category: Development
+  maintainer: reedzhen <reedzhen@users.noreply.github.com>
+  executableName: view-log
+  syncDesktopName: true
+  desktop:
+    entry:
+      Name: ViewLog
+      Comment: Fast, read-only desktop SSH & local log viewer
+      StartupWMClass: view-log
+  target:
+    - target: deb
+      arch:
+        - x64
+    - target: AppImage
+      arch:
+        - x64
+deb:
+  artifactName: '${productName}-${version}-linux-${arch}.${ext}'
+appImage:
+  artifactName: '${productName}-${version}-linux-${arch}.${ext}'

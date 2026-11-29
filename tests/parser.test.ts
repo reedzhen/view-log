@@ -1,0 +1,657 @@
+import { describe, expect, it } from 'vitest'
+import {
+  extractDateFromFilename,
+  groupFilesByDate,
+  isSupportedLogName
+} from '../src/main/parser/files'
+import { buildHighlightedMessageRuns, tokenizeLogMessage } from '../src/shared/messageTokens'
+import { analyzeLogEntries } from '../src/main/parser/issueAnalyzer'
+import {
+  isLogHeaderStart,
+  parseGrepContextOutput,
+  parseNumberedLines,
+  parseRawText
+} from '../src/main/parser/logParser'
+import { getEntryRawText } from '../src/shared/logEntry'
+import { buildTimelineStats } from '../src/shared/timeline'
+
+describe('file date extraction and grouping', () => {
+  it('extracts YYYY-MM-DD and YYYYMMDD from filenames and falls back to mtime', () => {
+    expect(extractDateFromFilename('2026-11-26.log', 0)).toEqual({
+      date: '2026-11-26',
+      dateSource: 'filename'
+    })
+    expect(extractDateFromFilename('error-20261126.log', 0)).toEqual({
+      date: '2026-11-26',
+      dateSource: 'filename'
+    })
+    expect(extractDateFromFilename('app_2026_11_24.log.gz', 0)).toEqual({
+      date: '2026-11-24',
+      dateSource: 'filename'
+    })
+    const mtime = new Date(2026, 10, 20, 12, 0, 0).getTime()
+    expect(extractDateFromFilename('runtime.log', mtime)).toEqual({
+      date: '2026-11-20',
+      dateSource: 'mtime'
+    })
+  })
+
+  it('groups files by date descending and puts error logs before service logs', () => {
+    const groups = groupFilesByDate([
+      { relativePath: '2026-11-25.log', size: 100, mtimeMs: 1000 },
+      { relativePath: '2026-11-26.log', size: 320, mtimeMs: 2000 },
+      { relativePath: 'error-20261126.log', size: 500, mtimeMs: 2000 },
+      { relativePath: 'access-20261126.log', size: 800, mtimeMs: 2000 }
+    ])
+    expect(groups).toHaveLength(2)
+    expect(groups[0].date).toBe('2026-11-26')
+    expect(groups[0].totalSize).toBe(1620)
+    expect(groups[0].files.map((f) => f.name)).toEqual([
+      'error-20261126.log',
+      '2026-11-26.log',
+      'access-20261126.log'
+    ])
+    expect(groups[1].date).toBe('2026-11-25')
+  })
+})
+
+describe('structured and generic log parser', () => {
+  it('parses structured service logs with multi-line Stack traces', () => {
+    const sample = [
+      '2026-11-26T08:42:01.465+08:00 [WARN] {4ef98bbf8b71eb183e1ab655f0cf1763} auth failed: token is empty',
+      '2026-11-26T09:29:24.218+08:00 [ERRO] {1f0b95a02174eb186a33b6551f2a304b} 设备上传图片失败 error:设备凭证无效',
+      'Stack:',
+      '1.  myapp/internal/controller/open.(*DeviceController).UploadFile',
+      '    /workspace/myapp/internal/controller/open/device.go:58',
+      '',
+      '2026-11-26T09:47:13.586+08:00 [INFO] {ea91269c1a75eb18b53ab655dc3faf17} ok'
+    ].join('\n')
+
+    const entries = parseRawText(sample, '2026-11-26.log', 1)
+    expect(entries).toHaveLength(3)
+    expect(entries[0]).toMatchObject({
+      startLine: 1,
+      endLine: 1,
+      level: 'WARN',
+      traceId: '4ef98bbf8b71eb183e1ab655f0cf1763',
+      displayTime: '08:42:01.465'
+    })
+    expect(entries[1]).toMatchObject({
+      startLine: 2,
+      endLine: 5,
+      level: 'ERRO',
+      traceId: '1f0b95a02174eb186a33b6551f2a304b'
+    })
+    expect(entries[1].stackLines).toHaveLength(3)
+    expect(entries[0].stackLines).toBeUndefined()
+    expect(entries[0].matchedLines).toBeUndefined()
+    expect(getEntryRawText(entries[1])).toBe(
+      [
+        '2026-11-26T09:29:24.218+08:00 [ERRO] {1f0b95a02174eb186a33b6551f2a304b} 设备上传图片失败 error:设备凭证无效',
+        'Stack:',
+        '1.  myapp/internal/controller/open.(*DeviceController).UploadFile',
+        '    /workspace/myapp/internal/controller/open/device.go:58'
+      ].join('\n')
+    )
+    expect(entries[2].startLine).toBe(7)
+    expect(entries[2].level).toBe('INFO')
+  })
+
+  it('parses HTTP error logs with method, path, bizCode, and Stack', () => {
+    const sample = [
+      '2026-11-26T09:29:24.218+08:00 {1f0b95a02174eb186a33b6551f2a304b} 200 "POST http api.example.com /open/device/file/upload HTTP/1.1" 4534.385, 198.51.100.22, "", "", 1413, "设备凭证无效", ""',
+      'Stack:',
+      '1. 设备凭证无效',
+      '   1).  myapp/internal/logic/device.(*sDevice).UploadFile'
+    ].join('\n')
+
+    const entries = parseRawText(sample, 'error-20261126.log', 10)
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({
+      startLine: 10,
+      endLine: 13,
+      level: 'ERRO',
+      traceId: '1f0b95a02174eb186a33b6551f2a304b',
+      http: {
+        statusCode: 200,
+        method: 'POST',
+        path: '/open/device/file/upload',
+        clientIp: '198.51.100.22',
+        bizCode: '1413',
+        bizMessage: '设备凭证无效'
+      }
+    })
+    expect(entries[0].stackLines).toHaveLength(3)
+  })
+
+  it('reconstructs full entry and matchedLines from grep -n -B/-A output when hit is inside Stack', () => {
+    const grepOut = [
+      '1-2026-11-26T08:42:01.465+08:00 [WARN] {4ef98bbf8b71eb183e1ab655f0cf1763} unrelated warn',
+      '2-2026-11-26T09:29:24.218+08:00 [ERRO] {1f0b95a02174eb186a33b6551f2a304b} 设备上传图片失败',
+      '3-Stack:',
+      '4-1.  myapp/internal/controller/open.(*DeviceController).UploadFile',
+      '5:    /workspace/myapp/internal/controller/open/device.go:58',
+      '6-',
+      '7-2026-11-26T09:47:13.586+08:00 [INFO] {ea91269c1a75eb18b53ab655dc3faf17} unrelated info'
+    ].join('\n')
+
+    const entries = parseGrepContextOutput(grepOut, '2026-11-26.log')
+    expect(entries).toHaveLength(1)
+    expect(entries[0].startLine).toBe(2)
+    expect(entries[0].matchedLines).toEqual([5])
+    expect(entries[0].stackLines).toHaveLength(3)
+  })
+
+  it('falls back cleanly on non-timestamped plain log lines', () => {
+    const entries = parseRawText('plain line A\nplain line B\n', 'custom.log', 1)
+    expect(entries).toHaveLength(2)
+    expect(entries[0].level).toBe('RAW')
+    expect(entries[1].startLine).toBe(2)
+  })
+
+  it('extracts subdirectory metadata and prioritizes service directory in multi-dir roots', () => {
+    const groups = groupFilesByDate([
+      { relativePath: 'mqtt/2026-11-26.log', size: 966, mtimeMs: 2000 },
+      { relativePath: 'sql/2026-11-26.log', size: 15000, mtimeMs: 2000 },
+      { relativePath: 'service/2026-11-26.log', size: 49000, mtimeMs: 2000 },
+      { relativePath: 'service/error-20261126.log', size: 1200, mtimeMs: 2000 },
+      { relativePath: 'asynq/2026-11-25.log', size: 4200, mtimeMs: 1000 }
+    ])
+    expect(groups).toHaveLength(2)
+    expect(groups[0].files.map((f) => `${f.directory}/${f.name}`)).toEqual([
+      'service/error-20261126.log',
+      'service/2026-11-26.log',
+      'mqtt/2026-11-26.log',
+      'sql/2026-11-26.log'
+    ])
+    expect(groups[1].files[0].directory).toBe('asynq')
+  })
+
+  it('parses JSONL logs with ctx, embedded Stack, multiline content, and omits redundant jsonFields object', () => {
+    const sample = [
+      JSON.stringify({
+        time: '2026-11-26 14:02:32.947',
+        level: 'INFO',
+        traceId: '007e216b0983eb1850183a330220d338',
+        ctx: 'DEV2026000001',
+        content: '收到业务数据上报: [countChange]'
+      }),
+      JSON.stringify({
+        time: '2026-11-26 14:02:30.745',
+        content: '\n---|---\n| :8001 | POST | /api/auth/login |\n| :8001 | GET | /api/health |'
+      }),
+      JSON.stringify({
+        time: '2026-11-26 14:03:01.100',
+        level: 'ERRO',
+        traceId: '007e216b0983eb1850183a330220d338',
+        content: '设备上传失败\nStack:\n1. myapp/internal/logic.Upload\n   /app/device.go:88'
+      })
+    ].join('\n')
+
+    const entries = parseRawText(sample, 'mqtt/2026-11-26.log', 1)
+    expect(entries).toHaveLength(3)
+    expect(entries[0]).toMatchObject({
+      isJson: true,
+      level: 'INFO',
+      displayTime: '14:02:32.947',
+      traceId: '007e216b0983eb1850183a330220d338',
+      ctx: 'DEV2026000001',
+      message: '收到业务数据上报: [countChange]'
+    })
+    expect('jsonFields' in entries[0]).toBe(false)
+    expect(entries[1].isJson).toBe(true)
+    expect(entries[1].level).toBe('INFO')
+    expect(entries[1].multilineBody?.length).toBe(3)
+    expect(entries[2].level).toBe('ERRO')
+    expect(entries[2].stackLines).toEqual([
+      'Stack:',
+      '1. myapp/internal/logic.Upload',
+      '   /app/device.go:88'
+    ])
+  })
+
+  it('parses Java Log4j/Spring, PHP Laravel, C# Serilog/ASP.NET, Python Traceback, and standalone stack traces', () => {
+    const sample = [
+      // 1. Java Log4j `[thread]HH:mm:ss  Method: ...` with JSON params (including array `"time":[...]`) + exception + stack
+      '[http-nio-8090-exec-10]08:53:29  Method: com.acme.FtpService.load(FtpService.java:98)',
+      '{"method":["load"],"path":["/resource/a.jpg"],"time":["1714265607033"]}',
+      'java.io.IOException: Error loading file from FTP server',
+      '\tat com.acme.FtpService.load(FtpService.java:98)',
+      '\tat java.lang.Thread.run(Thread.java:748)',
+      // 2. Java Spring Boot / Logback with comma milliseconds & bare level
+      '2026-11-27 10:04:00,123  ERROR 12345 --- [main] c.a.OrderService : Order sync failed',
+      '\tat com.acme.OrderService.sync(OrderService.java:42)',
+      // 3. PHP Laravel / Monolog bracketed timestamp + channel.LEVEL:
+      '[2026-11-27 10:05:00] production.ERROR: SQLSTATE[HY000] [2002] Connection refused',
+      '#0 /var/www/app/Database.php(42): PDO->__construct()',
+      // 4. C# Serilog `[HH:mm:ss ERR]` & spaced timezone
+      '[10:06:00 ERR] Payment gateway timeout',
+      '2026-11-27 10:06:05.321 +08:00 [WRN] Retry attempt 2',
+      // 5. ASP.NET Core console `fail:` prefix
+      'fail: MyApp.Workers.InvoiceWorker[0]',
+      '      System.InvalidOperationException: Sequence contains no elements',
+      // 6. Python logging with comma ms + Traceback
+      '2026-11-27 10:07:00,456 - ERROR - app.worker - Failed to parse payload',
+      'Traceback (most recent call last):',
+      '  File "/app/worker.py", line 88, in handle',
+      'ValueError: invalid literal for int()',
+      // 7. Go stdlib / Nginx slash date
+      '2026/11/27 10:08:00 [error] 102#0: *42 upstream timed out'
+    ].join('\n')
+
+    const entries = parseRawText(sample, 'mixed.log', 1)
+    expect(entries).toHaveLength(8)
+
+    expect(entries[0]).toMatchObject({
+      level: 'ERRO',
+      displayTime: '08:53:29',
+      ctx: 'http-nio-8090-exec-10'
+    })
+    expect(entries[0].message).toContain('java.io.IOException: Error loading file from FTP server')
+    expect(entries[0].stackLines?.length).toBe(4)
+
+    expect(entries[1]).toMatchObject({
+      level: 'ERRO',
+      displayTime: '10:04:00.123'
+    })
+    expect(entries[1].stackLines).toEqual(['\tat com.acme.OrderService.sync(OrderService.java:42)'])
+
+    expect(entries[2]).toMatchObject({
+      level: 'ERRO',
+      displayTime: '10:05:00',
+      ctx: 'production',
+      message: 'SQLSTATE[HY000] [2002] Connection refused'
+    })
+    expect(entries[2].stackLines).toEqual(['#0 /var/www/app/Database.php(42): PDO->__construct()'])
+
+    expect(entries[3]).toMatchObject({ level: 'ERRO', displayTime: '10:06:00', message: 'Payment gateway timeout' })
+    expect(entries[4]).toMatchObject({ level: 'WARN', displayTime: '10:06:05.321', message: 'Retry attempt 2' })
+    expect(entries[5]).toMatchObject({ level: 'ERRO' })
+    expect(entries[6]).toMatchObject({ level: 'ERRO', displayTime: '10:07:00.456' })
+    expect(entries[6].stackLines?.length).toBe(3)
+    expect(entries[7]).toMatchObject({ level: 'ERRO', displayTime: '10:08:00' })
+  })
+
+  it('folds standalone timeless Java/Python stack traces and orphan mid-stack slices instead of exploding into RAW lines', () => {
+    const raw = [
+      '\tat redis.clients.jedis.Connection.connect(Connection.java:184)',
+      '\tat java.net.Socket.connect(Unknown Source)',
+      'Caused by: java.net.SocketTimeoutException: connect timed out',
+      '\t... 78 more',
+      'java.lang.NullPointerException: missing key',
+      '\tat com.acme.Cache.get(Cache.java:51)',
+      'Traceback (most recent call last):',
+      '  File "/app/main.py", line 12, in run',
+      'RuntimeError: boom'
+    ].join('\n')
+
+    const entries = parseRawText(raw, 'globleErrorLog.log', 1)
+    expect(entries.every((e) => e.level === 'ERRO')).toBe(true)
+    expect(entries).toHaveLength(3)
+    expect(entries[0].stackLines?.length).toBe(3)
+    expect(entries[1].message).toBe('java.lang.NullPointerException: missing key')
+    expect(entries[1].stackLines).toEqual(['\tat com.acme.Cache.get(Cache.java:51)'])
+    expect(entries[2].message).toBe('Traceback (most recent call last):')
+    expect(entries[2].stackLines?.length).toBe(2)
+  })
+
+  it('preserves exact endLine when blank lines immediately follow a log header before stack lines', () => {
+    const entries = parseNumberedLines(
+      [
+        { lineNo: 10, text: '2026-11-27 10:00:00.000 [ERRO] database failure' },
+        { lineNo: 11, text: '' },
+        { lineNo: 12, text: '  at com.acme.Repo.query(Repo.java:88)', isMatch: true },
+        { lineNo: 13, text: '' }
+      ],
+      'app.log'
+    )
+    expect(entries).toHaveLength(1)
+    expect(entries[0].startLine).toBe(10)
+    expect(entries[0].endLine).toBe(12)
+    expect(entries[0].matchedLines).toEqual([12])
+  })
+
+  it('recognizes rotated .gz filenames without .log. while rejecting .tar.gz and .tgz archives', () => {
+    expect(isSupportedLogName('syslog.1.gz')).toBe(true)
+    expect(isSupportedLogName('messages-20261126.gz')).toBe(true)
+    expect(isSupportedLogName('access-20261126.gz')).toBe(true)
+    expect(isSupportedLogName('error-2026-11-26.gz')).toBe(true)
+    expect(isSupportedLogName('backup-20261126.tar.gz')).toBe(false)
+    expect(isSupportedLogName('app.log.tar.gz')).toBe(false)
+    expect(isSupportedLogName('bundle.tgz')).toBe(false)
+
+    const groups = groupFilesByDate([
+      { relativePath: 'syslog-20261126.gz', size: 2048, mtimeMs: 1000 },
+      { relativePath: 'access-20261126.gz', size: 4096, mtimeMs: 1000 },
+      { relativePath: 'error-20261126.gz', size: 1024, mtimeMs: 1000 }
+    ])
+    expect(groups).toHaveLength(1)
+    expect(groups[0].files.map((f) => [f.name, f.category, f.isGzip])).toEqual([
+      ['error-20261126.gz', 'error', true],
+      ['syslog-20261126.gz', 'service', true],
+      ['access-20261126.gz', 'access', true]
+    ])
+  })
+
+  it('parses Nginx/Apache Common & Combined Access Logs (IPv4/IPv6/vhost/trace_id) and feeds TimelineSparkline', () => {
+    const sample = [
+      '198.51.100.12 - - [27/Nov/2026:10:04:00 +0800] "POST /api/v1/orders?id=123 HTTP/1.1" 502 157 "https://example.com" "curl/8.4.0" request_id=9f8e7d6c5b4a3210',
+      '2001:db8::1 - alice [27/Nov/2026:10:05:12 +0800] "GET /missing HTTP/2.0" 404 - "-" "Mozilla/5.0"',
+      'api.example.com:443 10.0.0.8 - - [27/Nov/2026:10:06:30 +0800] "GET /health HTTP/1.1" 200 12',
+      '10.0.0.9 - - [27/Nov/2026:10:07:00 +0800] "-" 400 0 "-" "-"'
+    ].join('\n')
+
+    const lines = sample.split('\n')
+    expect(lines.every((l) => isLogHeaderStart(l))).toBe(true)
+
+    const entries = parseRawText(sample, 'access.log', 1)
+    expect(entries).toHaveLength(4)
+    expect(entries[0]).toMatchObject({
+      level: 'ERRO',
+      timestamp: '2026-11-27T10:04:00+08:00',
+      displayTime: '10:04:00',
+      traceId: '9f8e7d6c5b4a3210',
+      http: {
+        statusCode: 502,
+        method: 'POST',
+        path: '/api/v1/orders?id=123',
+        clientIp: '198.51.100.12'
+      }
+    })
+    expect(entries[1]).toMatchObject({
+      level: 'WARN',
+      displayTime: '10:05:12',
+      http: {
+        statusCode: 404,
+        method: 'GET',
+        path: '/missing',
+        clientIp: '2001:db8::1'
+      }
+    })
+    expect(entries[2]).toMatchObject({
+      level: 'HTTP',
+      displayTime: '10:06:30',
+      http: {
+        statusCode: 200,
+        method: 'GET',
+        host: 'api.example.com:443',
+        path: '/health',
+        clientIp: '10.0.0.8'
+      }
+    })
+    expect(entries[3]).toMatchObject({
+      level: 'WARN',
+      http: { statusCode: 400, method: '', path: '-' }
+    })
+
+    const timeline = buildTimelineStats(entries)
+    expect(timeline).not.toBeNull()
+    expect(timeline?.totalErro).toBe(1)
+    expect(timeline?.totalWarn).toBe(2)
+  })
+
+  it('parses logfmt lines (quotes, escapes, epoch ts, trace_id, embedded stack) without false positives on plain key=value text', () => {
+    const sample = [
+      'time=2026-11-27T10:04:00.123Z level=error service=order-api trace_id=4ef98bbf8b71eb183e1ab655f0cf1763 msg="database \\"primary\\" timeout" err="dial tcp 10.0.0.5:5432: i/o timeout" retries=3',
+      'ts=1732673040 lvl=warn caller=handler.go:42 msg="slow query" duration=1520ms',
+      't=2026-11-27T10:05:00+08:00 lvl=eror component=worker msg="panic recovered" stack="goroutine 1:\\n/app/worker.go:88"',
+      'foo=bar baz=123',
+      'plain text with key=value in middle'
+    ].join('\n')
+
+    const rawLines = sample.split('\n')
+    expect(isLogHeaderStart(rawLines[0])).toBe(true)
+    expect(isLogHeaderStart(rawLines[1])).toBe(true)
+    expect(isLogHeaderStart(rawLines[2])).toBe(true)
+    // Missing log signature (no time/level) or unkeyed prose must NOT trigger logfmt
+    expect(isLogHeaderStart(rawLines[3])).toBe(false)
+    expect(isLogHeaderStart(rawLines[4])).toBe(false)
+
+    const entries = parseRawText(rawLines.slice(0, 3).join('\n'), 'app.log', 1)
+    expect(entries).toHaveLength(3)
+    expect(entries[0]).toMatchObject({
+      level: 'ERRO',
+      displayTime: '10:04:00.123',
+      ctx: 'order-api',
+      traceId: '4ef98bbf8b71eb183e1ab655f0cf1763'
+    })
+    expect(entries[0].message).toBe(
+      'database "primary" timeout: dial tcp 10.0.0.5:5432: i/o timeout retries=3'
+    )
+    expect(entries[1]).toMatchObject({
+      level: 'WARN',
+      ctx: 'handler.go:42',
+      message: 'slow query duration=1520ms'
+    })
+    expect(entries[1].displayTime).toMatch(/^\d{2}:\d{2}:\d{2}\.000$/)
+    expect(entries[2]).toMatchObject({
+      level: 'ERRO',
+      startLine: 3,
+      endLine: 3,
+      ctx: 'worker',
+      message: 'panic recovered'
+    })
+    expect(entries[2].stackLines).toEqual(['Stack:', 'goroutine 1:', '/app/worker.go:88'])
+    // Single-line embedded stack must export verbatim rawHeader without duplicating stackLines
+    expect(getEntryRawText(entries[2])).toBe(rawLines[2])
+
+    const nonLogfmt = parseRawText(rawLines.slice(3).join('\n'), 'plain.log', 1)
+    expect(nonLogfmt.every((e) => e.level === 'RAW')).toBe(true)
+  })
+
+  it('omits empty optional keys for Structured Clone and caps cluster sample stacks', () => {
+    const plain = parseRawText('2026-11-27 10:00:00.000 [INFO] simple healthcheck ok', 'app.log', 1)
+    expect(plain).toHaveLength(1)
+    // Ensure undefined optional keys are not allocated as own enumerable slots
+    expect(Object.keys(plain[0]).sort()).toEqual(
+      [
+        'displayTime',
+        'endLine',
+        'id',
+        'level',
+        'message',
+        'rawHeader',
+        'sourceFile',
+        'startLine',
+        'timestamp'
+      ].sort()
+    )
+
+    const grepParsed = parseGrepContextOutput(
+      ['10:2026-11-27 10:02:00.000 [ERRO] boom', '11-java.lang.RuntimeException: boom'].join('\n'),
+      'svc.log'
+    )
+    const deepEntry = {
+      ...grepParsed[0],
+      stackLines: Array.from({ length: 150 }, (_, i) => `\tat pkg.Frame.f${i}(Frame.java:${i + 1})`)
+    }
+    const report = analyzeLogEntries('svc.log', [deepEntry], { truncated: false, durationMs: 1 })
+    expect(report.clusters).toHaveLength(1)
+    expect('matchedLines' in report.clusters[0].sampleEntry).toBe(false)
+    expect(report.clusters[0].sampleEntry.stackLines).toHaveLength(121)
+    expect(report.clusters[0].sampleEntry.stackLines?.[120]).toContain('30 more lines')
+  })
+
+  it('parses sequence-prefixed device ring logs (calibrated & uncalibrated) and compact [module]level logs', () => {
+    const sample = [
+      '#1 时间未校准 · 开机 00:00:20 启动/信息 启动 EdgeDeviceX1 5.55.0 (55500)',
+      '#3 时间未校准 · 开机 00:00:21 系统/警告 上次恢复记录 pending=true reason=none',
+      '#4 2026-11-27 08:21:06 系统/信息 模型: /system/edge/model-slots/B/model.bin',
+      '状态文件: /system/edge/data/device.state',
+      '#39 2026-11-27 08:21:09 维护/错误 维护通道异常: 维护接口超时',
+      '#271 2026-11-27 15:09:11 计数/警告 人工计数修正 in=0 out=0 occupancy=0（不自动补偿）',
+      '2026-11-27 08:34:46[云端接入]warnMQTT 连接断开，进入重连退避',
+      '2026-11-27 08:34:46[云端接入]errorMQTT 未连上，失败于会话读写',
+      '2026-11-27 08:35:17[计数]info过线事件 track=236 direction=out frame=1667798'
+    ].join('\n')
+
+    const entries = parseRawText(sample, 'DEV000000001_业务日志环_20261127_151456.log', 1)
+    expect(entries).toHaveLength(8)
+
+    expect(entries[0]).toMatchObject({
+      level: 'INFO',
+      ctx: '启动',
+      displayTime: '+00:00:20',
+      timestamp: '时间未校准 · 开机 00:00:20',
+      message: '启动 EdgeDeviceX1 5.55.0 (55500)'
+    })
+    expect(entries[1]).toMatchObject({
+      level: 'WARN',
+      ctx: '系统',
+      displayTime: '+00:00:21'
+    })
+    expect(entries[2]).toMatchObject({
+      startLine: 3,
+      endLine: 4,
+      level: 'INFO',
+      ctx: '系统',
+      displayTime: '08:21:06',
+      message: '模型: /system/edge/model-slots/B/model.bin',
+      stackLines: ['状态文件: /system/edge/data/device.state']
+    })
+    expect(entries[3]).toMatchObject({
+      level: 'ERRO',
+      ctx: '维护',
+      displayTime: '08:21:09',
+      message: '维护通道异常: 维护接口超时'
+    })
+    expect(entries[4]).toMatchObject({
+      level: 'WARN',
+      ctx: '计数',
+      displayTime: '15:09:11'
+    })
+    expect(entries[5]).toMatchObject({
+      level: 'WARN',
+      ctx: '云端接入',
+      displayTime: '08:34:46',
+      message: 'MQTT 连接断开，进入重连退避'
+    })
+    expect(entries[6]).toMatchObject({
+      level: 'ERRO',
+      ctx: '云端接入',
+      displayTime: '08:34:46',
+      message: 'MQTT 未连上，失败于会话读写'
+    })
+    expect(entries[7]).toMatchObject({
+      level: 'INFO',
+      ctx: '计数',
+      displayTime: '08:35:17',
+      message: '过线事件 track=236 direction=out frame=1667798'
+    })
+
+    // Header start detector matches new formats without falsely matching PHP `#0 /path` frames
+    expect(isLogHeaderStart('#271 2026-11-27 15:09:11 计数/警告 人工计数修正')).toBe(true)
+    expect(isLogHeaderStart('#1 时间未校准 · 开机 00:00:20 启动/信息 启动')).toBe(true)
+    expect(isLogHeaderStart('2026-11-27 08:35:17[计数]info过线事件 track=236')).toBe(true)
+    expect(isLogHeaderStart('#0 /var/www/app/Database.php(42): PDO->__construct()')).toBe(false)
+
+    // Timeline excludes uncalibrated `+00:00:20` uptime entries so span starts at calibrated 08:21
+    const timeline = buildTimelineStats(entries)
+    expect(timeline).not.toBeNull()
+    expect(timeline?.spanLabel.startsWith('08:21')).toBe(true)
+
+    // Issue analysis picks up ERRO & WARN clusters cleanly
+    const report = analyzeLogEntries('ring.log', entries, { truncated: false, durationMs: 1 })
+    expect(report.errorCount).toBe(2)
+    expect(report.warnCount).toBe(3)
+  })
+
+  it('tokenizes log messages semantically and overlays cross-token search highlights cleanly', () => {
+    const msg =
+      'ack cmd=setCount id=3de8479e-14c6-47c0-9ae7-7ee6400d1ed5 error=- queued=true body={"cmd":"setCount","inCount":0}'
+    const tokens = tokenizeLogMessage(msg)
+
+    expect(tokens.map((t) => `${t.kind}:${t.text}`)).toEqual([
+      'plain:ack ',
+      'key:cmd',
+      'dim:=',
+      'val:setCount',
+      'plain: ',
+      'key:id',
+      'dim:=',
+      'val:3de8479e-14c6-47c0-9ae7-7ee6400d1ed5',
+      'plain: ',
+      'key:error',
+      'dim:=-',
+      'plain: ',
+      'key:queued',
+      'dim:=',
+      'num:true',
+      'plain: ',
+      'key:body',
+      'dim:={',
+      'key:"cmd"',
+      'dim::',
+      'val:"setCount"',
+      'dim:,',
+      'key:"inCount"',
+      'dim::',
+      'num:0',
+      'dim:}'
+    ])
+
+    // Error values highlight in error color; CJK keys and standalone IP/paths work
+    const errTokens = tokenizeLogMessage('连接失败 peer=198.51.100.23 error=timeout 抓拍=有')
+    expect(errTokens).toContainEqual({ kind: 'erro', text: 'timeout' })
+    expect(errTokens).toContainEqual({ kind: 'key', text: '抓拍' })
+    expect(errTokens).toContainEqual({ kind: 'val', text: '有' })
+
+    // Cross-token search highlight (`cmd=setCount`) merges into a single highlighted run
+    const runs = buildHighlightedMessageRuns(msg, /cmd=setCount/gi)
+    expect(runs.find((r) => r.highlighted)?.text).toBe('cmd=setCount')
+    expect(runs.map((r) => r.text).join('')).toBe(msg)
+  })
+
+  it('folds orphan Go and GoFrame stack slices without false positives on compiler output, lists, or plain RAW logs', () => {
+    const goOrphanSlice = [
+      '\t/workspace/myapp/internal/logic/device/device.go:418',
+      '2). myapp/internal/logic/open.(*sOpen).getTargetDevice',
+      '\t/workspace/myapp/internal/logic/open/open.go:278',
+      '',
+      '2026-11-28T18:31:13.808+08:00 [ERRO] {09eb51fddb} POST /open/device/control 1401 设备不存在'
+    ].join('\n')
+
+    const goEntries = parseRawText(goOrphanSlice, 'error-20261128.log', 101)
+    expect(goEntries).toHaveLength(2)
+    expect(goEntries.some((e) => e.level === 'RAW')).toBe(false)
+    expect(goEntries[0].level).toBe('ERRO')
+    expect(goEntries[0].stackLines).toHaveLength(2)
+    expect(goEntries[1]).toMatchObject({
+      startLine: 105,
+      level: 'ERRO',
+      displayTime: '18:31:13.808'
+    })
+
+    const panicSlice = [
+      'goroutine 18 [chan receive, 5 minutes]:',
+      'main.workerLoop(0x1400012c000)',
+      '\t/app/cmd/server/main.go:84 +0x1a4'
+    ].join('\n')
+    const panicEntries = parseRawText(panicSlice, 'panic.log', 1)
+    expect(panicEntries).toHaveLength(1)
+    expect(panicEntries[0].level).toBe('ERRO')
+    expect(panicEntries[0].stackLines).toHaveLength(2)
+
+    // False-positive guards for generic logs:
+    // 1. Unindented compiler/linter output & plain file references must stay independent RAW lines
+    const buildOutput = [
+      'main.go:42:10: undefined: runServer',
+      '/var/log/nginx/error.log:100',
+      'plain build summary line'
+    ].join('\n')
+    const buildEntries = parseRawText(buildOutput, 'build.txt', 1)
+    expect(buildEntries).toHaveLength(3)
+    expect(buildEntries.every((e) => e.level === 'RAW')).toBe(true)
+
+    // 2. Timestamped log without explicit level + numbered checklist / `Stack:` prose must stay INFO
+    const checklistLog = [
+      '2026-11-28 10:00:00 startup checklist completed',
+      '1. Check database pool',
+      '2) Bind HTTP listener on :8080',
+      'Stack: worker pool ready'
+    ].join('\n')
+    const checklistEntries = parseRawText(checklistLog, 'app.log', 1)
+    expect(checklistEntries).toHaveLength(1)
+    expect(checklistEntries[0].level).toBe('INFO')
+  })
+})
