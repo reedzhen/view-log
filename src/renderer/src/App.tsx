@@ -70,7 +70,6 @@ const LazyIssueSummaryDrawer = lazy(() =>
 
 const MIN_REFRESH_SPIN_MS = 500
 const LAZY_UNMOUNT_DELAY_MS = 300
-const TAIL_FOOTER_SPACER = <div className="h-16 shrink-0" aria-hidden="true" />
 
 /**
  * Mounts lazy modals/drawers on demand and fully unmounts their Fiber subtree after close
@@ -108,7 +107,7 @@ export default function App(): React.JSX.Element {
   const [homeOpen, setHomeOpen] = useState(false)
   const [settingsModal, setSettingsModal] = useState<{ open: boolean; tab: SettingsTab }>({
     open: false,
-    tab: 'appearance'
+    tab: 'general'
   })
   const [mcpState, setMcpState] = useState<McpRuntimeState | null>(null)
   const [updateState, setUpdateState] = useState<AppUpdateState | null>(null)
@@ -222,7 +221,7 @@ export default function App(): React.JSX.Element {
     }
   }, [])
 
-  const handleOpenSettings = useCallback((tab: SettingsTab = 'appearance') => {
+  const handleOpenSettings = useCallback((tab: SettingsTab = 'general') => {
     setSettingsModal({ open: true, tab })
   }, [])
 
@@ -824,7 +823,7 @@ export default function App(): React.JSX.Element {
       e.preventDefault()
       setSettingsModal((prev) => ({
         open: !prev.open,
-        tab: prev.open ? prev.tab : 'appearance'
+        tab: prev.open ? prev.tab : 'general'
       }))
     } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
       if (!showingHome && selectedFile && !anyModalOpen) {
@@ -1069,6 +1068,8 @@ export default function App(): React.JSX.Element {
         refreshing={filesLoading || workspace.logsLoading || manualRefreshing}
         switchingProfileId={quickConnectingId}
         reconnecting={reconnecting}
+        selectedFile={selectedFile}
+        entryCount={workspace.displayedEntries.length}
         mcpState={mcpState}
         updateState={updateState}
         onGoHome={() => setHomeOpen(true)}
@@ -1079,7 +1080,7 @@ export default function App(): React.JSX.Element {
         onManageConnections={() => handleOpenConnectModal({ intent: 'new' })}
         onDisconnect={() => void handleDisconnect()}
         onRefresh={() => void handleManualRefresh()}
-        onOpenSettings={() => handleOpenSettings('appearance')}
+        onOpenSettings={() => handleOpenSettings('general')}
         onOpenMcpSettings={() => handleOpenSettings('mcp')}
         onOpenUpdateDownload={() => void handleOpenUpdateDownload()}
         onDismissUpdate={(version) => void handleDismissUpdate(version)}
@@ -1121,7 +1122,6 @@ export default function App(): React.JSX.Element {
               <>
                 <LogToolbar
                   file={selectedFile}
-                  entryCount={workspace.displayedEntries.length}
                   searchInputRef={searchInputRef}
                   query={workspace.query}
                   excludeTerms={workspace.parsedQuery.excludeTerms}
@@ -1144,14 +1144,6 @@ export default function App(): React.JSX.Element {
                       : undefined
                   }
                   tailMode={tail.tailMode}
-                  tailPaused={tail.tailPaused}
-                  tailRunning={tail.tailRunning}
-                  sentinelConfig={tail.sentinelConfig}
-                  sentinelHits={tail.sentinelHits}
-                  onSentinelConfigChange={tail.setSentinelConfig}
-                  onTestSentinel={tail.handleTestSentinel}
-                  onSelectSentinelHit={tail.focusLogEntryById}
-                  onClearSentinelHits={() => tail.setSentinelHits([])}
                   onQueryChange={workspace.setQuery}
                   onRemoveExcludeTerm={workspace.handleRemoveExcludeTerm}
                   onSubmitSearch={() => void workspace.executeRemoteSearch()}
@@ -1162,10 +1154,25 @@ export default function App(): React.JSX.Element {
                   onToggleSortOrder={workspace.handleToggleSortOrder}
                   onToggleExpandAllStacks={() => workspace.setAllStacksExpanded((v) => !v)}
                   onToggleTailMode={() => void handleToggleTailMode()}
-                  onToggleTailPause={() => tail.setTailPaused((v) => !v)}
-                  onClearTailBuffer={tail.clearTailBuffer}
                   onOpenIssueSummary={() => void issue.handleOpenSummary()}
                 />
+
+                {tail.tailMode && (
+                  <TailWatchPill
+                    fileKey={selectedFile.relativePath}
+                    tailRunning={tail.tailRunning}
+                    tailPaused={tail.tailPaused}
+                    sentinelConfig={tail.sentinelConfig}
+                    sentinelHits={tail.sentinelHits}
+                    onSentinelConfigChange={tail.setSentinelConfig}
+                    onTestSentinel={tail.handleTestSentinel}
+                    onSelectSentinelHit={tail.focusLogEntryById}
+                    onClearSentinelHits={() => tail.setSentinelHits([])}
+                    onTogglePause={() => tail.setTailPaused((v) => !v)}
+                    onClearTailBuffer={tail.clearTailBuffer}
+                    onStopTail={() => void handleToggleTailMode()}
+                  />
+                )}
 
                 <TimelineSparkline
                   entries={workspace.sparklineSourceEntries}
@@ -1194,7 +1201,7 @@ export default function App(): React.JSX.Element {
                   header={workspace.sortOrder === 'asc' ? loadEarlierBanner : backToLatestBanner}
                   footer={
                     tail.tailMode
-                      ? TAIL_FOOTER_SPACER
+                      ? null
                       : workspace.sortOrder === 'desc'
                         ? loadEarlierBanner
                         : backToLatestBanner
@@ -1202,19 +1209,6 @@ export default function App(): React.JSX.Element {
                   emptyOrLoading={listEmptyOrLoading}
                   renderRow={renderLogRow}
                 />
-
-                {tail.tailMode && (
-                  <TailWatchPill
-                    fileKey={selectedFile.relativePath}
-                    tailRunning={tail.tailRunning}
-                    tailPaused={tail.tailPaused}
-                    sentinelConfig={tail.sentinelConfig}
-                    sentinelHits={tail.sentinelHits}
-                    onTogglePause={() => tail.setTailPaused((v) => !v)}
-                    onStopTail={() => void handleToggleTailMode()}
-                    onJumpLatestHit={tail.focusLogEntryById}
-                  />
-                )}
               </>
             ) : (
               <div className="flex flex-1 flex-col items-center justify-center text-xs text-[var(--vl-text-muted)]">

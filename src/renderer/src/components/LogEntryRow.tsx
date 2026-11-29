@@ -7,6 +7,7 @@ import {
   Check,
   Code,
   Copy,
+  FunnelSimple,
   ListMagnifyingGlass,
   Tag,
   TextAlignLeft
@@ -305,40 +306,27 @@ export const LogEntryRow = memo(function LogEntryRow({
           {entry.level}
         </span>
 
-        {/* TraceId link + in-file filter spacing */}
-        {entry.traceId && (
-          <div className="flex shrink-0 items-center gap-0.5">
-            {onCrossFileTrace ? (
-              <button
-                type="button"
-                onClick={() => onCrossFileTrace(entry.traceId!)}
-                title={t('row.traceTitle', { id: entry.traceId })}
-                className="inline-flex items-center rounded px-1 -mx-0.5 text-[11px] transition hover:bg-[var(--vl-trace-bg)]"
-                style={{ color: 'var(--vl-trace)' }}
-              >
-                <span>{entry.traceId.slice(0, 10)}</span>
-              </button>
-            ) : (
-              <span
-                title={entry.traceId}
-                className="inline-flex items-center rounded px-1 -mx-0.5 text-[11px]"
-                style={{ color: 'var(--vl-trace)' }}
-              >
-                {entry.traceId.slice(0, 10)}
-              </span>
-            )}
-            {onFilterKeywordInFile && (
-              <button
-                type="button"
-                onClick={() => onFilterKeywordInFile(entry.traceId!)}
-                title={t('row.filterInFileTitle')}
-                className="hidden rounded px-1 py-0.5 text-[10px] text-[var(--vl-text-muted)] opacity-0 transition group-hover:inline-block group-hover:opacity-100 hover:bg-[var(--vl-surface-2)] hover:text-[var(--vl-text)] @[740px]:inline-block"
-              >
-                {t('row.filterInFile')}
-              </button>
-            )}
-          </div>
-        )}
+        {/* TraceId link (stable width on hover -- no inline text shift) */}
+        {entry.traceId &&
+          (onCrossFileTrace ? (
+            <button
+              type="button"
+              onClick={() => onCrossFileTrace(entry.traceId!)}
+              title={t('row.traceTitle', { id: entry.traceId })}
+              className="inline-flex shrink-0 items-center rounded px-1 -mx-0.5 text-[11px] transition hover:bg-[var(--vl-trace-bg)]"
+              style={{ color: 'var(--vl-trace)' }}
+            >
+              <span>{entry.traceId.slice(0, 10)}</span>
+            </button>
+          ) : (
+            <span
+              title={entry.traceId}
+              className="inline-flex shrink-0 items-center rounded px-1 -mx-0.5 text-[11px]"
+              style={{ color: 'var(--vl-trace)' }}
+            >
+              {entry.traceId.slice(0, 10)}
+            </span>
+          ))}
 
         {/* Context tag */}
         {entry.ctx &&
@@ -449,6 +437,18 @@ export const LogEntryRow = memo(function LogEntryRow({
                 >
                   <Code size={12} />
                   <span>{t('row.rawButton')}</span>
+                </button>
+              )}
+
+              {entry.traceId && onFilterKeywordInFile && (
+                <button
+                  type="button"
+                  onClick={() => onFilterKeywordInFile(entry.traceId!)}
+                  title={t('row.filterInFileTitle')}
+                  className="flex h-6 items-center gap-1 rounded px-1.5 text-[11px] whitespace-nowrap text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-surface-2)] hover:text-[var(--vl-text)]"
+                >
+                  <FunnelSimple size={12} />
+                  <span>{t('row.filterInFile')}</span>
                 </button>
               )}
 

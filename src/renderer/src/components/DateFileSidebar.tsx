@@ -1,7 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowsInLineVertical,
-  ArrowsOutLineVertical,
   CalendarBlank,
   CaretDown,
   CaretRight,
@@ -10,17 +8,14 @@ import {
   FileX,
   Folder,
   MagnifyingGlass,
-  SortAscending,
-  SortDescending,
   X
 } from '@phosphor-icons/react'
+import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from '../../../shared/layout'
 import type { DateGroup, DefaultDateRange, LogFileItem } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { formatBytes, formatFriendlyDate } from '../utils/format'
-import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from '../../../shared/layout'
 
 type SidebarViewMode = 'date' | 'directory'
-type SidebarSortOrder = 'desc' | 'asc'
 
 interface DateFileSidebarProps {
   sessionKey?: string
@@ -62,10 +57,7 @@ export const DateFileSidebar = memo(function DateFileSidebar({
   const [filterText, setFilterText] = useState('')
   const [viewMode, setViewMode] = useState<SidebarViewMode>('date')
   const [dateRange, setDateRange] = useState<DefaultDateRange>(defaultDateRange)
-  const [sortOrder, setSortOrder] = useState<SidebarSortOrder>('desc')
-  // Default: ALL groups collapsed so the sidebar stays calm and uncluttered
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({})
-  const [allExpanded, setAllExpanded] = useState<boolean>(false)
 
   useEffect(() => {
     setDateRange(defaultDateRange)
@@ -74,8 +66,8 @@ export const DateFileSidebar = memo(function DateFileSidebar({
   useEffect(() => {
     setFilterText('')
     setExpandedMap({})
-    setAllExpanded(false)
   }, [sessionKey])
+
   const [resizing, setResizing] = useState(false)
   const dragStartRef = useRef<{ startX: number; startWidth: number; latestWidth: number } | null>(
     null
@@ -116,13 +108,11 @@ export const DateFileSidebar = memo(function DateFileSidebar({
   const rangeFilteredGroups = useMemo(() => {
     if (dateRange === 'all' || groups.length === 0) return groups
     const days = dateRange === '7d' ? 7 : 30
-    // Anchor to today, or fall back to latest file date when browsing archived logs
     const now = new Date()
     const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
     const latestFileUtc = parseYmdToUtcMs(groups[0].date)
-    const anchorUtc = latestFileUtc > 0 && todayUtc - latestFileUtc > days * 86400000
-      ? latestFileUtc
-      : todayUtc
+    const anchorUtc =
+      latestFileUtc > 0 && todayUtc - latestFileUtc > days * 86400000 ? latestFileUtc : todayUtc
     const cutoffUtc = anchorUtc - (days - 1) * 86400000
 
     return groups.filter((g) => {
@@ -133,7 +123,7 @@ export const DateFileSidebar = memo(function DateFileSidebar({
 
   const filteredDateGroups = useMemo(() => {
     const q = filterText.trim().toLowerCase()
-    const list = rangeFilteredGroups
+    return rangeFilteredGroups
       .map((g) => {
         if (!q || g.date.includes(q)) return g
         const matched = g.files.filter(
@@ -146,9 +136,7 @@ export const DateFileSidebar = memo(function DateFileSidebar({
         return { ...g, files: matched }
       })
       .filter((g): g is DateGroup => g !== null)
-
-    return sortOrder === 'desc' ? list : [...list].reverse()
-  }, [rangeFilteredGroups, filterText, sortOrder])
+  }, [rangeFilteredGroups, filterText])
 
   const directoryGroups = useMemo<DirGroup[]>(() => {
     if (viewMode !== 'directory' || !hasSubdirectories) return []
@@ -165,10 +153,7 @@ export const DateFileSidebar = memo(function DateFileSidebar({
     const result: DirGroup[] = []
     for (const [directory, items] of map.entries()) {
       items.sort((a, b) => {
-        const diff =
-          sortOrder === 'desc'
-            ? b.file.date.localeCompare(a.file.date)
-            : a.file.date.localeCompare(b.file.date)
+        const diff = b.file.date.localeCompare(a.file.date)
         return diff !== 0 ? diff : a.file.name.localeCompare(b.file.name)
       })
       result.push({ directory, files: items })
@@ -179,7 +164,7 @@ export const DateFileSidebar = memo(function DateFileSidebar({
       return a.directory.localeCompare(b.directory)
     })
     return result
-  }, [viewMode, hasSubdirectories, filteredDateGroups, dateGroupMap, sortOrder, t])
+  }, [viewMode, hasSubdirectories, filteredDateGroups, dateGroupMap, t])
 
   const friendlyDateLabels = useMemo(
     () => ({ today: t('date.today'), yesterday: t('date.yesterday') }),
@@ -188,23 +173,16 @@ export const DateFileSidebar = memo(function DateFileSidebar({
 
   const isFiltering = filterText.trim().length > 0
 
-  const isGroupExpanded = (key: string): boolean => {
-    // Auto-expand while user is actively typing a filename search filter
+  const isGroupExpanded = (key: string, defaultOpen: boolean): boolean => {
     if (isFiltering) return true
     if (expandedMap[key] !== undefined) return expandedMap[key]
-    return allExpanded
+    return defaultOpen
   }
 
-  const toggleGroup = (key: string): void => {
+  const toggleGroup = (key: string, defaultOpen: boolean): void => {
     if (isFiltering) return
-    const currentlyExpanded = isGroupExpanded(key)
+    const currentlyExpanded = isGroupExpanded(key, defaultOpen)
     setExpandedMap((prev) => ({ ...prev, [key]: !currentlyExpanded }))
-  }
-
-  const handleToggleAll = (): void => {
-    const next = !allExpanded
-    setAllExpanded(next)
-    setExpandedMap({})
   }
 
   const renderFileItem = (
@@ -271,7 +249,7 @@ export const DateFileSidebar = memo(function DateFileSidebar({
       style={{ width: `${width}px` }}
       className="relative flex h-full shrink-0 flex-col border-r border-[var(--vl-border)] bg-[var(--vl-surface)]"
     >
-      {/* Row 1: Full-width file filter | Row 2: View mode + Time range + Sort/Expand */}
+      {/* Row 1: Filter | Row 2: Date / Directory switch + Time range */}
       <div className="space-y-2 border-b border-[var(--vl-border)] px-2.5 py-2">
         <div className="relative">
           <MagnifyingGlass
@@ -299,13 +277,13 @@ export const DateFileSidebar = memo(function DateFileSidebar({
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-1.5">
+        <div className="flex items-center justify-between gap-2">
           {hasSubdirectories ? (
             <div className="inline-flex h-7 shrink-0 items-center rounded-md bg-[var(--vl-surface-2)] p-0.5 text-[11px]">
               <button
                 type="button"
                 onClick={() => setViewMode('date')}
-                className={`flex h-full items-center rounded px-1.5 whitespace-nowrap transition ${
+                className={`flex h-full items-center rounded px-2 whitespace-nowrap transition ${
                   viewMode === 'date'
                     ? 'bg-[var(--vl-bg)] font-medium text-[var(--vl-text)] shadow-2xs'
                     : 'text-[var(--vl-text-muted)] hover:text-[var(--vl-text)]'
@@ -316,7 +294,7 @@ export const DateFileSidebar = memo(function DateFileSidebar({
               <button
                 type="button"
                 onClick={() => setViewMode('directory')}
-                className={`flex h-full items-center rounded px-1.5 whitespace-nowrap transition ${
+                className={`flex h-full items-center rounded px-2 whitespace-nowrap transition ${
                   viewMode === 'directory'
                     ? 'bg-[var(--vl-bg)] font-medium text-[var(--vl-text)] shadow-2xs'
                     : 'text-[var(--vl-text-muted)] hover:text-[var(--vl-text)]'
@@ -331,52 +309,27 @@ export const DateFileSidebar = memo(function DateFileSidebar({
             </span>
           )}
 
-          <div className="flex shrink-0 items-center gap-1">
-            {/* Time range dropdown: 7d / 30d / all */}
-            <div className="relative flex h-7 items-center">
-              <select
-                aria-label={t('sidebar.timeRangeLabel')}
-                value={dateRange}
-                onChange={(e) => setDateRange(e.target.value as DefaultDateRange)}
-                className="h-full cursor-pointer appearance-none rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] pr-5 pl-2 text-[11px] text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] focus:border-[var(--vl-accent)] focus:outline-none"
-              >
-                <option value="7d">{t('sidebar.range.7d')}</option>
-                <option value="30d">{t('sidebar.range.30d')}</option>
-                <option value="all">{t('sidebar.range.all')}</option>
-              </select>
-              <CaretDown
-                size={10}
-                className="pointer-events-none absolute right-1.5 text-[var(--vl-text-dim)]"
-              />
-            </div>
-
-            <div className="flex items-center gap-0.5">
-              <button
-                type="button"
-                onClick={() => setSortOrder((o) => (o === 'desc' ? 'asc' : 'desc'))}
-                title={sortOrder === 'desc' ? t('sidebar.sort.desc') : t('sidebar.sort.asc')}
-                className="flex h-7 w-[26px] items-center justify-center rounded text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
-              >
-                {sortOrder === 'desc' ? <SortDescending size={14} /> : <SortAscending size={14} />}
-              </button>
-              <button
-                type="button"
-                onClick={handleToggleAll}
-                title={allExpanded ? t('sidebar.collapseAll') : t('sidebar.expandAll')}
-                className="flex h-7 w-[26px] items-center justify-center rounded text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
-              >
-                {allExpanded ? (
-                  <ArrowsInLineVertical size={14} />
-                ) : (
-                  <ArrowsOutLineVertical size={14} />
-                )}
-              </button>
-            </div>
+          {/* Time range dropdown: 7d / 30d / all */}
+          <div className="relative flex h-7 shrink-0 items-center">
+            <select
+              aria-label={t('sidebar.timeRangeLabel')}
+              value={dateRange}
+              onChange={(e) => setDateRange(e.target.value as DefaultDateRange)}
+              className="h-full cursor-pointer appearance-none rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] pr-5 pl-2 text-[11px] text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] focus:border-[var(--vl-accent)] focus:outline-none"
+            >
+              <option value="7d">{t('sidebar.range.7d')}</option>
+              <option value="30d">{t('sidebar.range.30d')}</option>
+              <option value="all">{t('sidebar.range.all')}</option>
+            </select>
+            <CaretDown
+              size={10}
+              className="pointer-events-none absolute right-1.5 text-[var(--vl-text-dim)]"
+            />
           </div>
         </div>
       </div>
 
-      {/* Tree list (all collapsed by default for visual calm) */}
+      {/* Tree list (latest group & active file group expanded by default) */}
       <div className="flex-1 overflow-y-auto px-1.5 py-2">
         {loading ? (
           <div className="space-y-1.5 p-1.5">
@@ -391,20 +344,21 @@ export const DateFileSidebar = memo(function DateFileSidebar({
           </div>
         ) : viewMode === 'date' || !hasSubdirectories ? (
           <div className="space-y-1">
-            {filteredDateGroups.map((group) => {
+            {filteredDateGroups.map((group, idx) => {
               const key = `date:${group.date}`
-              const expanded = isGroupExpanded(key)
-              const { label, tag } = formatFriendlyDate(group.date, friendlyDateLabels)
-              const fullDateGroup = dateGroupMap.get(group.date) ?? group
               const containsActive = group.files.some(
                 (f) => f.relativePath === selectedFile?.relativePath
               )
+              const defaultOpen = idx === 0 || containsActive
+              const expanded = isGroupExpanded(key, defaultOpen)
+              const { label, tag } = formatFriendlyDate(group.date, friendlyDateLabels)
+              const fullDateGroup = dateGroupMap.get(group.date) ?? group
 
               return (
                 <div key={group.date}>
                   <button
                     type="button"
-                    onClick={() => toggleGroup(key)}
+                    onClick={() => toggleGroup(key, defaultOpen)}
                     className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left transition ${
                       containsActive && !expanded
                         ? 'bg-[var(--vl-accent-soft)] text-[var(--vl-accent-text)]'
@@ -444,18 +398,19 @@ export const DateFileSidebar = memo(function DateFileSidebar({
           </div>
         ) : (
           <div className="space-y-1">
-            {directoryGroups.map((dirGroup) => {
+            {directoryGroups.map((dirGroup, idx) => {
               const key = `dir:${dirGroup.directory}`
-              const expanded = isGroupExpanded(key)
               const containsActive = dirGroup.files.some(
                 ({ file }) => file.relativePath === selectedFile?.relativePath
               )
+              const defaultOpen = idx === 0 || containsActive
+              const expanded = isGroupExpanded(key, defaultOpen)
 
               return (
                 <div key={dirGroup.directory}>
                   <button
                     type="button"
-                    onClick={() => toggleGroup(key)}
+                    onClick={() => toggleGroup(key, defaultOpen)}
                     className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left transition ${
                       containsActive && !expanded
                         ? 'bg-[var(--vl-accent-soft)] text-[var(--vl-accent-text)]'
@@ -495,6 +450,7 @@ export const DateFileSidebar = memo(function DateFileSidebar({
           </div>
         )}
       </div>
+
       {/* Right-edge resize handle */}
       <div
         role="separator"

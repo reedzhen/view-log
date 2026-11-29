@@ -5,25 +5,18 @@ import {
   ArrowsInLineVertical,
   ArrowsOutLineVertical,
   Broadcast,
-  FirstAidKit,
   MagnifyingGlass,
-  Pause,
-  Play,
   Stop,
   TextAa,
-  Trash,
+  WarningCircle,
   X
 } from '@phosphor-icons/react'
-import type { SentinelConfig, SentinelHit } from '../../../shared/sentinel'
 import type { LogFileItem, LogLevel } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { LEVEL_CHIPS } from '../utils/constants'
-import { formatBytes } from '../utils/format'
-import { TailSentinelPopover } from './TailSentinelPopover'
 
 interface LogToolbarProps {
   file: LogFileItem
-  entryCount: number
   searchInputRef: RefObject<HTMLInputElement | null>
   query: string
   excludeTerms?: string[]
@@ -37,14 +30,6 @@ interface LogToolbarProps {
   searching: boolean
   searchStats?: { totalHits: number; durationMs: number; engine: string; truncated: boolean }
   tailMode: boolean
-  tailPaused: boolean
-  tailRunning: boolean
-  sentinelConfig: SentinelConfig
-  sentinelHits: SentinelHit[]
-  onSentinelConfigChange: (next: SentinelConfig) => void
-  onTestSentinel: () => void
-  onSelectSentinelHit: (entryId: string) => void
-  onClearSentinelHits: () => void
   onQueryChange: (val: string) => void
   onRemoveExcludeTerm?: (term: string) => void
   onSubmitSearch: () => void
@@ -55,14 +40,11 @@ interface LogToolbarProps {
   onToggleSortOrder: () => void
   onToggleExpandAllStacks: () => void
   onToggleTailMode: () => void
-  onToggleTailPause: () => void
-  onClearTailBuffer: () => void
   onOpenIssueSummary: () => void
 }
 
 export function LogToolbar({
   file,
-  entryCount,
   searchInputRef,
   query,
   excludeTerms,
@@ -76,14 +58,6 @@ export function LogToolbar({
   searching,
   searchStats,
   tailMode,
-  tailPaused,
-  tailRunning,
-  sentinelConfig,
-  sentinelHits,
-  onSentinelConfigChange,
-  onTestSentinel,
-  onSelectSentinelHit,
-  onClearSentinelHits,
   onQueryChange,
   onRemoveExcludeTerm,
   onSubmitSearch,
@@ -94,115 +68,14 @@ export function LogToolbar({
   onToggleSortOrder,
   onToggleExpandAllStacks,
   onToggleTailMode,
-  onToggleTailPause,
-  onClearTailBuffer,
   onOpenIssueSummary
 }: LogToolbarProps): React.JSX.Element {
   const { t } = useI18n()
+
   return (
-    <div className="shrink-0 border-b border-[var(--vl-border)] bg-[var(--vl-surface)] px-3 py-2 @[720px]:px-4">
-      {/* Row 1: Minimal file header + Tail toggle */}
-      <div className="flex min-h-7 flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
-        <div
-          className="flex min-w-[180px] flex-1 items-center gap-1.5"
-          title={`${file.relativePath} · ${formatBytes(file.size)}`}
-        >
-          {file.directory && (
-            <span className="shrink-0 font-mono text-[12px] text-[var(--vl-text-muted)]">
-              {file.directory} /
-            </span>
-          )}
-          <span className="truncate font-mono text-[13px] font-semibold text-[var(--vl-text)]">
-            {file.name}
-          </span>
-          <span className="ml-0.5 shrink-0 font-mono text-[11px] tabular-nums text-[var(--vl-text-dim)]">
-            {t('toolbar.entriesCount', { count: entryCount })}
-          </span>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1.5">
-          {tailMode && (
-            <>
-              <TailSentinelPopover
-                config={sentinelConfig}
-                hits={sentinelHits}
-                onChangeConfig={onSentinelConfigChange}
-                onTestNotify={onTestSentinel}
-                onSelectHit={onSelectSentinelHit}
-                onClearHits={onClearSentinelHits}
-              />
-              <button
-                type="button"
-                onClick={onToggleTailPause}
-                className="flex h-7 items-center gap-1 rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2 text-xs text-[var(--vl-text-secondary)] transition hover:bg-[var(--vl-hover)]"
-              >
-                {tailPaused ? <Play size={12} weight="fill" /> : <Pause size={12} weight="fill" />}
-                <span>{tailPaused ? t('toolbar.resume') : t('toolbar.pause')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={onClearTailBuffer}
-                title={t('toolbar.clearTailBuffer')}
-                className="flex h-7 w-7 items-center justify-center rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
-              >
-                <Trash size={13} />
-              </button>
-            </>
-          )}
-
-          <button
-            type="button"
-            onClick={onOpenIssueSummary}
-            title={t('toolbar.issueSummaryTitle')}
-            className="flex h-7 items-center gap-1.5 rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2.5 text-xs font-medium text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] hover:text-[var(--vl-accent-text)]"
-          >
-            <FirstAidKit size={13} weight="duotone" />
-            <span>{t('toolbar.issueSummary')}</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={file.isGzip}
-            onClick={onToggleTailMode}
-            title={file.isGzip ? t('toolbar.tailDisabledGzip') : t('toolbar.tailTitle')}
-            className="flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-45"
-            style={
-              tailMode
-                ? {
-                    borderColor: 'var(--vl-ctx)',
-                    backgroundColor: 'var(--vl-ctx-bg)',
-                    color: 'var(--vl-ctx)'
-                  }
-                : {
-                    borderColor: 'var(--vl-border)',
-                    backgroundColor: 'var(--vl-bg)',
-                    color: 'var(--vl-text-secondary)'
-                  }
-            }
-          >
-            {tailMode ? (
-              <>
-                <Stop size={12} weight="fill" />
-                <span>{t('toolbar.stopTail')}</span>
-                {tailRunning && !tailPaused && (
-                  <span
-                    className="h-1.5 w-1.5 rounded-full"
-                    style={{ backgroundColor: 'var(--vl-ctx)' }}
-                  />
-                )}
-              </>
-            ) : (
-              <>
-                <Broadcast size={13} />
-                <span>{t('toolbar.liveTail')}</span>
-              </>
-            )}
-          </button>
-        </div>
-      </div>
-
-      {/* Row 2: Search bar + Segmented level filter + Ghost controls */}
-      <div className="mt-2 flex flex-wrap items-center gap-2">
+    <div className="shrink-0 border-b border-[var(--vl-border)] bg-[var(--vl-surface)] px-3 py-1.5 @[720px]:px-3.5">
+      {/* Unified single-row toolbar */}
+      <div className="flex flex-wrap items-center gap-2">
         <form
           onSubmit={(e) => {
             e.preventDefault()
@@ -225,7 +98,9 @@ export function LogToolbar({
               tailMode ? t('toolbar.searchPlaceholderTail') : t('toolbar.searchPlaceholder')
             }
             style={invalidRegex ? { borderColor: 'var(--vl-erro)' } : undefined}
-            className="h-7 w-full rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] pr-[118px] pl-7 font-mono text-xs text-[var(--vl-text)] placeholder:font-sans placeholder:text-[var(--vl-text-dim)] focus:border-[var(--vl-accent)] focus:outline-none"
+            className={`h-7 w-full rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] pl-7 font-mono text-xs text-[var(--vl-text)] placeholder:font-sans placeholder:text-[var(--vl-text-dim)] focus:border-[var(--vl-accent)] focus:outline-none ${
+              tailMode ? 'pr-[72px]' : 'pr-[116px]'
+            }`}
           />
 
           <div className="absolute right-1 flex items-center gap-0.5">
@@ -282,7 +157,7 @@ export function LogToolbar({
           </div>
         </form>
 
-        {/* Unified segmented level filter */}
+        {/* Segmented level filter */}
         <div className="inline-flex h-7 items-center gap-0.5 rounded-md bg-[var(--vl-surface-2)] p-0.5">
           {LEVEL_CHIPS.map(({ level, label, colorVar }) => {
             const active = selectedLevels.includes(level)
@@ -316,17 +191,19 @@ export function LogToolbar({
           className="hidden h-3.5 w-px bg-[var(--vl-border)] @[720px]:inline-block"
         />
 
-        {/* Sort + Stack toggle (ghost controls) */}
+        {/* Compact icon controls: sort + fold/expand stacks */}
         <div className="flex items-center gap-0.5">
           {!tailMode && (
             <button
               type="button"
               onClick={onToggleSortOrder}
               title={sortOrder === 'desc' ? t('toolbar.sortDescTitle') : t('toolbar.sortAscTitle')}
-              className="flex h-7 items-center gap-1 rounded-md px-2 text-[11px] text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+              aria-label={
+                sortOrder === 'desc' ? t('toolbar.sortDescTitle') : t('toolbar.sortAscTitle')
+              }
+              className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
             >
-              {sortOrder === 'desc' ? <ArrowDown size={12} /> : <ArrowUp size={12} />}
-              <span>{sortOrder === 'desc' ? t('toolbar.sortDesc') : t('toolbar.sortAsc')}</span>
+              {sortOrder === 'desc' ? <ArrowDown size={14} /> : <ArrowUp size={14} />}
             </button>
           )}
 
@@ -336,20 +213,71 @@ export function LogToolbar({
             title={
               allStacksExpanded ? t('toolbar.collapseStacksTitle') : t('toolbar.expandStacksTitle')
             }
-            className={`flex h-7 items-center gap-1 rounded-md px-2 text-[11px] transition ${
+            aria-label={
+              allStacksExpanded ? t('toolbar.collapseStacksTitle') : t('toolbar.expandStacksTitle')
+            }
+            className={`flex h-7 w-7 items-center justify-center rounded-md transition ${
               allStacksExpanded
-                ? 'bg-[var(--vl-accent-soft)] font-medium text-[var(--vl-accent-text)]'
+                ? 'bg-[var(--vl-accent-soft)] text-[var(--vl-accent-text)]'
                 : 'text-[var(--vl-text-muted)] hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]'
             }`}
           >
             {allStacksExpanded ? (
-              <ArrowsInLineVertical size={12} />
+              <ArrowsInLineVertical size={14} />
             ) : (
-              <ArrowsOutLineVertical size={12} />
+              <ArrowsOutLineVertical size={14} />
             )}
-            <span>
-              {allStacksExpanded ? t('toolbar.collapseStacks') : t('toolbar.expandStacks')}
-            </span>
+          </button>
+        </div>
+
+        <span
+          aria-hidden="true"
+          className="hidden h-3.5 w-px bg-[var(--vl-border)] @[720px]:inline-block"
+        />
+
+        {/* Primary workspace actions: Issues + Live Tail */}
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onOpenIssueSummary}
+            title={t('toolbar.issueSummaryTitle')}
+            className="flex h-7 items-center gap-1.5 rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2.5 text-xs font-medium text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] hover:text-[var(--vl-accent-text)]"
+          >
+            <WarningCircle size={13} weight="duotone" />
+            <span>{t('toolbar.issueSummary')}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={file.isGzip}
+            onClick={onToggleTailMode}
+            title={file.isGzip ? t('toolbar.tailDisabledGzip') : t('toolbar.tailTitle')}
+            className="flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-45"
+            style={
+              tailMode
+                ? {
+                    borderColor: 'var(--vl-ctx)',
+                    backgroundColor: 'var(--vl-ctx-bg)',
+                    color: 'var(--vl-ctx)'
+                  }
+                : {
+                    borderColor: 'var(--vl-border)',
+                    backgroundColor: 'var(--vl-bg)',
+                    color: 'var(--vl-text-secondary)'
+                  }
+            }
+          >
+            {tailMode ? (
+              <>
+                <Stop size={12} weight="fill" />
+                <span>{t('toolbar.stopTail')}</span>
+              </>
+            ) : (
+              <>
+                <Broadcast size={13} />
+                <span>{t('toolbar.liveTail')}</span>
+              </>
+            )}
           </button>
         </div>
       </div>
@@ -391,7 +319,7 @@ export function LogToolbar({
       {/* Search result banner (only shown during active search) */}
       {isSearchActive && searchStats && !tailMode && (
         <div
-          className="mt-2 flex items-center justify-between rounded-md px-2.5 py-1 text-[11px]"
+          className="mt-1.5 flex items-center justify-between rounded-md px-2.5 py-1 text-[11px]"
           style={{
             backgroundColor: 'var(--vl-accent-soft)',
             color: 'var(--vl-accent-text)'

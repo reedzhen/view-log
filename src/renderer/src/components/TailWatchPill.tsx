@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Pause, Play, Stop } from '@phosphor-icons/react'
+import { Pause, Play, Stop, Trash } from '@phosphor-icons/react'
 import type { SentinelConfig, SentinelHit } from '../../../shared/sentinel'
 import { useI18n } from '../i18n'
+import { TailSentinelPopover } from './TailSentinelPopover'
 
 interface TailWatchPillProps {
   fileKey: string
@@ -9,9 +10,13 @@ interface TailWatchPillProps {
   tailPaused: boolean
   sentinelConfig: SentinelConfig
   sentinelHits: SentinelHit[]
+  onSentinelConfigChange: (next: SentinelConfig) => void
+  onTestSentinel: () => void
+  onSelectSentinelHit: (entryId: string) => void
+  onClearSentinelHits: () => void
   onTogglePause: () => void
+  onClearTailBuffer: () => void
   onStopTail: () => void
-  onJumpLatestHit: (entryId: string) => void
 }
 
 function formatElapsed(totalSec: number): string {
@@ -20,15 +25,22 @@ function formatElapsed(totalSec: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
 }
 
+/**
+ * Single-point inline control bar for Live Tail mode (replaces duplicate toolbar + bottom pill controls).
+ */
 export function TailWatchPill({
   fileKey,
   tailRunning,
   tailPaused,
   sentinelConfig,
   sentinelHits,
+  onSentinelConfigChange,
+  onTestSentinel,
+  onSelectSentinelHit,
+  onClearSentinelHits,
   onTogglePause,
-  onStopTail,
-  onJumpLatestHit
+  onClearTailBuffer,
+  onStopTail
 }: TailWatchPillProps): React.JSX.Element {
   const { t } = useI18n()
   const [elapsedSec, setElapsedSec] = useState(0)
@@ -71,48 +83,26 @@ export function TailWatchPill({
   return (
     <div
       data-testid="tail-watch-pill"
-      className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center px-4"
+      className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-1 text-xs transition-colors @[720px]:px-3.5"
+      style={{
+        backgroundColor: tailPaused
+          ? 'var(--vl-surface)'
+          : `color-mix(in srgb, ${accentVar} 7%, var(--vl-surface))`,
+        borderColor: tailPaused
+          ? 'var(--vl-border)'
+          : `color-mix(in srgb, ${accentVar} 28%, var(--vl-border))`
+      }}
     >
-      <div
-        className="pointer-events-auto relative flex max-w-full items-center gap-2.5 overflow-hidden rounded-full border px-3.5 py-1.5 text-xs shadow-2xl backdrop-blur-md transition-colors"
-        style={{
-          backgroundColor: 'color-mix(in srgb, var(--vl-surface) 92%, transparent)',
-          borderColor: tailPaused
-            ? 'var(--vl-border)'
-            : `color-mix(in srgb, ${accentVar} 48%, var(--vl-border))`
-        }}
-      >
-        {isAnimating && (
-          <div
-            aria-hidden="true"
-            className="vl-watch-scan pointer-events-none absolute top-0 left-0 h-[1.5px] w-1/2"
-            style={{
-              background: `linear-gradient(90deg, transparent, ${accentVar}, transparent)`
-            }}
-          />
-        )}
-
-        {/* Radar pulse indicator */}
-        <span className="relative flex h-2.5 w-2.5 shrink-0 items-center justify-center">
-          {isAnimating && (
-            <span
-              className="vl-watch-radar absolute inline-flex h-full w-full rounded-full"
-              style={{ backgroundColor: accentVar }}
-            />
-          )}
+      {/* Left: Live status, active watch filter, hits jump & elapsed timer */}
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <span className="inline-flex shrink-0 items-center gap-1.5 font-medium">
           <span
-            className="relative inline-flex h-2 w-2 rounded-full"
-            style={{
-              backgroundColor: tailPaused ? 'var(--vl-text-dim)' : accentVar
-            }}
+            className={`inline-flex h-2 w-2 rounded-full ${isAnimating ? 'vl-live-dot' : ''}`}
+            style={{ backgroundColor: tailPaused ? 'var(--vl-text-dim)' : accentVar }}
           />
-        </span>
-
-        <span
-          className="shrink-0 font-medium"
-          style={{ color: tailPaused ? 'var(--vl-text-muted)' : accentVar }}
-        >
-          {statusText}
+          <span style={{ color: tailPaused ? 'var(--vl-text-muted)' : accentVar }}>
+            {statusText}
+          </span>
         </span>
 
         {isWatching && sentinelConfig.levels.length > 0 && (
@@ -131,7 +121,7 @@ export function TailWatchPill({
         {isWatching && keyword && (
           <span
             title={keyword}
-            className="max-w-[180px] truncate font-mono text-[11.5px] text-[var(--vl-text)]"
+            className="max-w-[200px] truncate rounded bg-[var(--vl-bg)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--vl-text)]"
           >
             {keyword}
           </span>
@@ -141,7 +131,7 @@ export function TailWatchPill({
           (latestHit ? (
             <button
               type="button"
-              onClick={() => onJumpLatestHit(latestHit.entryId)}
+              onClick={() => onSelectSentinelHit(latestHit.entryId)}
               title={t('sentinel.pillJumpHitTitle')}
               className="shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[10.5px] font-semibold transition hover:opacity-85"
               style={{ backgroundColor: 'var(--vl-erro-bg)', color: 'var(--vl-erro)' }}
@@ -157,13 +147,23 @@ export function TailWatchPill({
         <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--vl-text-dim)]">
           {formatElapsed(elapsedSec)}
         </span>
+      </div>
 
-        <span aria-hidden="true" className="h-3 w-px shrink-0 bg-[var(--vl-border)]" />
+      {/* Right: Single-point controls (Alerts popover + Pause + Clear + Stop) */}
+      <div className="flex shrink-0 items-center gap-1.5">
+        <TailSentinelPopover
+          config={sentinelConfig}
+          hits={sentinelHits}
+          onChangeConfig={onSentinelConfigChange}
+          onTestNotify={onTestSentinel}
+          onSelectHit={onSelectSentinelHit}
+          onClearHits={onClearSentinelHits}
+        />
 
         <button
           type="button"
           onClick={onTogglePause}
-          className="flex shrink-0 items-center gap-1 text-[11px] font-medium text-[var(--vl-text-secondary)] transition hover:text-[var(--vl-text)]"
+          className="flex h-6 items-center gap-1 rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2 text-[11px] font-medium text-[var(--vl-text-secondary)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
         >
           {tailPaused ? <Play size={11} weight="fill" /> : <Pause size={11} weight="fill" />}
           <span>{tailPaused ? t('toolbar.resume') : t('toolbar.pause')}</span>
@@ -171,8 +171,19 @@ export function TailWatchPill({
 
         <button
           type="button"
+          onClick={onClearTailBuffer}
+          title={t('toolbar.clearTailBufferTitle')}
+          className="flex h-6 items-center gap-1 rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2 text-[11px] text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+        >
+          <Trash size={11} />
+          <span>{t('toolbar.clearTailBuffer')}</span>
+        </button>
+
+        <button
+          type="button"
           onClick={onStopTail}
-          className="flex shrink-0 items-center gap-1 text-[11px] font-medium text-[var(--vl-text-muted)] transition hover:text-[var(--vl-erro)]"
+          className="flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition hover:opacity-85"
+          style={{ backgroundColor: 'var(--vl-erro-bg)', color: 'var(--vl-erro)' }}
         >
           <Stop size={11} weight="fill" />
           <span>{t('sentinel.pillStop')}</span>

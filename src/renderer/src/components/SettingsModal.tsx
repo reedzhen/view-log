@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react'
 import {
   ArrowSquareOut,
   Check,
-  Palette,
   PlugsConnected,
   SlidersHorizontal,
   Sparkle,
@@ -25,7 +24,7 @@ import { THEME_OPTIONS, getThemeOption } from '../utils/themes'
 import { McpSettingsPanel } from './McpSettingsPanel'
 import { SwitchToggle } from './SlideOverDrawer'
 
-export type SettingsTab = 'appearance' | 'connection' | 'reading' | 'mcp'
+export type SettingsTab = 'general' | 'connection' | 'mcp'
 
 interface SettingsModalProps {
   open: boolean
@@ -133,7 +132,7 @@ function SegmentedPicker<T extends string | number>({
             type="button"
             data-testid={opt.testId}
             onClick={() => onSelect(opt.id)}
-            className={`rounded-md px-3.5 py-1.5 text-xs transition ${
+            className={`rounded-md px-3 py-1 text-xs transition ${
               active
                 ? accentActive
                   ? 'bg-[var(--vl-accent)] font-medium text-[var(--vl-accent-fg)] shadow-2xs'
@@ -151,7 +150,7 @@ function SegmentedPicker<T extends string | number>({
 
 export function SettingsModal({
   open,
-  initialTab = 'appearance',
+  initialTab = 'general',
   theme,
   themeMode,
   resolvedMode,
@@ -182,10 +181,9 @@ export function SettingsModal({
 
   if (!mounted) return null
 
-  const navItems: { id: SettingsTab; labelKey: MessageKey; Icon: typeof Palette }[] = [
-    { id: 'appearance', labelKey: 'settings.tab.appearance', Icon: Palette },
+  const navItems: { id: SettingsTab; labelKey: MessageKey; Icon: typeof SlidersHorizontal }[] = [
+    { id: 'general', labelKey: 'settings.tab.general', Icon: SlidersHorizontal },
     { id: 'connection', labelKey: 'settings.tab.connection', Icon: PlugsConnected },
-    { id: 'reading', labelKey: 'settings.tab.reading', Icon: SlidersHorizontal },
     { id: 'mcp', labelKey: 'settings.tab.mcp', Icon: Sparkle }
   ]
 
@@ -210,7 +208,7 @@ export function SettingsModal({
         role="dialog"
         aria-modal="true"
         aria-label={t('settings.title')}
-        className={`vl-ease-spring flex h-[560px] max-h-[90vh] w-full max-w-[704px] overflow-hidden rounded-2xl border border-[var(--vl-border)] bg-[var(--vl-bg)] shadow-2xl transition-all duration-180 ${
+        className={`vl-ease-spring flex h-[584px] max-h-[90vh] w-full max-w-[704px] overflow-hidden rounded-2xl border border-[var(--vl-border)] bg-[var(--vl-bg)] shadow-2xl transition-all duration-180 ${
           visible ? 'translate-y-0 scale-100 opacity-100' : 'translate-y-2 scale-[0.98] opacity-0'
         }`}
       >
@@ -261,8 +259,8 @@ export function SettingsModal({
           )}
         </aside>
 
-        <div className="flex min-w-0 flex-1 flex-col px-7 py-5">
-          <div className="mb-4 flex shrink-0 items-center justify-between">
+        <div className="flex min-w-0 flex-1 flex-col px-7 py-4">
+          <div className="mb-3.5 flex shrink-0 items-center justify-between">
             <h2 className="text-[15px] font-semibold tracking-tight text-[var(--vl-text)]">
               {t(activeNav.labelKey)}
             </h2>
@@ -277,11 +275,11 @@ export function SettingsModal({
             </button>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto pr-1">
-            {activeTab === 'appearance' && (
-              <div className="space-y-6">
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {activeTab === 'general' && (
+              <div className="space-y-4">
                 <div>
-                  <div className="mb-2.5 text-xs text-[var(--vl-text-muted)]">
+                  <div className="mb-2 text-xs text-[var(--vl-text-muted)]">
                     {t('titlebar.mode')}
                   </div>
                   <div className="flex items-center gap-3.5">
@@ -293,10 +291,10 @@ export function SettingsModal({
                           type="button"
                           data-testid={`settings-mode-${id}`}
                           onClick={() => onChangeThemeMode(id)}
-                          className="group flex flex-col items-center gap-1.5"
+                          className="group flex flex-col items-center gap-1"
                         >
                           <div
-                            className="h-11 w-[68px] overflow-hidden rounded-lg p-[1px] transition"
+                            className="h-10 w-[64px] overflow-hidden rounded-lg p-[1px] transition"
                             style={{
                               border: active
                                 ? '2px solid var(--vl-accent)'
@@ -321,7 +319,7 @@ export function SettingsModal({
                 </div>
 
                 <div>
-                  <div className="mb-2.5 flex items-center justify-between">
+                  <div className="mb-1.5 flex items-center justify-between">
                     <span className="text-xs text-[var(--vl-text-muted)]">
                       {t('titlebar.themePalette')}
                     </span>
@@ -329,7 +327,7 @@ export function SettingsModal({
                       {currentTheme.name}
                     </span>
                   </div>
-                  <div className="flex flex-nowrap items-center justify-between gap-1 px-1.5 py-1.5">
+                  <div className="flex flex-nowrap items-center justify-between gap-1 px-1.5 py-1">
                     {THEME_OPTIONS.map((opt) => {
                       const active = opt.id === theme
                       const swatchAccent = resolvedMode === 'dark' ? opt.darkAccent : opt.lightAccent
@@ -361,22 +359,63 @@ export function SettingsModal({
                   </div>
                 </div>
 
-                <div>
-                  <div className="mb-2 text-xs text-[var(--vl-text-muted)]">
-                    {t('settings.language.title')}
+                <div className="space-y-3 border-t border-[var(--vl-border-subtle)] pt-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-xs text-[var(--vl-text-muted)]">
+                      {t('settings.reading.sortTitle')}
+                    </span>
+                    <SegmentedPicker<'desc' | 'asc'>
+                      colsClass="grid-cols-2"
+                      value={defaultSortOrder}
+                      options={[
+                        {
+                          id: 'desc',
+                          label: t('settings.reading.sortDescOpt'),
+                          testId: 'settings-sort-desc'
+                        },
+                        {
+                          id: 'asc',
+                          label: t('settings.reading.sortAscOpt'),
+                          testId: 'settings-sort-asc'
+                        }
+                      ]}
+                      onSelect={onChangeDefaultSortOrder}
+                    />
                   </div>
-                  <SegmentedPicker<Locale>
-                    colsClass="grid-cols-2"
-                    value={locale}
-                    options={[
-                      { id: 'zh-CN', label: '简体中文', testId: 'settings-locale-zh-CN' },
-                      { id: 'en-US', label: 'English', testId: 'settings-locale-en-US' }
-                    ]}
-                    onSelect={setLocale}
-                  />
+
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-xs text-[var(--vl-text-muted)]">
+                      {t('settings.reading.rangeTitle')}
+                    </span>
+                    <SegmentedPicker<DefaultDateRange>
+                      colsClass="grid-cols-3"
+                      value={defaultDateRange}
+                      options={DATE_RANGE_OPTIONS.map(({ value, labelKey }) => ({
+                        id: value,
+                        label: t(labelKey),
+                        testId: `settings-range-${value}`
+                      }))}
+                      onSelect={onChangeDefaultDateRange}
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-xs text-[var(--vl-text-muted)]">
+                      {t('settings.language.title')}
+                    </span>
+                    <SegmentedPicker<Locale>
+                      colsClass="grid-cols-2"
+                      value={locale}
+                      options={[
+                        { id: 'zh-CN', label: '简体中文', testId: 'settings-locale-zh-CN' },
+                        { id: 'en-US', label: 'English', testId: 'settings-locale-en-US' }
+                      ]}
+                      onSelect={setLocale}
+                    />
+                  </div>
                 </div>
 
-                <div className="space-y-4 border-t border-[var(--vl-border-subtle)] pt-5">
+                <div className="space-y-3 border-t border-[var(--vl-border-subtle)] pt-4">
                   <div className="flex items-center justify-between gap-4">
                     <div className="min-w-0">
                       <div className="text-xs font-medium text-[var(--vl-text)]">
@@ -495,41 +534,6 @@ export function SettingsModal({
                     onChange={() =>
                       onUpdateIdlePolicy({ disconnectDuringTail: !idlePolicy.disconnectDuringTail })
                     }
-                  />
-                </div>
-              </div>
-            )}
-
-            {activeTab === 'reading' && (
-              <div className="space-y-6">
-                <div>
-                  <div className="mb-2.5 text-xs text-[var(--vl-text-muted)]">
-                    {t('settings.reading.sortTitle')}
-                  </div>
-                  <SegmentedPicker<'desc' | 'asc'>
-                    colsClass="grid-cols-2"
-                    value={defaultSortOrder}
-                    options={[
-                      { id: 'desc', label: t('settings.reading.sortDescOpt'), testId: 'settings-sort-desc' },
-                      { id: 'asc', label: t('settings.reading.sortAscOpt'), testId: 'settings-sort-asc' }
-                    ]}
-                    onSelect={onChangeDefaultSortOrder}
-                  />
-                </div>
-
-                <div>
-                  <div className="mb-2.5 text-xs text-[var(--vl-text-muted)]">
-                    {t('settings.reading.rangeTitle')}
-                  </div>
-                  <SegmentedPicker<DefaultDateRange>
-                    colsClass="grid-cols-3"
-                    value={defaultDateRange}
-                    options={DATE_RANGE_OPTIONS.map(({ value, labelKey }) => ({
-                      id: value,
-                      label: t(labelKey),
-                      testId: `settings-range-${value}`
-                    }))}
-                    onSelect={onChangeDefaultDateRange}
                   />
                 </div>
               </div>

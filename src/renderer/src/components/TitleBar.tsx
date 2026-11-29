@@ -9,11 +9,13 @@ import {
 import type {
   AppUpdateState,
   ConnectionStatus,
+  LogFileItem,
   McpRuntimeState,
   ServerProfile
 } from '../../../shared/types'
 import { usePopoverDismiss } from '../hooks/useAnimatedPresence'
 import { useI18n } from '../i18n'
+import { formatBytes } from '../utils/format'
 import { AppLogo } from './AppLogo'
 import { ConnectionSwitcher } from './ConnectionSwitcher'
 
@@ -26,6 +28,8 @@ interface TitleBarProps {
   refreshing: boolean
   switchingProfileId: string | null
   reconnecting: boolean
+  selectedFile?: LogFileItem | null
+  entryCount?: number
   mcpState?: McpRuntimeState | null
   updateState?: AppUpdateState | null
   onGoHome: () => void
@@ -73,6 +77,8 @@ export function TitleBar({
   refreshing,
   switchingProfileId,
   reconnecting,
+  selectedFile,
+  entryCount,
   mcpState,
   updateState,
   onGoHome,
@@ -114,7 +120,7 @@ export function TitleBar({
 
   return (
     <header
-      className={`app-drag relative z-30 flex h-11 shrink-0 items-center justify-between px-3 transition-[padding,background-color,border-color] duration-200 vl-ease-spring ${
+      className={`app-drag relative z-30 flex h-10 shrink-0 items-center justify-between px-3 transition-[padding,background-color,border-color] duration-200 vl-ease-spring ${
         showingHome
           ? 'border-b border-transparent bg-transparent'
           : 'border-b border-[var(--vl-border)] bg-[var(--vl-surface)]'
@@ -135,7 +141,7 @@ export function TitleBar({
               onClick={onGoHome}
               title={t('titlebar.goHome')}
               data-testid="go-home-btn"
-              className="app-no-drag group flex h-7 items-center gap-1.5 rounded-md px-1.5 text-[var(--vl-text)] transition hover:bg-[var(--vl-hover)]"
+              className="app-no-drag group flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-[var(--vl-text)] transition hover:bg-[var(--vl-hover)]"
             >
               {isFullScreen || !isMac ? (
                 <AppLogo size={20} />
@@ -152,7 +158,7 @@ export function TitleBar({
               type="button"
               onClick={onToggleSidebar}
               title={sidebarOpen ? t('titlebar.collapseSidebar') : t('titlebar.expandSidebar')}
-              className="app-no-drag flex h-7 w-7 items-center justify-center rounded-md text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+              className="app-no-drag flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
             >
               <SidebarSimple size={16} weight={sidebarOpen ? 'fill' : 'regular'} />
             </button>
@@ -168,6 +174,29 @@ export function TitleBar({
               onManageConnections={onManageConnections}
               onDisconnect={onDisconnect}
             />
+
+            {selectedFile && (
+              <div
+                className="flex min-w-0 items-center gap-1.5 select-none"
+                title={`${selectedFile.relativePath} · ${formatBytes(selectedFile.size)}`}
+              >
+                <span className="shrink-0 text-xs text-[var(--vl-text-dim)]">/</span>
+                {selectedFile.directory && (
+                  <span className="hidden shrink-0 font-mono text-[11.5px] text-[var(--vl-text-muted)] md:inline">
+                    {selectedFile.directory} /
+                  </span>
+                )}
+                <span className="truncate font-mono text-[12px] font-medium text-[var(--vl-text)]">
+                  {selectedFile.name}
+                </span>
+                <span className="hidden shrink-0 font-mono text-[11px] tabular-nums text-[var(--vl-text-dim)] lg:inline">
+                  {formatBytes(selectedFile.size)}
+                  {typeof entryCount === 'number'
+                    ? ` · ${t('toolbar.entriesCount', { count: entryCount })}`
+                    : ''}
+                </span>
+              </div>
+            )}
           </>
         )}
       </div>

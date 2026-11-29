@@ -16,45 +16,45 @@
 </div>
 
 <p align="center">
-  <img src="./docs/images/workspace.png" alt="ViewLog 主界面：按天归类日志、顶部异常密度热力条与可展开多行调用栈" width="100%" />
+  <img src="./docs/images/workspace.png" alt="ViewLog 主界面：按日期或目录归类日志、时间分布条与可展开多行调用栈" width="100%" />
 </p>
 
 ## 核心功能
 
-- **零部署直连 SSH 与本地文件** -- 支持密码、私钥、跳板机（ProxyJump）、一键导入 `~/.ssh/config`，或直接拖入任意 `.log` / `.gz` 文件即看。
-- **极速检索与降噪过滤** -- 支持正则、日志级别、`-排除词` 过滤与异常密度热力条，开箱兼容 Java、Go、Node.js、Python、PHP、C#、JSONL、`logfmt`、Nginx / Apache 访问日志及 `.gz` 归档。
-- **实时 `tail -F` 与哨兵提醒** -- 实时追踪日志流，命中规则触发系统通知，并可选开启「流量声呐」用轻脉冲听出报错波动。
-- **点堆栈直跳本地 IDE** -- 绑定本地代码目录后，点击堆栈即可跳到 Cursor、VS Code、JetBrains 全家桶、Zed 或自定义 URL 模板对应行。
-- **划选离线微解码** -- 鼠标划选 JWT、Unix 时间戳、URL 编码或 Base64 即可就地解码，无需粘贴到外部网页。
-- **脱敏交接给 AI** -- 一键复制「给 AI」排障包（脱敏日志 + 本地源码片段），也可按需开启本地只读 **MCP Server**（仅监听 `127.0.0.1`）接入 Cursor / Claude Code。
+- **零部署直连 SSH 与本地文件** -- 支持密码、私钥、跳板机（ProxyJump）、导入 `~/.ssh/config`，或直接拖入 `.log` / `.gz` 文件与目录临时打开。
+- **快速检索与过滤** -- 支持正则、日志级别、`-排除词` 过滤与点击式时间分布条，兼容 Java、Go、Node.js、Python、PHP、C#、JSONL、`logfmt`、Nginx / Apache 访问日志及 `.gz` 归档。
+- **实时追踪与命中提醒** -- 实时 `tail -F` 查看日志流，命中指定级别或关键词时触发系统通知，并可选开启日志提示音。
+- **点堆栈直跳本地 IDE** -- 关联本地代码目录后，点击堆栈即可打开 Cursor、VS Code、JetBrains IDE、Zed 或自定义 URL 模板对应行。
+- **划选即解码** -- 鼠标划选 JWT、Unix 时间戳、URL 编码或 Base64 即可就地离线解码，无需粘贴到外部网页。
+- **脱敏复制给 AI 与本地 MCP** -- 一键脱敏「复制给 AI」（日志 + 本地源码片段），也可按需开启本地只读 **MCP 服务**（仅监听 `127.0.0.1`），内置 Cursor / Antigravity（通用 JSON）、Claude Code、Codex（TOML）与 VS Code 配置片段。
 - **双语与多主题** -- 中英文即时切换，内置 12 套主题并支持跟随系统 / 浅色 / 深色模式。
 
-### 问题体检与盯防复发
+### 异常汇总与监听复发
 
-按根因自动合并刷屏的 `ERRO` / `WARN` 报错，一键对比昨日标出 `NEW` 与增减次数，点击 **盯防复发（Watch）** 直接转为实时 `tail -F` 哨兵规则。
-
-<p align="center">
-  <img src="./docs/images/issue-summary.png" alt="问题体检抽屉：按根因聚类报错、对比昨日标出 NEW 与增减次数、支持盯防复发与导出给 AI" width="100%" />
-</p>
-
-### 跨文件 Trace 串查
-
-点击任意 `{traceId}`，自动从当天所有日志文件（API、Nginx 访问日志、错误日志）中按时间线拼出完整请求链路。
+按错误类型自动合并刷屏的 `ERRO` / `WARN` 日志，支持对比昨日标出新增与增减次数，点击 **监听复发** 可直接切入实时追踪并监听同类错误。
 
 <p align="center">
-  <img src="./docs/images/trace-timeline.png" alt="跨文件 Trace 链路抽屉：按时间顺序串联 API 日志、Nginx 访问日志与错误日志" width="100%" />
+  <img src="./docs/images/issue-summary.png" alt="异常汇总抽屉：按错误类型聚类、对比昨日标出新增与增减次数、支持监听复发与复制给 AI" width="100%" />
 </p>
 
-## 敢直接连线上机
+### 跨文件 Trace 追踪
 
-- **严格只读** -- 仅执行 `find`、`stat`、`tail`、`rg`/`grep`、`sed`、`wc` 等只读命令，绝不写文件或安装 Agent。
+点击任意 `{traceId}`，自动从当天所有日志文件（API、Nginx 访问日志、错误日志）中按时间顺序拼出完整请求链路。
+
+<p align="center">
+  <img src="./docs/images/trace-timeline.png" alt="跨文件 Trace 追踪抽屉：按时间顺序关联 API 日志、Nginx 访问日志与错误日志" width="100%" />
+</p>
+
+## 生产环境安全设计
+
+- **严格只读与目录边界防护** -- 仅执行 `find`、`stat`、`tail`、`rg`/`grep`、`sed`、`wc`、`gzip -dc` 等只读命令，绝不写文件或安装 Agent；全链路校验目录边界并拦截软链越界。
 - **低配服务器保护** -- 自动启用 `ionice` / `nice` 降优与单核 `rg --no-mmap`，新查询自动中止旧命令，并对 `.gz` 解压与缓冲设硬上限。
-- **空闲自动断连** -- 默认空闲 15 分钟自动释放 SSH 连接，页面已加载日志不清空，随时一键重连。
+- **空闲自动断开** -- 默认空闲 15 分钟自动释放 SSH 连接，页面已加载日志保留显示，随时一键重连。
 - **本地加密与脱敏** -- 密码存系统钥匙串（macOS 钥匙串 / Windows DPAPI / Linux 密钥环），主机指纹采用 TOFU `SHA256` 校验，复制与 AI 导出均支持自动脱敏。
 
 ## 下载使用
 
-前往项目 **Releases** 页面下载对应安装包：
+前往项目 [Releases](https://github.com/reedzhen/view-log/releases/latest) 页面下载对应安装包：
 
 | 平台 | 安装包 | 说明 |
 | :--- | :--- | :--- |

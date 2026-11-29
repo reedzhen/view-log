@@ -59,7 +59,7 @@ export function TailSentinelPopover({
             ? `${t('sentinel.button')} · ${config.levels.join('/')} · ${config.keyword.trim()}`
             : t('sentinel.buttonTitle')
         }
-        className="flex h-7 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition"
+        className="flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition"
         style={
           config.enabled
             ? {
@@ -80,14 +80,9 @@ export function TailSentinelPopover({
                 }
         }
       >
-        {config.enabled ? <BellRinging size={13} weight="fill" /> : <BellSimple size={13} />}
+        {config.enabled ? <BellRinging size={12} weight="fill" /> : <BellSimple size={12} />}
         <span>{t('sentinel.button')}</span>
-        {config.enabled && config.keyword.trim() && (
-          <span className="max-w-[132px] truncate font-mono text-[11px] opacity-90">
-            · {config.keyword.trim()}
-          </span>
-        )}
-        {config.sonar && <Waveform size={12} weight="bold" />}
+        {config.sonar && <Waveform size={11} weight="bold" />}
         {hits.length > 0 && (
           <span
             className="rounded-full px-1.5 font-mono text-[10px] font-bold"

@@ -1,5 +1,5 @@
 import { memo, useMemo, useState } from 'react'
-import { Pulse, X } from '@phosphor-icons/react'
+import { X } from '@phosphor-icons/react'
 import { buildTimelineStats, type TimelineBucket } from '../../../shared/timeline'
 import type { LogEntry } from '../../../shared/types'
 import { useI18n } from '../i18n'
@@ -28,68 +28,27 @@ export const TimelineSparkline = memo(function TimelineSparkline({
 
   if (!stats) return null
 
+  const [startLabel, endLabel] = stats.spanLabel.split(' ~ ')
+
   return (
     <div
       data-testid="timeline-sparkline"
-      className="flex h-7 shrink-0 items-center gap-2.5 border-b border-[var(--vl-border-subtle)] bg-[var(--vl-bg)] px-3 select-none @[720px]:gap-3 @[720px]:px-4"
+      className="flex h-6 shrink-0 items-center gap-2.5 border-b border-[var(--vl-border-subtle)] bg-[var(--vl-bg)] px-3 select-none @[720px]:px-3.5"
     >
-      {/* Left summary / hover readout */}
-      <div className="flex w-[146px] shrink-0 items-center gap-1.5 overflow-hidden text-[11px] @[720px]:w-[168px]">
-        <Pulse
-          size={12}
-          weight="regular"
-          className="shrink-0"
-          style={{ color: stats.totalErro > 0 ? 'var(--vl-erro)' : 'var(--vl-accent-text)' }}
-        />
-        {hovered ? (
-          <div className="flex min-w-0 items-center gap-1.5 font-mono text-[10.5px] tabular-nums">
-            <span className="truncate font-medium text-[var(--vl-text)]">{hovered.label}</span>
-            <span className="shrink-0 text-[var(--vl-text-muted)]">
-              {t('sparkline.countUnit', { count: hovered.total })}
-            </span>
-            {hovered.erro > 0 && (
-              <span className="shrink-0 font-semibold" style={{ color: 'var(--vl-erro)' }}>
-                E:{hovered.erro}
-              </span>
-            )}
-            {hovered.warn > 0 && (
-              <span className="shrink-0 font-semibold" style={{ color: 'var(--vl-warn)' }}>
-                W:{hovered.warn}
-              </span>
-            )}
-          </div>
-        ) : (
-          <div className="flex min-w-0 items-center gap-1.5 font-mono text-[10.5px] tabular-nums text-[var(--vl-text-muted)]">
-            <span className="truncate">{stats.spanLabel}</span>
-            {stats.totalErro > 0 && (
-              <span
-                className="shrink-0 rounded px-1 py-0.5 text-[10px] font-semibold"
-                style={{ backgroundColor: 'var(--vl-erro-bg)', color: 'var(--vl-erro)' }}
-              >
-                {stats.totalErro} E
-              </span>
-            )}
-            {stats.totalWarn > 0 && (
-              <span
-                className="shrink-0 rounded px-1 py-0.5 text-[10px] font-semibold"
-                style={{ backgroundColor: 'var(--vl-warn-bg)', color: 'var(--vl-warn)' }}
-              >
-                {stats.totalWarn} W
-              </span>
-            )}
-          </div>
-        )}
-      </div>
+      {/* Left start timestamp (never truncated) */}
+      <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--vl-text-dim)]">
+        {startLabel || stats.spanLabel}
+      </span>
 
       {/* Sparkline bars */}
       <div
-        className="flex h-4 min-w-0 flex-1 items-end gap-[2px]"
+        className="flex h-3.5 min-w-0 flex-1 items-end gap-[2px]"
         onMouseLeave={() => setHovered(null)}
       >
         {stats.buckets.map((bucket) => {
           const isSelected = activeBucket?.key === bucket.key
           const hasData = bucket.total > 0
-          const heightPct = hasData ? Math.max(20, Math.round((bucket.total / stats.maxTotal) * 100)) : 10
+          const heightPct = hasData ? Math.max(20, Math.round((bucket.total / stats.maxTotal) * 100)) : 12
           const erroRatio = hasData ? bucket.erro / bucket.total : 0
           const warnRatio = hasData ? bucket.warn / bucket.total : 0
 
@@ -124,11 +83,11 @@ export const TimelineSparkline = memo(function TimelineSparkline({
               }
               className={`group relative flex h-full min-w-[3px] flex-1 items-end rounded-[2px] transition-opacity ${
                 !hasData
-                  ? 'cursor-default opacity-35'
+                  ? 'cursor-default opacity-30'
                   : isSelected
                     ? 'cursor-pointer opacity-100'
                     : activeBucket
-                      ? 'cursor-pointer opacity-35 hover:opacity-85'
+                      ? 'cursor-pointer opacity-30 hover:opacity-85'
                       : 'cursor-pointer opacity-78 hover:opacity-100'
               }`}
             >
@@ -169,22 +128,55 @@ export const TimelineSparkline = memo(function TimelineSparkline({
         })}
       </div>
 
-      {/* Active time slice chip */}
-      {activeBucket && (
-        <button
-          type="button"
-          onClick={() => onSelectBucket(null)}
-          title={t('sparkline.clearFilter')}
-          className="flex h-5 shrink-0 items-center gap-1 rounded px-1.5 font-mono text-[10.5px] font-medium transition hover:opacity-85"
-          style={{
-            backgroundColor: 'var(--vl-accent-soft)',
-            color: 'var(--vl-accent-text)'
-          }}
-        >
-          <span>{activeBucket.label}</span>
-          <X size={10} weight="bold" />
-        </button>
-      )}
+      {/* Right end timestamp / hover readout / active time slice chip */}
+      <div className="flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] tabular-nums">
+        {hovered ? (
+          <>
+            <span className="font-medium text-[var(--vl-text)]">{hovered.label}</span>
+            <span className="text-[var(--vl-text-muted)]">
+              {t('sparkline.countUnit', { count: hovered.total })}
+            </span>
+            {hovered.erro > 0 && (
+              <span className="font-semibold" style={{ color: 'var(--vl-erro)' }}>
+                E:{hovered.erro}
+              </span>
+            )}
+            {hovered.warn > 0 && (
+              <span className="font-semibold" style={{ color: 'var(--vl-warn)' }}>
+                W:{hovered.warn}
+              </span>
+            )}
+          </>
+        ) : activeBucket ? (
+          <button
+            type="button"
+            onClick={() => onSelectBucket(null)}
+            title={t('sparkline.clearFilter')}
+            className="flex h-4.5 items-center gap-1 rounded px-1.5 text-[10.5px] font-medium transition hover:opacity-85"
+            style={{
+              backgroundColor: 'var(--vl-accent-soft)',
+              color: 'var(--vl-accent-text)'
+            }}
+          >
+            <span>{activeBucket.label}</span>
+            <X size={10} weight="bold" />
+          </button>
+        ) : (
+          <>
+            {endLabel && <span className="text-[var(--vl-text-dim)]">{endLabel}</span>}
+            {stats.totalErro > 0 && (
+              <span className="font-semibold" style={{ color: 'var(--vl-erro)' }}>
+                {stats.totalErro}E
+              </span>
+            )}
+            {stats.totalWarn > 0 && (
+              <span className="font-semibold" style={{ color: 'var(--vl-warn)' }}>
+                {stats.totalWarn}W
+              </span>
+            )}
+          </>
+        )}
+      </div>
     </div>
   )
 })

@@ -112,7 +112,7 @@ export function WelcomeScreen({
   const isUnfiltered = !search.trim() && modeFilter === 'all'
 
   return (
-    <main className="relative -mt-11 flex flex-1 items-center justify-center overflow-hidden bg-[var(--vl-bg)] px-5 pt-16 pb-8 sm:px-8">
+    <main className="relative -mt-10 flex flex-1 items-center justify-center overflow-hidden bg-[var(--vl-bg)] px-5 pt-15 pb-8 sm:px-8">
       {/* Seamless zenith daylight wash flowing from window top edge */}
       <div aria-hidden="true" className="vl-home-zenith pointer-events-none absolute inset-0" />
       {/* Ultra-subtle paper film grain */}
@@ -487,6 +487,10 @@ export function WelcomeScreen({
             )}
           </div>
         </section>
+
+        <p className="mt-3 text-center text-[11px] text-[var(--vl-text-dim)]">
+          {t('welcome.dropHint')}
+        </p>
       </div>
     </main>
   )

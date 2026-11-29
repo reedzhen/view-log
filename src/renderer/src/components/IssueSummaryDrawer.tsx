@@ -10,13 +10,13 @@ import {
   ClipboardText,
   Code,
   Copy,
-  FirstAidKit,
   GitDiff,
   MagnifyingGlass,
   ShieldCheck,
   Sparkle,
   Stack,
-  Tag
+  Tag,
+  WarningCircle
 } from '@phosphor-icons/react'
 import type { IssueBaselineDiff } from '../../../shared/issueDiff'
 import {
@@ -173,7 +173,7 @@ export function IssueSummaryDrawer({
       headerLeft={
         <>
           <div className="flex items-center gap-2">
-            <FirstAidKit
+            <WarningCircle
               size={16}
               weight="duotone"
               className="shrink-0"
@@ -628,11 +628,11 @@ export function IssueSummaryDrawer({
                 </div>
 
                 <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--vl-border-subtle)] pt-2">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-3 text-[11.5px]">
                     <button
                       type="button"
                       onClick={() => onJumpToIssue(cluster)}
-                      className="flex h-6 items-center gap-1 rounded border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2 text-[11px] text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] hover:text-[var(--vl-text)]"
+                      className="inline-flex items-center gap-1 text-[var(--vl-text-secondary)] transition hover:text-[var(--vl-accent-text)]"
                     >
                       <MagnifyingGlass size={12} />
                       <span>{t('issues.locateLogs')}</span>
@@ -649,7 +649,7 @@ export function IssueSummaryDrawer({
                             ? t('issues.watchRegressionTitle')
                             : t('toolbar.tailDisabledGzip')
                         }
-                        className="flex h-6 items-center gap-1 rounded border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2 text-[11px] text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-warn)] hover:text-[var(--vl-warn)] disabled:cursor-not-allowed disabled:opacity-45"
+                        className="inline-flex items-center gap-1 text-[var(--vl-text-muted)] transition hover:text-[var(--vl-warn)] disabled:cursor-not-allowed disabled:opacity-45"
                       >
                         <BellRinging size={12} />
                         <span>{t('issues.watchRegression')}</span>
@@ -665,7 +665,7 @@ export function IssueSummaryDrawer({
                             [cluster.id]: !prev[cluster.id]
                           }))
                         }
-                        className="flex h-6 items-center gap-1 rounded border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2 text-[11px] text-[var(--vl-text-secondary)] transition hover:text-[var(--vl-text)]"
+                        className="inline-flex items-center gap-1 text-[var(--vl-text-muted)] transition hover:text-[var(--vl-text)]"
                       >
                         {stackOpen ? <CaretDown size={11} /> : <CaretRight size={11} />}
                         <Stack size={12} />
@@ -674,34 +674,33 @@ export function IssueSummaryDrawer({
                     )}
                   </div>
 
-                  <div className="inline-flex overflow-hidden rounded border border-[var(--vl-border)]">
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => copyText(`raw:${cluster.id}`, getClusterRawText(cluster))}
                       title={t('issues.copyCardRawTitle')}
-                      className="flex h-6 items-center gap-1 bg-[var(--vl-bg)] px-2 text-[11px] text-[var(--vl-text-secondary)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+                      aria-label={t('issues.copyCardRawTitle')}
+                      className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
                     >
                       {copiedId === `raw:${cluster.id}` ? (
-                        <>
-                          <Check size={11} weight="bold" style={{ color: 'var(--vl-ctx)' }} />
-                          <span>{t('issues.copied')}</span>
-                        </>
+                        <Check size={12} weight="bold" style={{ color: 'var(--vl-ctx)' }} />
                       ) : (
-                        <>
-                          <Copy size={11} />
-                          <span>{t('issues.copy')}</span>
-                        </>
+                        <Copy size={12} />
                       )}
                     </button>
-                    <div className="w-px bg-[var(--vl-border)]" />
+
                     <button
                       type="button"
                       onClick={() => copyText(`mask:${cluster.id}`, getClusterMaskedText(cluster))}
                       title={t('issues.copyCardMaskedTitle')}
-                      className="flex h-6 items-center gap-1 bg-[var(--vl-bg)] px-2 text-[11px] text-[var(--vl-text-secondary)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+                      className="flex h-6 items-center gap-1 rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2 text-[11px] font-medium text-[var(--vl-text-secondary)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
                       style={
                         copiedId === `mask:${cluster.id}`
-                          ? { backgroundColor: 'var(--vl-ctx-bg)', color: 'var(--vl-ctx)' }
+                          ? {
+                              borderColor: 'var(--vl-ctx)',
+                              backgroundColor: 'var(--vl-ctx-bg)',
+                              color: 'var(--vl-ctx)'
+                            }
                           : undefined
                       }
                     >
@@ -719,38 +718,36 @@ export function IssueSummaryDrawer({
                         </>
                       )}
                     </button>
+
                     {onCopyForAi && (
-                      <>
-                        <div className="w-px bg-[var(--vl-border)]" />
-                        <button
-                          type="button"
-                          data-testid="issue-copy-ai-btn"
-                          disabled={buildingAiId === cluster.id}
-                          onClick={() => void handleCopyClusterForAi(cluster)}
-                          title={t('issues.copyForAiTitle')}
-                          className="flex h-6 items-center gap-1 px-2 text-[11px] font-medium transition hover:opacity-90 disabled:opacity-55"
-                          style={
-                            copiedId === `ai:${cluster.id}`
-                              ? { backgroundColor: 'var(--vl-ctx-bg)', color: 'var(--vl-ctx)' }
-                              : {
-                                  backgroundColor: 'var(--vl-accent-soft)',
-                                  color: 'var(--vl-accent-text)'
-                                }
-                          }
-                        >
-                          {copiedId === `ai:${cluster.id}` ? (
-                            <>
-                              <Check size={11} weight="bold" />
-                              <span>{t('issues.copiedForAi')}</span>
-                            </>
-                          ) : (
-                            <>
-                              <Sparkle size={11} weight="fill" />
-                              <span>{t('issues.copyForAi')}</span>
-                            </>
-                          )}
-                        </button>
-                      </>
+                      <button
+                        type="button"
+                        data-testid="issue-copy-ai-btn"
+                        disabled={buildingAiId === cluster.id}
+                        onClick={() => void handleCopyClusterForAi(cluster)}
+                        title={t('issues.copyForAiTitle')}
+                        className="flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition hover:opacity-90 disabled:opacity-55"
+                        style={
+                          copiedId === `ai:${cluster.id}`
+                            ? { backgroundColor: 'var(--vl-ctx-bg)', color: 'var(--vl-ctx)' }
+                            : {
+                                backgroundColor: 'var(--vl-accent-soft)',
+                                color: 'var(--vl-accent-text)'
+                              }
+                        }
+                      >
+                        {copiedId === `ai:${cluster.id}` ? (
+                          <>
+                            <Check size={11} weight="bold" />
+                            <span>{t('issues.copiedForAi')}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Sparkle size={11} weight="fill" />
+                            <span>{t('issues.copyForAi')}</span>
+                          </>
+                        )}
+                      </button>
                     )}
                   </div>
                 </div>
