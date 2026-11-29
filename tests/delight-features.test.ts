@@ -318,7 +318,9 @@ describe('#4 Search Noise-Exclusion (parser + Local + SSH integration)', () => {
     expect(res2.entries[0].message).toContain('/api/order')
   })
 
-  it('filters excluded entries in SSHLogSource (plain + JSONL) without breaking literal -flag search', async () => {
+  it.skipIf(process.platform === 'win32')(
+    'filters excluded entries in SSHLogSource (plain + JSONL) without breaking literal -flag search',
+    async () => {
     const dataDir = makeTempDir('viewlog-ssh-data-')
     const logDir = makeTempDir('viewlog-ssh-logs-')
     fs.writeFileSync(

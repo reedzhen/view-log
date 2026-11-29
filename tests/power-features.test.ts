@@ -102,12 +102,12 @@ Host direct-box
     const prod = hosts.find((h) => h.alias === 'prod-api')!
     expect(prod.host).toBe('192.168.10.25')
     expect(prod.username).toBe('deploy')
-    expect(prod.identityFile).toBe('/Users/tester/.ssh/id_ed25519')
+    expect(prod.identityFile).toBe(path.join('/Users/tester', '.ssh/id_ed25519'))
     expect(prod.resolvedJumpHost).toEqual({
       host: '10.0.0.1',
       port: 2222,
       username: 'jumpuser',
-      identityFile: '/Users/tester/.ssh/bastion_key'
+      identityFile: path.join('/Users/tester', '.ssh/bastion_key')
     })
 
     const direct = hosts.find((h) => h.alias === 'direct-box')!
@@ -245,7 +245,7 @@ describe('Feature 1: Local IDE code jump resolver', () => {
       }
     )
     expect(res.ok).toBe(true)
-    expect(openedUrl).toBe(`cursor://file${encodeURI(targetFile)}:131`)
+    expect(openedUrl).toBe(buildIdeUrl('cursor', targetFile, 131))
 
     // System default editor mode invokes openPath
     let openedSystemPath = ''

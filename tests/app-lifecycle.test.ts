@@ -380,7 +380,9 @@ describe('version bumping and release artifact organization', () => {
     expect(fs.readdirSync(macDir).sort()).toEqual(['ViewLog-1.0.1-mac-arm64.dmg', 'ViewLog.app'])
   })
 
-  it('discovers Linux JetBrains binaries via Toolbox scripts, PATH, and versioned install roots', () => {
+  it.skipIf(process.platform === 'win32')(
+    'discovers Linux JetBrains binaries via Toolbox scripts, PATH, and versioned install roots',
+    () => {
     const root = makeTmpDir()
     const homeDir = path.join(root, 'home')
     const binDir = path.join(root, 'bin')

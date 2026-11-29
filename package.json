@@ -25,12 +25,12 @@
     "version:patch": "node scripts/bump-version.mjs patch",
     "version:minor": "node scripts/bump-version.mjs minor",
     "version:major": "node scripts/bump-version.mjs major",
-    "package:mac": "pnpm build && electron-builder --mac dir --arm64",
-    "package:mac:dmg": "pnpm build && electron-builder --mac dmg --arm64 && node scripts/organize-release.mjs mac",
-    "package:win": "pnpm build && electron-builder --win nsis portable --x64 && node scripts/organize-release.mjs win",
-    "package:win:dir": "pnpm build && electron-builder --win dir --x64",
-    "package:linux": "pnpm build && electron-builder --linux deb AppImage --x64 && node scripts/organize-release.mjs linux",
-    "package:all": "pnpm build && electron-builder --mac dmg --arm64 && electron-builder --win nsis portable --x64 && node scripts/organize-release.mjs all"
+    "package:mac": "pnpm build && electron-builder --mac dir --arm64 --publish never",
+    "package:mac:dmg": "pnpm build && electron-builder --mac dmg --arm64 --publish never && node scripts/organize-release.mjs mac",
+    "package:win": "pnpm build && electron-builder --win nsis portable --x64 --publish never && node scripts/organize-release.mjs win",
+    "package:win:dir": "pnpm build && electron-builder --win dir --x64 --publish never",
+    "package:linux": "pnpm build && electron-builder --linux deb AppImage --x64 --publish never && node scripts/organize-release.mjs linux",
+    "package:all": "pnpm build && electron-builder --mac dmg --arm64 --publish never && electron-builder --win nsis portable --x64 --publish never && node scripts/organize-release.mjs all"
   },
   "dependencies": {
     "ssh2": "^1.16.0"
