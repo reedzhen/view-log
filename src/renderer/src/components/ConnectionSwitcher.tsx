@@ -19,7 +19,7 @@ import {
   type ConnectionStatus,
   type ServerProfile
 } from '../../../shared/types'
-import { useAnimatedPresence } from '../hooks/useAnimatedPresence'
+import { useAnimatedPresence, usePopoverDismiss } from '../hooks/useAnimatedPresence'
 import { useI18n } from '../i18n'
 
 interface ConnectionSwitcherProps {
@@ -81,25 +81,19 @@ export function ConnectionSwitcher({
     }
   }, [filteredProfiles.length, highlightedIdx])
 
+  usePopoverDismiss(open, [containerRef], () => setOpen(false))
+
   useEffect(() => {
     if (!open) return
-    const onDocMouseDown = (e: MouseEvent): void => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false)
-      }
-    }
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopImmediatePropagation()
-        setOpen(false)
-      } else if (e.key === 'ArrowDown' && filteredProfiles.length > 0) {
+      if (e.key === 'ArrowDown' && filteredProfiles.length > 0) {
         e.preventDefault()
         setHighlightedIdx((prev) => (prev + 1) % filteredProfiles.length)
       } else if (e.key === 'ArrowUp' && filteredProfiles.length > 0) {
         e.preventDefault()
         setHighlightedIdx((prev) => (prev - 1 + filteredProfiles.length) % filteredProfiles.length)
       } else if (e.key === 'Enter' && filteredProfiles.length > 0 && !busy) {
+        if ((e.target as HTMLElement | null)?.closest('button')) return
         const target = filteredProfiles[highlightedIdx]
         if (target) {
           e.preventDefault()
@@ -107,12 +101,8 @@ export function ConnectionSwitcher({
         }
       }
     }
-    document.addEventListener('mousedown', onDocMouseDown)
     window.addEventListener('keydown', onKeyDown, true)
-    return () => {
-      document.removeEventListener('mousedown', onDocMouseDown)
-      window.removeEventListener('keydown', onKeyDown, true)
-    }
+    return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [open, filteredProfiles, highlightedIdx, busy])
 
   const handleSelectProfile = (profile: ServerProfile): void => {
@@ -305,7 +295,7 @@ export function ConnectionSwitcher({
                     onMouseEnter={() => setHighlightedIdx(idx)}
                     onClick={() => handleSelectProfile(p)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
+                      if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
                         e.preventDefault()
                         handleSelectProfile(p)
                       }

@@ -111,10 +111,8 @@ export interface SshConfigHostEntry {
 }
 
 export interface OpenInIdeRequest {
-  localProjectDir: string
   codeLocation: string
-  ide: IdeType
-  customIdeUrl?: string
+  ide?: IdeType
 }
 
 export interface OpenInIdeResult {
@@ -314,7 +312,7 @@ export interface SearchResponse {
 
 export interface TraceSearchRequest {
   traceId: string
-  date: string
+  date?: string
   files: string[]
 }
 
@@ -497,6 +495,21 @@ export function isCancelledIpcError(err: unknown): boolean {
   return raw.includes(CANCELLED_SUPERSEDED_MSG) || raw.includes(CANCELLED_CLOSED_MSG)
 }
 
+export type UpdateCheckStatus = 'idle' | 'checking' | 'available' | 'up-to-date' | 'error'
+
+export interface AppUpdateState {
+  currentVersion: string
+  autoCheck: boolean
+  status: UpdateCheckStatus
+  latestVersion?: string
+  releaseUrl?: string
+  releaseNotes?: string
+  publishedAt?: string
+  dismissedVersion?: string
+  lastCheckedAt?: string
+  error?: string
+}
+
 export const IPC_CHANNELS = {
   PROFILES_LIST: 'profiles:list',
   PROFILES_SAVE: 'profiles:save',
@@ -528,7 +541,12 @@ export const IPC_CHANNELS = {
   WINDOW_FULLSCREEN_CHANGE: 'window:fullScreenChange',
   WINDOW_SYNC_TITLEBAR_OVERLAY: 'window:syncTitleBarOverlay',
   APP_SET_LOCALE: 'app:setLocale',
-  APP_GET_VERSION: 'app:getVersion',
+  UPDATE_GET_STATE: 'update:getState',
+  UPDATE_CHECK: 'update:check',
+  UPDATE_SET_AUTO_CHECK: 'update:setAutoCheck',
+  UPDATE_DISMISS: 'update:dismiss',
+  UPDATE_OPEN_DOWNLOAD: 'update:openDownload',
+  UPDATE_STATE_CHANGE: 'update:stateChange',
   AI_BUILD_BRIEF: 'ai:buildBrief',
   MCP_GET_STATE: 'mcp:getState',
   MCP_UPDATE_CONFIG: 'mcp:updateConfig',

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   BellRinging,
   BellSimple,
@@ -10,7 +10,7 @@ import {
 import { isValidRegex } from '../../../shared/logEntry'
 import type { SentinelConfig, SentinelHit } from '../../../shared/sentinel'
 import type { LogLevel } from '../../../shared/types'
-import { useAnimatedPresence } from '../hooks/useAnimatedPresence'
+import { useAnimatedPresence, usePopoverDismiss } from '../hooks/useAnimatedPresence'
 import { useI18n } from '../i18n'
 import { SENTINEL_WATCH_LEVELS } from '../utils/constants'
 import { SwitchToggle } from './SlideOverDrawer'
@@ -39,27 +39,7 @@ export function TailSentinelPopover({
 
   const invalidRegex = config.isRegex && !isValidRegex(config.keyword)
 
-  useEffect(() => {
-    if (!open) return
-    const onDocClick = (e: MouseEvent): void => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false)
-      }
-    }
-    const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopImmediatePropagation()
-        setOpen(false)
-      }
-    }
-    window.addEventListener('mousedown', onDocClick)
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => {
-      window.removeEventListener('mousedown', onDocClick)
-      window.removeEventListener('keydown', onKeyDown, true)
-    }
-  }, [open])
+  usePopoverDismiss(open, [containerRef], () => setOpen(false))
 
   const toggleLevel = (lvl: LogLevel): void => {
     const next = config.levels.includes(lvl)

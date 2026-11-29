@@ -198,21 +198,25 @@ export class ProfileStore {
     const existingIdx = input.id ? data.profiles.findIndex((p) => p.id === input.id) : -1
     const existing = existingIdx >= 0 ? data.profiles[existingIdx] : undefined
 
+    const authType: AuthType = input.authType ?? 'password'
+    const sameMainAuth = (existing?.authType ?? 'password') === authType
     const encryptedPasswordBase64 =
       input.mode === 'local'
         ? undefined
         : this.encryptSecret(
             input.password,
-            existing?.encryptedPasswordBase64,
+            sameMainAuth ? existing?.encryptedPasswordBase64 : undefined,
             input.rememberPassword,
             false
           )
 
     let jumpHostRecord: StoredJumpHostRecord | undefined
     if (input.mode === 'ssh' && input.jumpHost && input.jumpHost.enabled) {
+      const jumpAuth: AuthType = input.jumpHost.authType ?? 'password'
+      const sameJumpAuth = (existing?.jumpHost?.authType ?? 'password') === jumpAuth
       const jumpEnc = this.encryptSecret(
         input.jumpHost.password,
-        existing?.jumpHost?.encryptedPasswordBase64,
+        sameJumpAuth ? existing?.jumpHost?.encryptedPasswordBase64 : undefined,
         input.rememberPassword,
         true
       )
@@ -221,13 +225,11 @@ export class ProfileStore {
         host: input.jumpHost.host.trim(),
         port: normalizeSshPort(input.jumpHost.port),
         username: input.jumpHost.username.trim(),
-        authType: input.jumpHost.authType ?? 'password',
+        authType: jumpAuth,
         privateKeyPath: input.jumpHost.privateKeyPath?.trim() || undefined,
         encryptedPasswordBase64: jumpEnc
       }
     }
-
-    const authType: AuthType = input.authType ?? 'password'
     const trimmedLogDir = input.logDir.trim()
     const fallbackLocalName =
       path.basename(trimmedLogDir) || pickLocaleText('本地日志', 'Local Logs')

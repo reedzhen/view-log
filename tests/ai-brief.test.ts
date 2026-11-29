@@ -58,24 +58,24 @@ describe('AI Debug Brief builder (Stage 1)', () => {
           'Stack:',
           '1. myapp/internal/middleware.Response',
           '   /workspace/myapp/internal/middleware/response.go:25',
-          '2. myapp/internal/controller/open.(*DeviceController).UploadFile',
-          '   /workspace/myapp/internal/controller/open/device.go:58',
-          '3. myapp/internal/logic/device.(*sDevice).VerifyCredential',
-          '   /workspace/myapp/internal/logic/device/verify.go:104',
+          '2. myapp/internal/controller/media.(*MediaController).UploadFile',
+          '   /workspace/myapp/internal/controller/media/upload.go:58',
+          '3. myapp/internal/logic/media.(*MediaService).VerifyToken',
+          '   /workspace/myapp/internal/logic/media/verify.go:104',
           '4. duplicate frame',
-          '   /workspace/myapp/internal/controller/open/device.go:58'
+          '   /workspace/myapp/internal/controller/media/upload.go:58'
         ],
         3
       )
     ).toEqual([
-      'internal/controller/open/device.go:58',
-      'internal/logic/device/verify.go:104'
+      'internal/controller/media/upload.go:58',
+      'internal/logic/media/verify.go:104'
     ])
   })
 
   it('reads redacted local source snippets with >>> marker and enforces traversal/size/binary guards', () => {
     const repoDir = makeTmpDir('viewlog-repo-')
-    const srcFile = path.join(repoDir, 'internal', 'controller', 'open', 'device.go')
+    const srcFile = path.join(repoDir, 'internal', 'controller', 'media', 'upload.go')
     fs.mkdirSync(path.dirname(srcFile), { recursive: true })
     const lines = Array.from({ length: 30 }, (_, idx) =>
       idx + 1 === 18
@@ -86,11 +86,11 @@ describe('AI Debug Brief builder (Stage 1)', () => {
 
     const snippet = readLocalCodeSnippet(
       repoDir,
-      '/workspace/myapp/internal/controller/open/device.go:18',
+      '/workspace/myapp/internal/controller/media/upload.go:18',
       { radius: 3, maskSensitive: true }
     )
     expect(snippet).toMatchObject({
-      relativePath: 'internal/controller/open/device.go',
+      relativePath: 'internal/controller/media/upload.go',
       targetLine: 18,
       language: 'go'
     })
@@ -114,19 +114,19 @@ describe('AI Debug Brief builder (Stage 1)', () => {
 
   it('builds redacted issue-cluster brief with mapped local source snippets', async () => {
     const repoDir = makeTmpDir('viewlog-brief-repo-')
-    const srcFile = path.join(repoDir, 'internal', 'controller', 'open', 'device.go')
+    const srcFile = path.join(repoDir, 'internal', 'controller', 'media', 'upload.go')
     fs.mkdirSync(path.dirname(srcFile), { recursive: true })
     fs.writeFileSync(
       srcFile,
-      'package open\nfunc UploadFile() error {\n  return verifyCredential()\n}\n',
+      'package media\nfunc UploadFile() error {\n  return verifyToken()\n}\n',
       'utf8'
     )
 
     const raw = [
-      '2026-11-27T09:29:24.218+08:00 [ERRO] {1f0b95a02174eb186a33b6551f2a304b} 设备上传图片失败 deviceKey:real_secret_key_999 phone=13812345678 ip=198.51.100.22',
+      '2026-11-27T09:29:24.218+08:00 [ERRO] {11112222333344445555666677770001} 媒体文件上传失败 deviceKey:real_secret_key_999 phone=13812345678 ip=198.51.100.22',
       'Stack:',
-      '1. myapp/internal/controller/open.(*DeviceController).UploadFile',
-      '   /workspace/myapp/internal/controller/open/device.go:3'
+      '1. myapp/internal/controller/media.(*MediaController).UploadFile',
+      '   /workspace/myapp/internal/controller/media/upload.go:3'
     ].join('\n')
 
     const report = analyzeLogEntries('error-20261127.log', parseRawText(raw, 'error-20261127.log', 1), {
@@ -156,7 +156,7 @@ describe('AI Debug Brief builder (Stage 1)', () => {
     expect(brief.markdown).toContain('198.51.*.*')
     expect(brief.markdown).not.toContain('real_secret_key_999')
     expect(brief.markdown).toContain('```go')
-    expect(brief.markdown).toContain('>>>   3 |   return verifyCredential()')
+    expect(brief.markdown).toContain('>>>   3 |   return verifyToken()')
   })
 
   it('fetches surrounding context for stackless issues and degrades gracefully on failure', async () => {

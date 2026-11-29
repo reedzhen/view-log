@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, Copy } from '@phosphor-icons/react'
 import type { Locale } from '../../../shared/locale'
 import { tryQuickDecode, type QuickDecodeResult } from '../../../shared/quickDecode'
+import { usePopoverDismiss } from '../hooks/useAnimatedPresence'
 import { useCopyFeedback } from '../hooks/useCopyFeedback'
 import { useI18n } from '../i18n'
 
@@ -117,30 +118,13 @@ export function QuickDecodePopover({ locale }: QuickDecodePopoverProps): React.J
 
   // Dismissal listeners are only attached while the floating popover is visible
   const isOpen = state !== null
+  usePopoverDismiss(isOpen, [popoverRef], clearPopover)
   useEffect(() => {
     if (!isOpen) return
-    const onMouseDown = (e: MouseEvent): void => {
-      if (popoverRef.current?.contains(e.target as Node)) return
-      setState(null)
-    }
-    const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        clearPopover()
-      }
-    }
-    const onScroll = (): void => {
-      setState(null)
-    }
-
-    document.addEventListener('mousedown', onMouseDown)
-    window.addEventListener('keydown', onKeyDown)
+    const onScroll = (): void => setState(null)
     window.addEventListener('scroll', onScroll, { capture: true, passive: true })
-    return () => {
-      document.removeEventListener('mousedown', onMouseDown)
-      window.removeEventListener('keydown', onKeyDown)
-      window.removeEventListener('scroll', onScroll, { capture: true })
-    }
-  }, [isOpen, clearPopover])
+    return () => window.removeEventListener('scroll', onScroll, { capture: true })
+  }, [isOpen])
 
   if (!state) return null
 

@@ -143,11 +143,7 @@ export const DateFileSidebar = memo(function DateFileSidebar({
             f.directory.toLowerCase().includes(q)
         )
         if (matched.length === 0) return null
-        return {
-          ...g,
-          files: matched,
-          totalSize: matched.reduce((acc, f) => acc + f.size, 0)
-        }
+        return { ...g, files: matched }
       })
       .filter((g): g is DateGroup => g !== null)
 
@@ -155,6 +151,7 @@ export const DateFileSidebar = memo(function DateFileSidebar({
   }, [rangeFilteredGroups, filterText, sortOrder])
 
   const directoryGroups = useMemo<DirGroup[]>(() => {
+    if (viewMode !== 'directory' || !hasSubdirectories) return []
     const map = new Map<string, { file: LogFileItem; dateGroup: DateGroup }[]>()
     for (const g of filteredDateGroups) {
       const fullDateGroup = dateGroupMap.get(g.date) ?? g
@@ -182,7 +179,12 @@ export const DateFileSidebar = memo(function DateFileSidebar({
       return a.directory.localeCompare(b.directory)
     })
     return result
-  }, [filteredDateGroups, dateGroupMap, sortOrder, t])
+  }, [viewMode, hasSubdirectories, filteredDateGroups, dateGroupMap, sortOrder, t])
+
+  const friendlyDateLabels = useMemo(
+    () => ({ today: t('date.today'), yesterday: t('date.yesterday') }),
+    [t]
+  )
 
   const isFiltering = filterText.trim().length > 0
 
@@ -392,10 +394,7 @@ export const DateFileSidebar = memo(function DateFileSidebar({
             {filteredDateGroups.map((group) => {
               const key = `date:${group.date}`
               const expanded = isGroupExpanded(key)
-              const { label, tag } = formatFriendlyDate(group.date, {
-                today: t('date.today'),
-                yesterday: t('date.yesterday')
-              })
+              const { label, tag } = formatFriendlyDate(group.date, friendlyDateLabels)
               const fullDateGroup = dateGroupMap.get(group.date) ?? group
               const containsActive = group.files.some(
                 (f) => f.relativePath === selectedFile?.relativePath
@@ -422,7 +421,7 @@ export const DateFileSidebar = memo(function DateFileSidebar({
                         {label}
                       </span>
                       {tag && (
-                        <span className="rounded bg-[var(--vl-accent-soft)] px-1.5 py-0.2 text-[10px] font-medium text-[var(--vl-accent-text)]">
+                        <span className="rounded bg-[var(--vl-accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--vl-accent-text)]">
                           {tag}
                         </span>
                       )}

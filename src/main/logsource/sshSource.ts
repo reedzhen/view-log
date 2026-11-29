@@ -16,25 +16,28 @@ import type {
 import { pickLocaleText } from '../../shared/locale'
 import { getEntryRawText, isErrorFileName } from '../../shared/logEntry'
 import { matchesExcludeTerms } from '../../shared/searchQuery'
-import { groupFilesByDate, type RawFileEntry } from '../parser/files'
+import { clampInt } from '../../shared/utils'
+import { groupFilesByDate, isSupportedLogName, type RawFileEntry } from '../parser/files'
 import { parseGrepContextOutput, parseRawText } from '../parser/logParser'
 import { normalizeRemoteBaseDir, resolveSafeRemotePath, shellQuote } from '../ssh/shell'
 import type { SSHConnection } from '../ssh/sshManager'
 import {
+  assertTailNotGzip,
   buildLevelPattern,
   countNewlinesInString,
+  DEFAULT_CHUNK_BYTES,
+  DEFAULT_MAX_MATCHES,
+  emptyChunk,
+  MAX_TAIL_PENDING_BYTES,
   runAnalyzeFile,
   runTraceSearch,
-  trimInitialTailSnapshot,
+  trimLeadingHeadlessEntries,
   trimLeadingPartialLineFromBuffer,
   type LogSource,
   type TailHandle
 } from './shared'
 
-const DEFAULT_CHUNK_BYTES = 256 * 1024
-const DEFAULT_MAX_MATCHES = 200
 const MAX_TAIL_FLUSH_BYTES = 256 * 1024
-const MAX_TAIL_PENDING_BYTES = 2 * 1024 * 1024
 // Bounded remote windows to protect small (e.g. 4 GB RAM) production servers from CPU/IO spikes
 const REMOTE_TAIL_SAMPLE_WINDOW_BYTES = 8 * 1024 * 1024
 const REMOTE_GZIP_DECOMPRESS_LIMIT_BYTES = 64 * 1024 * 1024
@@ -52,6 +55,56 @@ function isAsciiPattern(text: string): boolean {
     if (text.charCodeAt(i) > 0x7f) return false
   }
   return true
+}
+
+function buildRemoteFileGuard(quotedBase: string, quotedFile: string): string {
+  return [
+    `BASE=${quotedBase}; F=${quotedFile}`,
+    `[ -L "$F" ] && { echo "__VIEWLOG_SYMLINK__" >&2; exit 4; }`,
+    `[ -f "$F" ] || { echo "__VIEWLOG_NO_FILE__" >&2; exit 2; }`,
+    `[ -r "$F" ] || { echo "__VIEWLOG_NO_PERM__" >&2; exit 3; }`,
+    `BASE_P=$(cd -P -- "$BASE" 2>/dev/null && pwd -P)`,
+    `DIR_P=$(cd -P -- "$(dirname -- "$F")" 2>/dev/null && pwd -P)`,
+    `[ -n "$BASE_P" ] && [ -n "$DIR_P" ] || { echo "__VIEWLOG_NO_PERM__" >&2; exit 3; }`,
+    `[ "$BASE_P" = "/" ] || case "$DIR_P/" in "$BASE_P/"*) ;; *) echo "__VIEWLOG_SYMLINK__" >&2; exit 4 ;; esac`
+  ].join('\n')
+}
+
+function assertRemoteFileExecOk(
+  res: { exitCode: number; stderr: string },
+  remotePath: string,
+  options?: { allowExit1?: boolean; hasValidHeader?: boolean }
+): void {
+  if (res.exitCode === 2 || res.stderr.includes('__VIEWLOG_NO_FILE__')) {
+    throw new Error(
+      pickLocaleText(`日志文件不存在：${remotePath}`, `Log file not found: ${remotePath}`)
+    )
+  }
+  if (res.exitCode === 3 || res.stderr.includes('__VIEWLOG_NO_PERM__')) {
+    throw new Error(
+      pickLocaleText(
+        `无权限读取远端日志文件：${remotePath}`,
+        `Permission denied reading remote log file: ${remotePath}`
+      )
+    )
+  }
+  if (res.exitCode === 4 || res.stderr.includes('__VIEWLOG_SYMLINK__')) {
+    throw new Error(
+      pickLocaleText(
+        '检测到远端软链越界访问，已拦截',
+        'Remote symlink escape outside configured log directory blocked'
+      )
+    )
+  }
+  const minErrCode = options?.allowExit1 ? 2 : 1
+  if (res.exitCode >= minErrCode && !options?.hasValidHeader) {
+    throw new Error(
+      pickLocaleText(
+        `读取远端日志失败：${res.stderr.trim() || `exit ${res.exitCode}`}`,
+        `Remote log operation failed: ${res.stderr.trim() || `exit ${res.exitCode}`}`
+      )
+    )
+  }
 }
 
 export class SSHLogSource implements LogSource {
@@ -98,13 +151,14 @@ export class SSHLogSource implements LogSource {
     return this.capsCache
   }
 
-  async testConnection(): Promise<{ fileCount: number; fingerprint?: string }> {
+  async testConnection(): Promise<{ fileCount: number; fingerprint?: string; groups?: DateGroup[] }> {
     await this.conn.connect()
     const groups = await this.listFiles()
     const fileCount = groups.reduce((acc, g) => acc + g.files.length, 0)
     return {
       fileCount,
-      fingerprint: this.conn.getFingerprint()
+      fingerprint: this.conn.getFingerprint(),
+      groups
     }
   }
 
@@ -116,9 +170,9 @@ export class SSHLogSource implements LogSource {
       `if [ ! -d "$DIR" ]; then echo "__VIEWLOG_NO_DIR__" >&2; exit 2; fi`,
       `if [ ! -r "$DIR" ]; then echo "__VIEWLOG_NO_PERM__" >&2; exit 3; fi`,
       `if find "$DIR" -maxdepth 0 -printf '' 2>/dev/null; then`,
-      `  ${caps.lowPrioPrefix}find "$DIR" -maxdepth 3 -type f \\( -iname '*.log' -o -iname '*.log.*' -o -iname '*.txt' -o -iname '*.gz' \\) ! -iname '*.tar.gz' -printf '%P\\t%s\\t%T@\\n' 2>/dev/null`,
+      `  ${caps.lowPrioPrefix}find "$DIR" -maxdepth 3 -type f \\( -iname '*.log' -o -iname '*.log.*' -o -iname '*.txt' -o -iname '*.gz' \\) ! -iname '*.tar.gz' ! -iname '*.tgz' -printf '%P\\t%s\\t%T@\\n' 2>/dev/null`,
       `else`,
-      `  ${caps.lowPrioPrefix}python3 -c 'import os,sys; base=sys.argv[1]\nfor r,ds,fs in os.walk(base):\n rel_r=os.path.relpath(r,base)\n d=0 if rel_r=="." else rel_r.count(os.sep)+1\n if d>=3: ds[:]=[]\n for f in fs:\n  l=f.lower()\n  if not l.endswith(".tar.gz") and (l.endswith(".log") or ".log." in l or l.endswith(".txt") or l.endswith(".gz")):\n   p=os.path.join(r,f)\n   try:\n    st=os.stat(p)\n    rel=f if rel_r=="." else os.path.join(rel_r,f)\n    print(f"{rel}\\t{st.st_size}\\t{st.st_mtime}")\n   except OSError: pass' "$DIR"`,
+      `  ${caps.lowPrioPrefix}python3 -c 'import os,sys; base=sys.argv[1]\nfor r,ds,fs in os.walk(base):\n rel_r=os.path.relpath(r,base)\n d=0 if rel_r=="." else rel_r.count(os.sep)+1\n if d>=3: ds[:]=[]\n for f in fs:\n  l=f.lower()\n  if not l.endswith(".tar.gz") and not l.endswith(".tgz") and (l.endswith(".log") or ".log." in l or l.endswith(".txt") or l.endswith(".gz")):\n   p=os.path.join(r,f)\n   if os.path.islink(p): continue\n   try:\n    st=os.stat(p)\n    rel=f if rel_r=="." else os.path.join(rel_r,f)\n    print(f"{rel}\\t{st.st_size}\\t{st.st_mtime}")\n   except OSError: pass' "$DIR"`,
       `fi`
     ].join('\n')
 
@@ -153,7 +207,7 @@ export class SSHLogSource implements LogSource {
       const trimmed = line.trim()
       if (!trimmed) continue
       const parts = trimmed.split('\t')
-      if (parts.length < 3) continue
+      if (parts.length < 3 || !isSupportedLogName(parts[0])) continue
       rawFiles.push({
         relativePath: parts[0],
         size: Number(parts[1]) || 0,
@@ -171,28 +225,35 @@ export class SSHLogSource implements LogSource {
   async readChunk(req: ChunkRequest): Promise<ChunkResponse> {
     const caps = await this.getRemoteCapabilities()
     const remotePath = resolveSafeRemotePath(this.baseDir, req.file)
-    const quoted = shellQuote(remotePath)
-    const limitBytes = Math.min(
-      Math.max(Math.floor(req.limitBytes ?? DEFAULT_CHUNK_BYTES), 1),
-      2 * 1024 * 1024
-    )
+    const fileGuard = buildRemoteFileGuard(shellQuote(this.baseDir), shellQuote(remotePath))
+    const limitBytes = clampInt(req.limitBytes, DEFAULT_CHUNK_BYTES, 1, 2 * 1024 * 1024)
 
     if (remotePath.toLowerCase().endsWith('.gz')) {
-      const cmd = `${caps.lowPrioPrefix}gzip -dc ${quoted} | head -c ${REMOTE_GZIP_DECOMPRESS_LIMIT_BYTES} | tail -c ${limitBytes}`
+      const cmd = [
+        fileGuard,
+        `${caps.lowPrioPrefix}gzip -dc "$F" | head -c ${REMOTE_GZIP_DECOMPRESS_LIMIT_BYTES} | tail -c ${limitBytes}`
+      ].join('\n')
       const res = await this.conn.exec(cmd, 20000, undefined, {
         slot: 'chunk',
         keepStdoutBuffer: true
       })
+      assertRemoteFileExecOk(res, remotePath)
       const rawBuf = res.stdoutBuffer ?? Buffer.alloc(0)
-      // When tail -c hits the byte cap it likely cut mid-line / mid-UTF-8 char; trim the leading fragment
+      if (rawBuf.length === 0 && res.stderr.trim() && !/broken pipe|write error/i.test(res.stderr)) {
+        throw new Error(
+          pickLocaleText(
+            `读取压缩日志失败：${res.stderr.trim()}`,
+            `Failed to read gzip log: ${res.stderr.trim()}`
+          )
+        )
+      }
       const trimmed =
         rawBuf.length >= limitBytes
           ? trimLeadingPartialLineFromBuffer(rawBuf, 1, false)
           : { text: rawBuf.toString('utf8'), startOffset: 0, droppedLeadingLine: false }
-      const entries = parseRawText(trimmed.text, req.file, 1)
       const len = rawBuf.length
       return {
-        entries,
+        entries: parseRawText(trimmed.text, req.file, 1),
         startOffset: 0,
         endOffset: len,
         totalSize: len,
@@ -207,8 +268,7 @@ export class SSHLogSource implements LogSource {
     const skipLineCount = !fromEndFlag && reqOffset > 0 && Boolean(req.knownEndLine && req.knownEndLine > 1)
 
     const cmd = [
-      `F=${quoted}`,
-      `[ -f "$F" ] || { echo "__VIEWLOG_NO_FILE__" >&2; exit 2; }`,
+      fileGuard,
       `SIZE=$(wc -c < "$F" | tr -d ' \\t\\n')`,
       `if [ "$SIZE" -eq 0 ]; then printf '${META_PREFIX}0\\t0\\t0\\t1\\n'; exit 0; fi`,
       `if [ "${fromEndFlag}" -eq 1 ]; then`,
@@ -245,19 +305,7 @@ export class SSHLogSource implements LogSource {
       outBuf.length >= metaPrefixBuf.length &&
       outBuf.subarray(0, metaPrefixBuf.length).equals(metaPrefixBuf)
 
-    if (res.exitCode === 2 || res.stderr.includes('__VIEWLOG_NO_FILE__')) {
-      throw new Error(
-        pickLocaleText(`日志文件不存在：${remotePath}`, `Log file not found: ${remotePath}`)
-      )
-    }
-    if (res.exitCode !== 0 && !hasMetaPrefix) {
-      throw new Error(
-        pickLocaleText(
-          `读取日志失败：${res.stderr.trim() || `exit ${res.exitCode}`}`,
-          `Failed to read log: ${res.stderr.trim() || `exit ${res.exitCode}`}`
-        )
-      )
-    }
+    assertRemoteFileExecOk(res, remotePath, { hasValidHeader: hasMetaPrefix })
 
     const headerEnd = outBuf.indexOf(0x0a)
     if (headerEnd === -1 || !hasMetaPrefix) {
@@ -271,17 +319,7 @@ export class SSHLogSource implements LogSource {
     const landedOnBoundary = Number(metaParts[3]) === 1
     const payloadBuf = outBuf.subarray(headerEnd + 1)
 
-    if (totalSize === 0) {
-      return {
-        entries: [],
-        startOffset: 0,
-        endOffset: 0,
-        totalSize: 0,
-        hasMoreBefore: false,
-        hasMoreAfter: false,
-        startLine: 1
-      }
-    }
+    if (totalSize === 0) return emptyChunk(0, 0)
 
     const trimmed = trimLeadingPartialLineFromBuffer(payloadBuf, startOffset, landedOnBoundary)
     const rawText = trimmed.text
@@ -323,19 +361,20 @@ export class SSHLogSource implements LogSource {
   async readContext(req: ContextRequest): Promise<ContextResponse> {
     const caps = await this.getRemoteCapabilities()
     const remotePath = resolveSafeRemotePath(this.baseDir, req.file)
-    const quoted = shellQuote(remotePath)
-    const radius = Math.min(Math.max(req.radius ?? 30, 5), 200)
+    const fileGuard = buildRemoteFileGuard(shellQuote(this.baseDir), shellQuote(remotePath))
+    const radius = clampInt(req.radius, 30, 5, 200)
     const focusLine = Math.max(1, Math.floor(req.line))
     const startLine = Math.max(1, focusLine - radius)
     const endLine = focusLine + radius
 
     // Append `${endLine}q` so `sed` exits immediately after the target slice instead of scanning to EOF
     const sedExpr = `'${startLine},${endLine}p;${endLine}q'`
-    const cmd = remotePath.toLowerCase().endsWith('.gz')
-      ? `${caps.lowPrioPrefix}gzip -dc ${quoted} | sed -n ${sedExpr}`
-      : `${caps.lowPrioPrefix}sed -n ${sedExpr} ${quoted}`
+    const bodyCmd = remotePath.toLowerCase().endsWith('.gz')
+      ? `${caps.lowPrioPrefix}gzip -dc "$F" | sed -n ${sedExpr}`
+      : `${caps.lowPrioPrefix}sed -n ${sedExpr} "$F"`
 
-    const res = await this.conn.exec(cmd, 15000, undefined, { slot: 'context' })
+    const res = await this.conn.exec(`${fileGuard}\n${bodyCmd}`, 15000, undefined, { slot: 'context' })
+    assertRemoteFileExecOk(res, remotePath)
     const entries = parseRawText(res.stdout, req.file, startLine)
     const lastEntry = entries[entries.length - 1]
     return {
@@ -360,8 +399,8 @@ export class SSHLogSource implements LogSource {
   private async searchWithSlot(req: SearchRequest, slot: string): Promise<SearchResponse> {
     const startedAt = Date.now()
     const remotePath = resolveSafeRemotePath(this.baseDir, req.file)
-    const quotedFile = shellQuote(remotePath)
-    const maxMatches = Math.min(Math.max(req.maxMatches ?? DEFAULT_MAX_MATCHES, 1), 1000)
+    const fileGuard = buildRemoteFileGuard(shellQuote(this.baseDir), shellQuote(remotePath))
+    const maxMatches = clampInt(req.maxMatches, DEFAULT_MAX_MATCHES, 1, 1000)
     const query = req.query.trim()
     const levels = req.levels ?? []
     const excludeTerms = (req.excludeTerms ?? []).map((t) => t.trim()).filter(Boolean)
@@ -479,23 +518,17 @@ export class SSHLogSource implements LogSource {
 
     let cmd: string
     if (isGzip) {
-      if (isTailSample) {
-        cmd = [
-          `F=${quotedFile}`,
-          `[ -f "$F" ] || { echo "__VIEWLOG_NO_FILE__" >&2; exit 2; }`,
-          `${caps.lowPrioPrefix}gzip -dc "$F" | head -c ${REMOTE_GZIP_TAIL_LIMIT_BYTES} | ${runPrefix}grep ${flagsStr}${contextPart} -e ${quotedPattern} | tail -n 25000`
-        ].join('\n')
-      } else {
-        cmd = `${caps.lowPrioPrefix}gzip -dc ${quotedFile} | head -c ${REMOTE_GZIP_DECOMPRESS_LIMIT_BYTES} | ${runPrefix}grep ${flagsStr}${contextPart} -e ${quotedPattern}`
-      }
+      const gzipBody = isTailSample
+        ? `${caps.lowPrioPrefix}gzip -dc "$F" | head -c ${REMOTE_GZIP_TAIL_LIMIT_BYTES} | ${runPrefix}grep ${flagsStr}${contextPart} -e ${quotedPattern} | tail -n 25000`
+        : `${caps.lowPrioPrefix}gzip -dc "$F" | head -c ${REMOTE_GZIP_DECOMPRESS_LIMIT_BYTES} | ${runPrefix}grep ${flagsStr}${contextPart} -e ${quotedPattern}`
+      cmd = `${fileGuard}\n${gzipBody}`
     } else {
       const bin = useRg ? 'rg' : 'grep'
       if (isTailSample) {
         // Bounded 8 MB tail window protects low-RAM servers on multi-GB logs,
         // while LINES_BEFORE keeps parsed line numbers exact relative to file start.
         cmd = [
-          `F=${quotedFile}`,
-          `[ -f "$F" ] || { echo "__VIEWLOG_NO_FILE__" >&2; exit 2; }`,
+          fileGuard,
           `SIZE=$(wc -c < "$F" | tr -d ' \\t\\n')`,
           `if [ "$SIZE" -gt ${REMOTE_TAIL_SAMPLE_WINDOW_BYTES} ]; then`,
           `  SKIP=$((SIZE - ${REMOTE_TAIL_SAMPLE_WINDOW_BYTES}))`,
@@ -518,7 +551,7 @@ export class SSHLogSource implements LogSource {
           ? `  ${runPrefix}${bin} ${uncappedFlagsStr} -e ${quotedPattern} -- "$F"${jsonlPipe}`
           : `  ${runPrefix}${bin} ${flagsStr} -e ${quotedPattern} -- "$F"`
         cmd = [
-          `F=${quotedFile}`,
+          fileGuard,
           `H=$(head -n 1 "$F" 2>/dev/null | cut -c1)`,
           `T=$(tail -n 1 "$F" 2>/dev/null | cut -c1)`,
           `if [ "$H" = "{" ] && [ "$T" = "{" ]; then`,
@@ -531,14 +564,7 @@ export class SSHLogSource implements LogSource {
     }
 
     const res = await this.conn.exec(cmd, 30000, undefined, { slot })
-    if (res.exitCode >= 2) {
-      throw new Error(
-        pickLocaleText(
-          `远端搜索失败：${res.stderr.trim() || `exit ${res.exitCode}`}`,
-          `Remote search failed: ${res.stderr.trim() || `exit ${res.exitCode}`}`
-        )
-      )
-    }
+    assertRemoteFileExecOk(res, remotePath, { allowExit1: true })
 
     let rawOutput = res.stdout
     let tailWindowClipped = false
@@ -552,6 +578,14 @@ export class SSHLogSource implements LogSource {
         tailWindowClipped = sizeVal > REMOTE_TAIL_SAMPLE_WINDOW_BYTES
         rawOutput = rawOutput.slice(nlIdx + 1)
       }
+    }
+    if (!rawOutput.trim() && res.stderr.trim() && !/broken pipe|write error/i.test(res.stderr)) {
+      throw new Error(
+        pickLocaleText(
+          `远端搜索失败：${res.stderr.trim()}`,
+          `Remote search failed: ${res.stderr.trim()}`
+        )
+      )
     }
 
     const rawEntries = parseGrepContextOutput(rawOutput, req.file, tailLineOffset)
@@ -630,25 +664,26 @@ export class SSHLogSource implements LogSource {
     }
   ): Promise<TailHandle> {
     const remotePath = resolveSafeRemotePath(this.baseDir, file)
-    if (remotePath.toLowerCase().endsWith('.gz')) {
-      throw new Error(
-        pickLocaleText(
-          '压缩归档文件（.gz）不支持实时 Tail 追踪',
-          'Live tail is not supported for compressed (.gz) archives'
-        )
-      )
-    }
+    assertTailNotGzip(remotePath)
     const caps = await this.getRemoteCapabilities()
-    const lines = Math.min(Math.max(initialLines, 10), 500)
+    const lines = clampInt(initialLines, 100, 10, 500)
+    const quotedBase = shellQuote(this.baseDir)
     const quotedFile = shellQuote(remotePath)
     const maxLineScanBytes = 16 * 1024 * 1024
     const cmd = [
       "sh -c '",
-      'if [ -f "$1" ]; then ',
-      '  SZ=$(wc -c < "$1" | tr -d " \\t\\n"); ',
+      '[ -L "$2" ] && { echo "Remote symlink blocked" >&2; exit 4; }; ',
+      'if [ -d "$(dirname -- "$2")" ]; then ',
+      '  BP=$(cd -P -- "$1" 2>/dev/null && pwd -P); DP=$(cd -P -- "$(dirname -- "$2")" 2>/dev/null && pwd -P); ',
+      '  [ -n "$BP" ] && [ -n "$DP" ] || { echo "Permission denied" >&2; exit 3; }; ',
+      '  [ "$BP" = "/" ] || case "$DP/" in "$BP/"*) ;; *) echo "Remote symlink blocked" >&2; exit 4 ;; esac; ',
+      'fi; ',
+      'if [ -f "$2" ]; then ',
+      '  [ -r "$2" ] || { echo "Permission denied: $2" >&2; exit 3; }; ',
+      '  SZ=$(wc -c < "$2" | tr -d " \\t\\n"); ',
       `  if [ "\${SZ:-0}" -gt 0 ] && [ "\${SZ:-0}" -le ${maxLineScanBytes} ]; then `,
-      '    TL=$(LC_ALL=C wc -l < "$1" | tr -d " \\t\\n"); ',
-      `    SL=$(LC_ALL=C tail -n ${lines} "$1" | LC_ALL=C wc -l | tr -d " \\t\\n"); `,
+      '    TL=$(LC_ALL=C wc -l < "$2" | tr -d " \\t\\n"); ',
+      `    SL=$(LC_ALL=C tail -n ${lines} "$2" | LC_ALL=C wc -l | tr -d " \\t\\n"); `,
       '    ST=$((TL - SL + 1)); [ "$ST" -lt 1 ] && ST=1; ',
       '    SK=$((ST > 1 ? 1 : 0)); ',
       `  elif [ "\${SZ:-0}" -gt ${maxLineScanBytes} ]; then `,
@@ -656,10 +691,10 @@ export class SSHLogSource implements LogSource {
       '  else ST=1; SK=0; fi; ',
       'else ST=1; SK=0; fi; ',
       `printf "${TAIL_META_PREFIX}%s\\t%s\\n" "$ST" "$SK"; `,
-      `${caps.lowPrioPrefix}tail -n ${lines} -F "$1" & PID=$!; `,
+      `${caps.lowPrioPrefix}tail -n ${lines} -F "$2" & PID=$!; `,
       'trap "kill $PID 2>/dev/null; exit 0" TERM INT HUP; ',
       'cat >/dev/null; kill $PID 2>/dev/null; wait $PID 2>/dev/null',
-      `' _ ${quotedFile}`
+      `' _ ${quotedBase} ${quotedFile}`
     ].join('')
 
     let pendingBuffer = ''
@@ -707,18 +742,17 @@ export class SSHLogSource implements LogSource {
         }
         return
       }
-      let completeText = pendingBuffer.slice(0, lastNl + 1)
+      const completeText = pendingBuffer.slice(0, lastNl + 1)
       pendingBuffer = pendingBuffer.slice(lastNl + 1)
       const lineCount = countNewlinesInString(completeText)
-      let parseStartLine = seqLine
+      let entries = parseRawText(completeText, file, seqLine)
+      seqLine += Math.max(0, lineCount)
       if (!initialSnapshotTrimmed) {
         initialSnapshotTrimmed = true
-        const trimmed = trimInitialTailSnapshot(completeText, seqLine, skippedBefore)
-        completeText = trimmed.text
-        parseStartLine = trimmed.startLine
+        if (skippedBefore) {
+          entries = trimLeadingHeadlessEntries(entries)
+        }
       }
-      seqLine += Math.max(0, lineCount)
-      const entries = parseRawText(completeText, file, parseStartLine)
       if (entries.length > 0) {
         callbacks.onEntries(entries)
       }
@@ -732,6 +766,7 @@ export class SSHLogSource implements LogSource {
           flush()
         } else if (!flushTimer) {
           flushTimer = setTimeout(flush, 80)
+          flushTimer.unref?.()
         }
       },
       onError: (err) => {

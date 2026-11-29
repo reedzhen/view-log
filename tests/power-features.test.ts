@@ -172,25 +172,25 @@ describe('Feature 1: Local IDE code jump resolver', () => {
   it('resolves relative & remote-prefixed stack paths safely inside localProjectDir and blocks traversal', async () => {
     const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-ide-'))
     tmpDirs.push(projectDir)
-    const nestedDir = path.join(projectDir, 'internal', 'logic', 'mqtt')
+    const nestedDir = path.join(projectDir, 'internal', 'logic', 'queue')
     fs.mkdirSync(nestedDir, { recursive: true })
-    const targetFile = path.join(nestedDir, 'mqtt_down.go')
-    fs.writeFileSync(targetFile, 'package mqtt\n')
+    const targetFile = path.join(nestedDir, 'dispatcher.go')
+    fs.writeFileSync(targetFile, 'package queue\n')
 
-    expect(parseCodeLocation('internal/logic/mqtt/mqtt_down.go:131')).toEqual({
-      rawPath: 'internal/logic/mqtt/mqtt_down.go',
+    expect(parseCodeLocation('internal/logic/queue/dispatcher.go:131')).toEqual({
+      rawPath: 'internal/logic/queue/dispatcher.go',
       line: 131,
       column: undefined
     })
 
     // Relative path match
-    const rel = resolveLocalCodeFile(projectDir, 'internal/logic/mqtt/mqtt_down.go:131')
+    const rel = resolveLocalCodeFile(projectDir, 'internal/logic/queue/dispatcher.go:131')
     expect(rel).toEqual({ filePath: targetFile, line: 131, column: undefined, exists: true })
 
     // Remote build absolute path match via suffix stripping
     const remote = resolveLocalCodeFile(
       projectDir,
-      '/home/ci/workspace/service/internal/logic/mqtt/mqtt_down.go:131'
+      '/home/ci/workspace/service/internal/logic/queue/dispatcher.go:131'
     )
     expect(remote).toEqual({ filePath: targetFile, line: 131, column: undefined, exists: true })
 
@@ -236,7 +236,7 @@ describe('Feature 1: Local IDE code jump resolver', () => {
     let openedUrl = ''
     const res = await openCodeLocationInIde(
       projectDir,
-      '/build/repo/internal/logic/mqtt/mqtt_down.go:131',
+      '/build/repo/internal/logic/queue/dispatcher.go:131',
       'cursor',
       {
         openExternal: async (url) => {

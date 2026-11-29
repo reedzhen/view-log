@@ -41,7 +41,7 @@ describe('LocalLogSource end-to-end', () => {
       // Search Chinese keyword in service log
       const cnSearch = await source.search({
         file: '2026-11-26.log',
-        query: '设备凭证无效'
+        query: '上传令牌无效'
       })
       expect(cnSearch.entries).toHaveLength(1)
       expect(cnSearch.entries[0].stackLines?.length).toBeGreaterThan(3)
@@ -49,7 +49,7 @@ describe('LocalLogSource end-to-end', () => {
       // Search inside Stack frame file path
       const stackSearch = await source.search({
         file: '2026-11-26.log',
-        query: 'device.go:58'
+        query: 'upload.go:58'
       })
       expect(stackSearch.entries).toHaveLength(1)
       expect(stackSearch.entries[0].matchedLines?.[0]).toBeGreaterThan(
@@ -58,7 +58,7 @@ describe('LocalLogSource end-to-end', () => {
 
       // Same-day cross-file TraceId lookup
       const traceRes = await source.traceSearch({
-        traceId: '1f0b95a02174eb186a33b6551f2a304b',
+        traceId: '11112222333344445555666677770001',
         date: '2026-11-26',
         files: ['2026-11-26.log', 'error-20261126.log']
       })

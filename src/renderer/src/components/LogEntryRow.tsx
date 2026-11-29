@@ -12,12 +12,12 @@ import {
   TextAlignLeft
 } from '@phosphor-icons/react'
 import { findStackLocationSpan } from '../../../shared/codeLocation'
+import { getEntryRawText, splitHighlightWithRegex } from '../../../shared/logEntry'
 import {
-  compileHighlightRegex,
-  getEntryRawText,
-  splitHighlightWithRegex
-} from '../../../shared/logEntry'
-import { buildHighlightedMessageRuns, type MessageTokenKind } from '../../../shared/messageTokens'
+  overlayMessageHighlights,
+  tokenizeLogMessage,
+  type MessageTokenKind
+} from '../../../shared/messageTokens'
 import type { LogEntry, LogLevel } from '../../../shared/types'
 import { useCopyFeedback } from '../hooks/useCopyFeedback'
 import { useI18n } from '../i18n'
@@ -26,17 +26,13 @@ const EMPTY_STRINGS: readonly string[] = []
 
 interface LogEntryRowProps {
   entry: LogEntry
-  highlightQuery: string
   highlightRegex?: RegExp | null
-  isRegex?: boolean
-  caseSensitive?: boolean
   globalExpandStacks: boolean
   showSourceBadge?: boolean
   isFocused?: boolean
   canOpenInIde?: boolean
   preferredIdeLabel?: string
   onOpenCodeLocation?: (codeLocation: string) => void
-  onFilterTraceInFile?: (traceId: string) => void
   onFilterKeywordInFile?: (keyword: string) => void
   onCrossFileTrace?: (traceId: string) => void
   onViewContext?: (entry: LogEntry) => void
@@ -74,14 +70,15 @@ function tokenColor(kind: MessageTokenKind): string | undefined {
   }
 }
 
-function SyntaxHighlightedMessage({
+const SyntaxHighlightedMessage = memo(function SyntaxHighlightedMessage({
   text,
   regex
 }: {
   text: string
   regex: RegExp | null
 }): React.JSX.Element {
-  const runs = useMemo(() => buildHighlightedMessageRuns(text, regex), [text, regex])
+  const tokens = useMemo(() => tokenizeLogMessage(text), [text])
+  const runs = useMemo(() => overlayMessageHighlights(tokens, text, regex), [tokens, text, regex])
 
   if (runs.length === 0) {
     return <></>
@@ -111,9 +108,9 @@ function SyntaxHighlightedMessage({
       )}
     </>
   )
-}
+})
 
-function HighlightedText({
+const HighlightedText = memo(function HighlightedText({
   text,
   regex
 }: {
@@ -143,7 +140,7 @@ function HighlightedText({
       )}
     </>
   )
-}
+})
 
 function formatRawJsonLine(rawLine: string): string {
   try {
@@ -177,17 +174,13 @@ function formatRawJsonLine(rawLine: string): string {
 
 export const LogEntryRow = memo(function LogEntryRow({
   entry,
-  highlightQuery,
-  highlightRegex,
-  isRegex,
-  caseSensitive,
+  highlightRegex = null,
   globalExpandStacks,
   showSourceBadge = false,
   isFocused = false,
   canOpenInIde = false,
   preferredIdeLabel = 'IDE',
   onOpenCodeLocation,
-  onFilterTraceInFile,
   onFilterKeywordInFile,
   onCrossFileTrace,
   onViewContext
@@ -197,14 +190,7 @@ export const LogEntryRow = memo(function LogEntryRow({
   const hasStack = stackLines.length > 0
   const hasMultilineBody = Boolean(entry.multilineBody && entry.multilineBody.length > 1)
   const hasJsonDetail = Boolean(entry.isJson && entry.rawHeader)
-
-  const resolvedRegex = useMemo(
-    () =>
-      highlightRegex !== undefined
-        ? highlightRegex
-        : compileHighlightRegex(highlightQuery, { isRegex, caseSensitive }),
-    [highlightRegex, highlightQuery, isRegex, caseSensitive]
-  )
+  const resolvedRegex = highlightRegex
 
   const matchedLineSet = useMemo(
     () => (entry.matchedLines && entry.matchedLines.length > 0 ? new Set(entry.matchedLines) : null),
@@ -341,10 +327,10 @@ export const LogEntryRow = memo(function LogEntryRow({
                 {entry.traceId.slice(0, 10)}
               </span>
             )}
-            {onFilterTraceInFile && (
+            {onFilterKeywordInFile && (
               <button
                 type="button"
-                onClick={() => onFilterTraceInFile(entry.traceId!)}
+                onClick={() => onFilterKeywordInFile(entry.traceId!)}
                 title={t('row.filterInFileTitle')}
                 className="hidden rounded px-1 py-0.5 text-[10px] text-[var(--vl-text-muted)] opacity-0 transition group-hover:inline-block group-hover:opacity-100 hover:bg-[var(--vl-surface-2)] hover:text-[var(--vl-text)] @[740px]:inline-block"
               >
@@ -581,11 +567,12 @@ export const LogEntryRow = memo(function LogEntryRow({
       {hasStack && stackExpanded && (
         <div className="mt-1.5 ml-2 overflow-x-auto rounded-md border border-[var(--vl-border)] bg-[var(--vl-code-bg)] px-3 py-2 font-mono text-[11.5px] leading-[1.55] @[740px]:ml-[48px]">
           {stackLines.map((line, idx) => {
-            const lineNo =
-              entry.isJson || entry.endLine === entry.startLine
-                ? idx + 1
-                : entry.endLine - stackLines.length + 1 + idx
-            const isMatchedLine = matchedLineSet ? matchedLineSet.has(lineNo) : false
+            const hasPhysicalStackLines = !entry.isJson && entry.endLine > entry.startLine
+            const lineNo = hasPhysicalStackLines
+              ? entry.endLine - stackLines.length + 1 + idx
+              : idx + 1
+            const isMatchedLine =
+              hasPhysicalStackLines && matchedLineSet ? matchedLineSet.has(lineNo) : false
             const meta = parsedStackMeta?.[idx]
             const span = meta?.span ?? null
             const isFilePathLine = meta?.isFilePathLine ?? false

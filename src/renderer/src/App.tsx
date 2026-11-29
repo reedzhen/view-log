@@ -19,6 +19,7 @@ import { compileHighlightRegex } from '../../shared/logEntry'
 import {
   isCancelledIpcError,
   profileNeedsPasswordPrompt,
+  type AppUpdateState,
   type BuildDebugBriefRequest,
   type ConnectionStatus,
   type ContextResponse,
@@ -69,18 +70,32 @@ const LazyIssueSummaryDrawer = lazy(() =>
 
 const MIN_REFRESH_SPIN_MS = 500
 const LAZY_UNMOUNT_DELAY_MS = 300
+const TAIL_FOOTER_SPACER = <div className="h-16 shrink-0" aria-hidden="true" />
 
 /**
  * Mounts lazy modals/drawers on demand and fully unmounts their Fiber subtree after close
  * transitions complete (`300 ms` > `SlideOverDrawer` `240 ms` exit), releasing internal state and hooks.
  */
-function LazyMount({ active, children }: { active: boolean; children: ReactNode }): React.JSX.Element | null {
+function LazyMount({
+  active,
+  onExited,
+  children
+}: {
+  active: boolean
+  onExited?: () => void
+  children: ReactNode
+}): React.JSX.Element | null {
   const [mounted, setMounted] = useState(active)
+  const onExitedRef = useRef(onExited)
+  onExitedRef.current = onExited
   if (active && !mounted) setMounted(true)
 
   useEffect(() => {
     if (active || !mounted) return
-    const timer = window.setTimeout(() => setMounted(false), LAZY_UNMOUNT_DELAY_MS)
+    const timer = window.setTimeout(() => {
+      setMounted(false)
+      onExitedRef.current?.()
+    }, LAZY_UNMOUNT_DELAY_MS)
     return () => window.clearTimeout(timer)
   }, [active, mounted])
 
@@ -96,6 +111,7 @@ export default function App(): React.JSX.Element {
     tab: 'appearance'
   })
   const [mcpState, setMcpState] = useState<McpRuntimeState | null>(null)
+  const [updateState, setUpdateState] = useState<AppUpdateState | null>(null)
   const [connectModal, setConnectModal] = useState<{
     open: boolean
     profileId?: string | null
@@ -129,6 +145,7 @@ export default function App(): React.JSX.Element {
   const [quickConnectingId, setQuickConnectingId] = useState<string | null>(null)
   const [quickConnectError, setQuickConnectError] = useState<string | null>(null)
   const [reconnecting, setReconnecting] = useState(false)
+  const quickConnectingRef = useRef(false)
   const prevIdleDisconnectedRef = useRef(false)
   const idleTimeoutMinutesRef = useRef(layout.idlePolicy.timeoutMinutes)
   idleTimeoutMinutesRef.current = layout.idlePolicy.timeoutMinutes
@@ -190,16 +207,62 @@ export default function App(): React.JSX.Element {
         if (active) setMcpState(next)
       })
       .catch(() => {})
-    const off = window.viewLog.onMcpStateChange(setMcpState)
+    void window.viewLog
+      .getUpdateState()
+      .then((next) => {
+        if (active) setUpdateState(next)
+      })
+      .catch(() => {})
+    const offMcp = window.viewLog.onMcpStateChange(setMcpState)
+    const offUpdate = window.viewLog.onUpdateStateChange(setUpdateState)
     return () => {
       active = false
-      off()
+      offMcp()
+      offUpdate()
     }
   }, [])
 
   const handleOpenSettings = useCallback((tab: SettingsTab = 'appearance') => {
     setSettingsModal({ open: true, tab })
   }, [])
+
+  const handleCheckForUpdates = useCallback(async (): Promise<void> => {
+    try {
+      const next = await window.viewLog.checkForUpdates()
+      setUpdateState(next)
+    } catch (err) {
+      showToast('error', cleanIpcError(err))
+    }
+  }, [showToast])
+
+  const handleSetUpdateAutoCheck = useCallback(
+    async (enabled: boolean): Promise<void> => {
+      try {
+        const next = await window.viewLog.setUpdateAutoCheck(enabled)
+        setUpdateState(next)
+      } catch (err) {
+        showToast('error', cleanIpcError(err))
+      }
+    },
+    [showToast]
+  )
+
+  const handleDismissUpdate = useCallback(async (version?: string): Promise<void> => {
+    try {
+      const next = await window.viewLog.dismissUpdateVersion(version)
+      setUpdateState(next)
+    } catch {
+      // ignore
+    }
+  }, [])
+
+  const handleOpenUpdateDownload = useCallback(async (): Promise<void> => {
+    try {
+      await window.viewLog.openUpdateDownload()
+    } catch (err) {
+      showToast('error', cleanIpcError(err))
+    }
+  }, [showToast])
 
   const handleUpdateMcpConfig = useCallback(
     async (patch: McpConfigPatch): Promise<void> => {
@@ -303,10 +366,12 @@ export default function App(): React.JSX.Element {
     async (
       keepCurrentSelection = false
     ): Promise<{ ok: true; fileCount: number } | { ok: false; error: string }> => {
+      const reqSeq = ++refreshReqSeqRef.current
       setFilesLoading(true)
       setViewError(null)
       try {
         const groups = await window.viewLog.listFiles()
+        if (reqSeq !== refreshReqSeqRef.current) return { ok: false, error: '' }
         const fileCount = groups.reduce((acc, g) => acc + g.files.length, 0)
         setDateGroups(groups)
 
@@ -342,12 +407,14 @@ export default function App(): React.JSX.Element {
         }
         return { ok: true, fileCount }
       } catch (err) {
-        if (isCancelledIpcError(err)) return { ok: false, error: '' }
+        if (reqSeq !== refreshReqSeqRef.current || isCancelledIpcError(err)) {
+          return { ok: false, error: '' }
+        }
         const msg = cleanIpcError(err)
         setViewError(msg)
         return { ok: false, error: msg }
       } finally {
-        setFilesLoading(false)
+        if (reqSeq === refreshReqSeqRef.current) setFilesLoading(false)
       }
     },
     [
@@ -363,7 +430,6 @@ export default function App(): React.JSX.Element {
 
   const handleManualRefresh = useCallback(async () => {
     if (manualRefreshing || filesLoading) return
-    const reqSeq = ++refreshReqSeqRef.current
     const startedAt = Date.now()
     if (refreshSpinTimerRef.current !== null) {
       window.clearTimeout(refreshSpinTimerRef.current)
@@ -371,7 +437,6 @@ export default function App(): React.JSX.Element {
     }
     setManualRefreshing(true)
     const res = await loadFilesAndMaybeSelectFirst(true)
-    if (reqSeq !== refreshReqSeqRef.current) return
     const remainingMs = Math.max(0, MIN_REFRESH_SPIN_MS - (Date.now() - startedAt))
     if (remainingMs === 0) {
       setManualRefreshing(false)
@@ -385,14 +450,20 @@ export default function App(): React.JSX.Element {
     else if (res.error) showToast('error', res.error)
   }, [manualRefreshing, filesLoading, loadFilesAndMaybeSelectFirst, showToast, t])
 
+  const applyConnectionStatus = useCallback(
+    async (st: ConnectionStatus) => {
+      prevIdleDisconnectedRef.current = Boolean(st.idleDisconnected)
+      setStatus(st)
+      setQuickConnectError(null)
+      if (st.connected) await loadFilesAndMaybeSelectFirst(false)
+      else resetWorkspaceViewState()
+    },
+    [loadFilesAndMaybeSelectFirst, resetWorkspaceViewState]
+  )
+
   const refreshConnectionState = useCallback(async () => {
-    const st = await window.viewLog.getConnectionStatus()
-    prevIdleDisconnectedRef.current = Boolean(st.idleDisconnected)
-    setStatus(st)
-    setQuickConnectError(null)
-    if (st.connected) await loadFilesAndMaybeSelectFirst(false)
-    else resetWorkspaceViewState()
-  }, [loadFilesAndMaybeSelectFirst, resetWorkspaceViewState])
+    await applyConnectionStatus(await window.viewLog.getConnectionStatus())
+  }, [applyConnectionStatus])
 
   const handleOpenConnectModal = useCallback(
     (opts?: { profileId?: string | null; intent?: ConnectionModalIntent; focusSection?: 'ide' | null }) => {
@@ -413,13 +484,14 @@ export default function App(): React.JSX.Element {
         return
       }
       const inWorkspace = status.connected && !homeOpen
+      quickConnectingRef.current = true
       setQuickConnectingId(profile.id)
       setQuickConnectError(null)
       try {
         if (tail.tailMode) await tail.stopTailIfRunning()
-        await window.viewLog.connect(profileToConnectInput(profile))
+        const nextStatus = await window.viewLog.connect(profileToConnectInput(profile))
         resetWorkspaceViewState()
-        await Promise.all([refreshConnectionState(), loadProfiles()])
+        await Promise.all([applyConnectionStatus(nextStatus), loadProfiles()])
         setHomeOpen(false)
         if (inWorkspace) showToast('info', t('app.switchedConnectionToast', { name: profile.name }))
       } catch (err) {
@@ -428,6 +500,7 @@ export default function App(): React.JSX.Element {
         if (inWorkspace) showToast('error', msg)
         else setQuickConnectError(msg)
       } finally {
+        quickConnectingRef.current = false
         setQuickConnectingId(null)
       }
     },
@@ -438,7 +511,7 @@ export default function App(): React.JSX.Element {
       tail.stopTailIfRunning,
       handleOpenConnectModal,
       resetWorkspaceViewState,
-      refreshConnectionState,
+      applyConnectionStatus,
       loadProfiles,
       showToast,
       t
@@ -505,6 +578,7 @@ export default function App(): React.JSX.Element {
 
   useEffect(() => {
     const unsub = window.viewLog.onConnectionStatusChange?.((nextStatus) => {
+      if (!nextStatus.connected && quickConnectingRef.current) return
       const becameIdle = Boolean(nextStatus.idleDisconnected) && !prevIdleDisconnectedRef.current
       prevIdleDisconnectedRef.current = Boolean(nextStatus.idleDisconnected)
       setStatus(nextStatus)
@@ -552,12 +626,13 @@ export default function App(): React.JSX.Element {
 
   const handleSelectFile = useCallback(
     (file: LogFileItem, group: DateGroup): void => {
+      refreshReqSeqRef.current++
       void (async () => {
         if (tail.tailMode) await tail.stopTailIfRunning()
         setSelectedFile(file)
         setSelectedDateGroup(group)
         workspace.clearSearch(true)
-        tail.setTailEntries([])
+        tail.clearTailBuffer()
         traceDrawer.reset()
         contextDrawer.reset()
         issue.reset()
@@ -567,7 +642,7 @@ export default function App(): React.JSX.Element {
     [
       tail.tailMode,
       tail.stopTailIfRunning,
-      tail.setTailEntries,
+      tail.clearTailBuffer,
       workspace.clearSearch,
       workspace.loadFileTailChunk,
       traceDrawer.reset,
@@ -585,7 +660,7 @@ export default function App(): React.JSX.Element {
       }
       const baseName = cleanPath.split(/[/\\]/).filter(Boolean).pop() || cleanPath
       try {
-        await window.viewLog.connect({
+        const nextStatus = await window.viewLog.connect({
           mode: 'local',
           temporary: true,
           profileName: t('app.tempSessionLabel', { name: baseName }),
@@ -595,14 +670,14 @@ export default function App(): React.JSX.Element {
           logDir: cleanPath
         })
         resetWorkspaceViewState()
-        await refreshConnectionState()
+        await applyConnectionStatus(nextStatus)
         setHomeOpen(false)
         showToast('info', t('app.droppedOpenedToast', { name: baseName }))
       } catch (err) {
         if (!isCancelledIpcError(err)) showToast('error', cleanIpcError(err))
       }
     },
-    [resetWorkspaceViewState, refreshConnectionState, showToast, t]
+    [resetWorkspaceViewState, applyConnectionStatus, showToast, t]
   )
 
   useEffect(() => {
@@ -659,7 +734,7 @@ export default function App(): React.JSX.Element {
     if (!selectedFile) return
     if (tail.tailMode) {
       await tail.stopTailIfRunning()
-      tail.setTailEntries([])
+      tail.clearTailBuffer()
       await workspace.loadFileTailChunk(selectedFile)
       return
     }
@@ -670,7 +745,7 @@ export default function App(): React.JSX.Element {
     selectedFile,
     tail.tailMode,
     tail.stopTailIfRunning,
-    tail.setTailEntries,
+    tail.clearTailBuffer,
     tail.startTailForFile,
     workspace.loadFileTailChunk,
     workspace.clearSearch,
@@ -791,8 +866,7 @@ export default function App(): React.JSX.Element {
 
   const handleOpenCodeLocation = useCallback(
     (codeLocation: string): void => {
-      const projectDir = status.localProjectDir
-      if (!projectDir) {
+      if (!status.localProjectDir) {
         issue.drawer.close()
         traceDrawer.close()
         contextDrawer.close()
@@ -802,10 +876,8 @@ export default function App(): React.JSX.Element {
       }
       void window.viewLog
         .openInIde({
-          localProjectDir: projectDir,
           codeLocation,
-          ide: status.preferredIde ?? 'cursor',
-          customIdeUrl: status.customIdeUrl
+          ide: status.preferredIde ?? 'cursor'
         })
         .then((res) => showToast(res.ok ? 'info' : 'error', res.message))
         .catch((err) => showToast('error', cleanIpcError(err)))
@@ -813,7 +885,6 @@ export default function App(): React.JSX.Element {
     [
       status.localProjectDir,
       status.preferredIde,
-      status.customIdeUrl,
       issue.drawer.close,
       traceDrawer.close,
       contextDrawer.close,
@@ -862,26 +933,19 @@ export default function App(): React.JSX.Element {
     (entry: LogEntry) => (
       <LogEntryRow
         entry={entry}
-        highlightQuery={workspace.activeHighlightQuery}
         highlightRegex={activeHighlightRegex}
-        isRegex={workspace.isRegex}
-        caseSensitive={workspace.caseSensitive}
         globalExpandStacks={workspace.allStacksExpanded}
         isFocused={tail.focusedEntryId === entry.id}
         canOpenInIde={canOpenInIde}
         preferredIdeLabel={preferredIdeLabel}
         onOpenCodeLocation={handleOpenCodeLocation}
-        onFilterTraceInFile={workspace.handleFilterKeywordInFile}
         onFilterKeywordInFile={workspace.handleFilterKeywordInFile}
         onCrossFileTrace={handleCrossFileTrace}
         onViewContext={canViewContext ? handleViewContext : undefined}
       />
     ),
     [
-      workspace.activeHighlightQuery,
       activeHighlightRegex,
-      workspace.isRegex,
-      workspace.caseSensitive,
       workspace.allStacksExpanded,
       tail.focusedEntryId,
       canOpenInIde,
@@ -1006,6 +1070,7 @@ export default function App(): React.JSX.Element {
         switchingProfileId={quickConnectingId}
         reconnecting={reconnecting}
         mcpState={mcpState}
+        updateState={updateState}
         onGoHome={() => setHomeOpen(true)}
         onToggleSidebar={layout.toggleSidebar}
         onSwitchProfile={(p) => void handleQuickConnect(p)}
@@ -1016,6 +1081,8 @@ export default function App(): React.JSX.Element {
         onRefresh={() => void handleManualRefresh()}
         onOpenSettings={() => handleOpenSettings('appearance')}
         onOpenMcpSettings={() => handleOpenSettings('mcp')}
+        onOpenUpdateDownload={() => void handleOpenUpdateDownload()}
+        onDismissUpdate={(version) => void handleDismissUpdate(version)}
       />
 
       {showingHome ? (
@@ -1059,7 +1126,7 @@ export default function App(): React.JSX.Element {
                   query={workspace.query}
                   excludeTerms={workspace.parsedQuery.excludeTerms}
                   isRegex={workspace.isRegex}
-                  invalidRegex={workspace.tailInvalidRegex}
+                  invalidRegex={workspace.invalidRegex}
                   caseSensitive={workspace.caseSensitive}
                   selectedLevels={workspace.selectedLevels}
                   sortOrder={workspace.sortOrder}
@@ -1096,7 +1163,7 @@ export default function App(): React.JSX.Element {
                   onToggleExpandAllStacks={() => workspace.setAllStacksExpanded((v) => !v)}
                   onToggleTailMode={() => void handleToggleTailMode()}
                   onToggleTailPause={() => tail.setTailPaused((v) => !v)}
-                  onClearTailBuffer={() => tail.setTailEntries([])}
+                  onClearTailBuffer={tail.clearTailBuffer}
                   onOpenIssueSummary={() => void issue.handleOpenSummary()}
                 />
 
@@ -1126,13 +1193,11 @@ export default function App(): React.JSX.Element {
                   resetKey={selectedFile.relativePath}
                   header={workspace.sortOrder === 'asc' ? loadEarlierBanner : backToLatestBanner}
                   footer={
-                    tail.tailMode ? (
-                      <div className="h-16 shrink-0" aria-hidden="true" />
-                    ) : workspace.sortOrder === 'desc' ? (
-                      loadEarlierBanner
-                    ) : (
-                      backToLatestBanner
-                    )
+                    tail.tailMode
+                      ? TAIL_FOOTER_SPACER
+                      : workspace.sortOrder === 'desc'
+                        ? loadEarlierBanner
+                        : backToLatestBanner
                   }
                   emptyOrLoading={listEmptyOrLoading}
                   renderRow={renderLogRow}
@@ -1172,9 +1237,9 @@ export default function App(): React.JSX.Element {
           onClose={() => setConnectModal({ open: false })}
           onProfilesChanged={loadProfiles}
           onProfileSaved={handleProfileSaved}
-          onConnected={async () => {
+          onConnected={async (nextStatus) => {
             resetWorkspaceViewState()
-            await Promise.all([refreshConnectionState(), loadProfiles()])
+            await Promise.all([applyConnectionStatus(nextStatus), loadProfiles()])
             setHomeOpen(false)
           }}
         />
@@ -1191,6 +1256,7 @@ export default function App(): React.JSX.Element {
           defaultSortOrder={layout.defaultSortOrder}
           defaultDateRange={layout.defaultDateRange}
           mcpState={mcpState}
+          updateState={updateState}
           onChangeTheme={layout.setTheme}
           onChangeThemeMode={layout.setThemeMode}
           onUpdateIdlePolicy={layout.updateIdlePolicy}
@@ -1198,11 +1264,14 @@ export default function App(): React.JSX.Element {
           onChangeDefaultDateRange={layout.setDefaultDateRange}
           onUpdateMcpConfig={handleUpdateMcpConfig}
           onRegenerateMcpToken={handleRegenerateMcpToken}
+          onCheckForUpdates={handleCheckForUpdates}
+          onSetUpdateAutoCheck={handleSetUpdateAutoCheck}
+          onOpenUpdateDownload={handleOpenUpdateDownload}
           onClose={() => setSettingsModal((prev) => ({ ...prev, open: false }))}
         />
       </LazyMount>
 
-      <LazyMount active={traceDrawer.open}>
+      <LazyMount active={traceDrawer.open} onExited={traceDrawer.clearData}>
         <LazyTraceDrawer
           open={traceDrawer.open}
           traceId={traceId}
@@ -1215,29 +1284,25 @@ export default function App(): React.JSX.Element {
           onOpenCodeLocation={handleOpenCodeLocation}
           onCopyForAi={handleCopyTraceForAi}
           onClose={traceDrawer.close}
-          onAfterClose={traceDrawer.clearData}
         />
       </LazyMount>
 
-      <LazyMount active={contextDrawer.open}>
+      <LazyMount active={contextDrawer.open} onExited={contextDrawer.clearData}>
         <LazyContextDrawer
           open={contextDrawer.open}
           loading={contextDrawer.loading}
           data={contextDrawer.data}
           error={contextDrawer.error}
-          highlightQuery={workspace.activeHighlightQuery}
-          isRegex={workspace.isRegex}
-          caseSensitive={workspace.caseSensitive}
+          highlightRegex={activeHighlightRegex}
           canOpenInIde={canOpenInIde}
           preferredIdeLabel={preferredIdeLabel}
           onOpenCodeLocation={handleOpenCodeLocation}
           onClose={contextDrawer.close}
-          onAfterClose={contextDrawer.clearData}
           onCrossFileTrace={handleCrossFileTrace}
         />
       </LazyMount>
 
-      <LazyMount active={issue.drawer.open}>
+      <LazyMount active={issue.drawer.open} onExited={issue.handleAfterClose}>
         <LazyIssueSummaryDrawer
           open={issue.drawer.open}
           loading={issue.drawer.loading}
@@ -1258,7 +1323,6 @@ export default function App(): React.JSX.Element {
           onWatchRegression={(cluster) => void handleWatchIssueRegression(cluster)}
           onCopyForAi={handleCopyIssueForAi}
           onClose={issue.drawer.close}
-          onAfterClose={issue.handleAfterClose}
           onJumpToIssue={handleJumpToIssue}
         />
       </LazyMount>

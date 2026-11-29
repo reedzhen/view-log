@@ -26,7 +26,7 @@ const PAREN_OR_ON_LINE_RE = new RegExp(
 )
 
 const MIDDLEWARE_FRAME_RE =
-  /\/middleware\/|ghttp\.\(\*Server\)|net\/http|node_modules\/|site-packages\//i
+  /\/middleware\/|\/vendor\/|ghttp\.\(\*Server\)|net\/http|node_modules\/|site-packages\//i
 const BUSINESS_PATH_RE = new RegExp(
   `(?<![A-Za-z0-9_.-])((?:internal|app|cmd|pkg|src|service|services|logic|controller|controllers|handler|handlers|api|core|lib|modules)\\/[^\\s:()"]+\\.(?:${SUPPORTED_CODE_EXTS}):\\d+)|([A-Za-z0-9_.-]+\\.(?:${SUPPORTED_CODE_EXTS}):\\d+)`
 )
@@ -99,7 +99,16 @@ export function extractBusinessCodeLocations(stackLines: string[], maxCount = 3)
       loc = `${pyMatch[1]}:${pyMatch[2]}`
     } else {
       const match = BUSINESS_PATH_RE.exec(line)
-      loc = match?.[1] ?? match?.[2]
+      if (match) {
+        loc = match[1] ?? match[2]
+      } else {
+        const alt = PAREN_OR_ON_LINE_RE.exec(line)
+        if (alt) {
+          const candidate = `${alt[1]}:${alt[2] || alt[3]}`
+          const biz = BUSINESS_PATH_RE.exec(candidate)
+          loc = biz ? (biz[1] ?? biz[2]) : candidate
+        }
+      }
     }
     if (!loc || seen.has(loc)) continue
     seen.add(loc)

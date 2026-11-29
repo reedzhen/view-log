@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import {
   IPC_CHANNELS,
   type AnalyzeFileRequest,
+  type AppUpdateState,
   type BuildDebugBriefRequest,
   type BuildDebugBriefResult,
   type ChunkRequest,
@@ -63,7 +64,12 @@ export interface ViewLogApi {
   onFullScreenChange: (listener: (isFullScreen: boolean) => void) => () => void
   syncTitleBarOverlay: (opts: { color: string; symbolColor: string }) => Promise<{ ok: boolean }>
   setLocale: (locale: Locale) => Promise<{ ok: boolean }>
-  getAppVersion: () => Promise<string>
+  getUpdateState: () => Promise<AppUpdateState>
+  checkForUpdates: () => Promise<AppUpdateState>
+  setUpdateAutoCheck: (enabled: boolean) => Promise<AppUpdateState>
+  dismissUpdateVersion: (version?: string) => Promise<AppUpdateState>
+  openUpdateDownload: () => Promise<{ ok: boolean }>
+  onUpdateStateChange: (listener: (state: AppUpdateState) => void) => () => void
   buildDebugBrief: (req: BuildDebugBriefRequest) => Promise<BuildDebugBriefResult>
   getMcpState: () => Promise<McpRuntimeState>
   updateMcpConfig: (patch: McpConfigPatch) => Promise<McpRuntimeState>
@@ -117,7 +123,12 @@ const api: ViewLogApi = {
   syncTitleBarOverlay: (opts) =>
     ipcRenderer.invoke(IPC_CHANNELS.WINDOW_SYNC_TITLEBAR_OVERLAY, opts),
   setLocale: (locale) => ipcRenderer.invoke(IPC_CHANNELS.APP_SET_LOCALE, locale),
-  getAppVersion: () => ipcRenderer.invoke(IPC_CHANNELS.APP_GET_VERSION),
+  getUpdateState: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_GET_STATE),
+  checkForUpdates: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_CHECK),
+  setUpdateAutoCheck: (enabled) => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_SET_AUTO_CHECK, enabled),
+  dismissUpdateVersion: (version) => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_DISMISS, version),
+  openUpdateDownload: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_OPEN_DOWNLOAD),
+  onUpdateStateChange: (listener) => subscribeChannel(IPC_CHANNELS.UPDATE_STATE_CHANGE, listener),
   buildDebugBrief: (req) => ipcRenderer.invoke(IPC_CHANNELS.AI_BUILD_BRIEF, req),
   getMcpState: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_GET_STATE),
   updateMcpConfig: (patch) => ipcRenderer.invoke(IPC_CHANNELS.MCP_UPDATE_CONFIG, patch),

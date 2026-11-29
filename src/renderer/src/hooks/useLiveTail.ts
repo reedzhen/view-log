@@ -87,6 +87,7 @@ export function useLiveTail({
   const tailFileRef = useRef<string | null>(null)
   const tailStartSeqRef = useRef(0)
   const tailInitialBatchSeenRef = useRef(false)
+  const pausedQueueRef = useRef<LogEntry[]>([])
   const lastSentinelNotifyAtRef = useRef(0)
   const lastSonarPulseAtRef = useRef(0)
   const focusTimerRef = useRef<number | null>(null)
@@ -121,21 +122,32 @@ export function useLiveTail({
 
   useEffect(() => {
     return window.viewLog.onTailEvent((event: TailEvent) => {
-      if (tailIdRef.current && event.tailId !== tailIdRef.current) return
+      if (!tailIdRef.current || event.tailId !== tailIdRef.current) return
       const cur = liveRef.current
 
       if (event.type === 'entries' && event.entries && event.entries.length > 0) {
         const incoming = event.entries
-        setTailEntries((prev) => {
-          const merged = mergeIncomingTailEntries(prev, incoming)
-          return merged.length > MAX_TAIL_ENTRIES
-            ? merged.slice(merged.length - MAX_TAIL_ENTRIES)
-            : merged
-        })
-
-        if (!tailInitialBatchSeenRef.current) {
+        const isInitialBatch = !tailInitialBatchSeenRef.current
+        if (isInitialBatch) {
           tailInitialBatchSeenRef.current = true
+        }
+
+        if (cur.tailPaused && !isInitialBatch) {
+          const merged = mergeIncomingTailEntries(pausedQueueRef.current, incoming)
+          pausedQueueRef.current =
+            merged.length > MAX_TAIL_ENTRIES
+              ? merged.slice(merged.length - MAX_TAIL_ENTRIES)
+              : merged
         } else {
+          setTailEntries((prev) => {
+            const merged = mergeIncomingTailEntries(prev, incoming)
+            return merged.length > MAX_TAIL_ENTRIES
+              ? merged.slice(merged.length - MAX_TAIL_ENTRIES)
+              : merged
+          })
+        }
+
+        if (!isInitialBatch) {
           const cfg = cur.sentinelConfig
           let sentinelChimeFired = false
           const matched = matchSentinelEntries(incoming, cfg)
@@ -203,11 +215,40 @@ export function useLiveTail({
     })
   }, [logListRef])
 
+  const updateTailPaused = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setTailPaused((prev) => {
+        const resolved = typeof next === 'function' ? next(prev) : next
+        if (prev && !resolved) {
+          const queued = pausedQueueRef.current
+          pausedQueueRef.current = []
+          if (queued.length > 0) {
+            setTailEntries((entries) => {
+              const merged = mergeIncomingTailEntries(entries, queued)
+              return merged.length > MAX_TAIL_ENTRIES
+                ? merged.slice(merged.length - MAX_TAIL_ENTRIES)
+                : merged
+            })
+          }
+          logListRef.current?.scrollToBottom()
+        }
+        return resolved
+      })
+    },
+    [logListRef]
+  )
+
+  const clearTailBuffer = useCallback(() => {
+    pausedQueueRef.current = []
+    setTailEntries([])
+  }, [])
+
   const clearTailRuntime = useCallback((clearBuffer: boolean, clearHits: boolean) => {
     tailStartSeqRef.current++
     tailIdRef.current = null
     tailFileRef.current = null
     tailInitialBatchSeenRef.current = false
+    pausedQueueRef.current = []
     closeSonarAudio()
     setTailRunning(false)
     setTailMode(false)
@@ -219,7 +260,11 @@ export function useLiveTail({
   const resetTail = useCallback(() => clearTailRuntime(true, true), [clearTailRuntime])
 
   const exitTailModeKeepingSnapshot = useCallback((): LogEntry[] => {
-    const snapshot = liveRef.current.tailEntries
+    const queued = pausedQueueRef.current
+    const base = liveRef.current.tailEntries
+    const merged = queued.length > 0 ? mergeIncomingTailEntries(base, queued) : base
+    const snapshot =
+      merged.length > MAX_TAIL_ENTRIES ? merged.slice(merged.length - MAX_TAIL_ENTRIES) : merged
     clearTailRuntime(true, false)
     return snapshot
   }, [clearTailRuntime])
@@ -296,9 +341,9 @@ export function useLiveTail({
     tailMode,
     tailRunning,
     tailPaused,
-    setTailPaused,
+    setTailPaused: updateTailPaused,
     tailEntries,
-    setTailEntries,
+    clearTailBuffer,
     sentinelConfig,
     setSentinelConfig,
     sentinelHits,

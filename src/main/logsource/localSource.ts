@@ -1,6 +1,5 @@
 import fs from 'fs'
 import path from 'path'
-import readline from 'readline'
 import { StringDecoder } from 'string_decoder'
 import zlib from 'zlib'
 import type {
@@ -19,19 +18,24 @@ import type {
   TraceSearchResponse
 } from '../../shared/types'
 import { pickLocaleText } from '../../shared/locale'
-import { getEntryRawText, isErrorFileName } from '../../shared/logEntry'
+import { getEntryRawText } from '../../shared/logEntry'
 import { matchesExcludeTerms } from '../../shared/searchQuery'
+import { clampInt } from '../../shared/utils'
 import { groupFilesByDate, isSupportedLogName, type RawFileEntry } from '../parser/files'
 import {
   isLogHeaderStart,
-  normalizeLevel,
   parseNumberedLines,
   parseRawText,
   type NumberedLine
 } from '../parser/logParser'
 import { resolveSafeLocalPath } from '../ssh/shell'
 import {
+  assertTailNotGzip,
   countNewlinesInString,
+  DEFAULT_CHUNK_BYTES,
+  DEFAULT_MAX_MATCHES,
+  emptyChunk,
+  MAX_TAIL_PENDING_BYTES,
   runAnalyzeFile,
   runTraceSearch,
   trimLeadingHeadlessEntries,
@@ -40,29 +44,21 @@ import {
   type TailHandle
 } from './shared'
 
-const DEFAULT_CHUNK_BYTES = 256 * 1024
-const DEFAULT_MAX_MATCHES = 200
 const SCAN_BUF_SIZE = 512 * 1024
 const MAX_CONTEXT_BYTES = 2 * 1024 * 1024
 const MAX_TAIL_POLL_BYTES = 512 * 1024
-const MAX_TAIL_PENDING_BYTES = 2 * 1024 * 1024
 const MAX_BLOCK_LINES = 250
 const BINARY_PROBE_BYTES = 4096
-
-const FAST_STRUCTURED_LEVEL_RE = /^\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}[^\s]*\s+\[([A-Za-z]+)\]\s/
-const FAST_COMPACT_MOD_LEVEL_RE =
-  /^\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d{1,9})?\[[^\]\r\n]{1,32}\](critical|warning|error|fatal|debug|trace|notice|info|warn|erro|crit|debu|err|wrn|inf|dbg|trc|错误|致命|严重|警告|告警|信息|提示|调试|跟踪|追踪)/i
-const FAST_SEQ_SLASH_LEVEL_RE =
-  /^#\d+\s+(?:\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}[^\s]*|(?:时间未校准\s*[·•-]\s*)?开机\s*\d{2}:\d{2}:\d{2}[^\s]*)\s+[^\s/]{1,24}\/(信息|提示|警告|告警|注意|错误|致命|严重|失败|调试|跟踪|追踪|详细|CRITICAL|WARNING|ERROR|FATAL|SEVERE|PANIC|NOTICE|INFO|WARN|ERRO|CRIT|DEBU|DEBUG|TRACE|ERR|WRN|INF|DBG|TRC|FTL)(?:\s|$)/i
-const FAST_JSON_LEVEL_RE = /"(?:level|lvl|severity|@l)"\s*:\s*"([A-Za-z]+)"/
-const FAST_LOGFMT_START_RE = /^[A-Za-z_@][A-Za-z0-9_.:-]{0,31}=/
-const FAST_LOGFMT_LEVEL_RE = /(?:^|\s)(?:level|lvl|severity|log\.level)="?([A-Za-z]+)"?(?:\s|$)/i
-const FAST_ACCESS_STATUS_RE = /\[\d{1,2}\/[A-Za-z]{3}\/\d{4}:\d{2}:\d{2}:\d{2}(?:\s+[+-]\d{4})?\]\s+"[^"]*"\s+(\d{3})\s+(?:\d+|-)(?:\s|$)/
+const EXPLICIT_INFO_DEBU_HEAD_RE =
+  /^.{0,45}?(?:\[(?:INFO|INF|DEBU|DEBUG|DBG|TRACE|TRC)\]|\b(?:level|lvl)="?(?:info|inf|debug|debu|dbg|trace|trc)"?\b|"(?:level|lvl|severity|@l)"\s*:\s*"(?:INFO|INF|DEBUG|DEBU|DBG|TRACE|TRC)")/i
 
 /**
  * Stream-gunzip a .gz file keeping only the trailing `maxBytes` in memory (prevents OOM on huge archives).
  */
-function readGzipTail(fullPath: string, maxBytes: number): Promise<{ text: string; totalSize: number }> {
+function readGzipTail(
+  fullPath: string,
+  maxBytes: number
+): Promise<{ text: string; startOffset: number; totalSize: number }> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
     let bufferedBytes = 0
@@ -102,14 +98,10 @@ function readGzipTail(fullPath: string, maxBytes: number): Promise<{ text: strin
     })
 
     gunzip.on('end', () => {
-      let text = Buffer.concat(chunks, bufferedBytes).toString('utf8')
-      if (totalSize > bufferedBytes) {
-        const firstNl = text.indexOf('\n')
-        if (firstNl !== -1 && firstNl < text.length - 1) {
-          text = text.slice(firstNl + 1)
-        }
-      }
-      resolve({ text, totalSize })
+      const rawBuf = Buffer.concat(chunks, bufferedBytes)
+      const rawStart = Math.max(0, totalSize - bufferedBytes)
+      const trimmed = trimLeadingPartialLineFromBuffer(rawBuf, rawStart, rawStart === 0)
+      resolve({ text: trimmed.text, startOffset: trimmed.startOffset, totalSize })
     })
 
     fileStream.pipe(gunzip)
@@ -202,57 +194,70 @@ async function readLineWindowByByteScan(
   }
 }
 
-function createLineStream(fullPath: string): { rl: readline.Interface; destroy: () => void } {
-  const fileStream = fs.createReadStream(fullPath, { highWaterMark: 256 * 1024 })
-  const gunzip = fullPath.toLowerCase().endsWith('.gz') ? zlib.createGunzip() : null
-  const input = gunzip ? fileStream.pipe(gunzip) : fileStream
-  const rl = readline.createInterface({ input, crlfDelay: Infinity })
-  let destroyed = false
-  const destroy = (): void => {
-    if (destroyed) return
-    destroyed = true
-    rl.close()
-    gunzip?.destroy()
-    fileStream.destroy()
-  }
-  return { rl, destroy }
-}
+/**
+ * Fast streaming UTF-8 line reader for plain & `.gz` files without `readline` async-iterator overhead.
+ * Returning `true` from `onLine` stops reading and closes underlying streams immediately.
+ */
+function forEachFileLine(
+  fullPath: string,
+  onLine: (line: string, lineNo: number) => boolean | void
+): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const fileStream = fs.createReadStream(fullPath, { highWaterMark: 256 * 1024 })
+    const gunzip = fullPath.toLowerCase().endsWith('.gz') ? zlib.createGunzip() : null
+    const source = gunzip ? fileStream.pipe(gunzip) : fileStream
+    const decoder = new StringDecoder('utf8')
+    let carry = ''
+    let lineNo = 0
+    let settled = false
 
-function canBlockPossiblyMatchLevels(
-  firstLine: string,
-  allowedLevels: Set<LogLevel>,
-  isErrFile: boolean
-): boolean {
-  if (isErrFile && allowedLevels.has('ERRO')) return true
-  if (firstLine.length === 0) return false
-
-  const c0 = firstLine.charCodeAt(0)
-  if (c0 >= 48 && c0 <= 57) {
-    const m = FAST_STRUCTURED_LEVEL_RE.exec(firstLine)
-    if (m) return allowedLevels.has(normalizeLevel(m[1]))
-    const cm = FAST_COMPACT_MOD_LEVEL_RE.exec(firstLine)
-    if (cm) return allowedLevels.has(normalizeLevel(cm[1]))
-  }
-  if (c0 === 35) {
-    const sm = FAST_SEQ_SLASH_LEVEL_RE.exec(firstLine)
-    if (sm) return allowedLevels.has(normalizeLevel(sm[1]))
-  }
-  if (c0 === 123 || firstLine.trimStart().startsWith('{')) {
-    const m = FAST_JSON_LEVEL_RE.exec(firstLine)
-    return m ? allowedLevels.has(normalizeLevel(m[1])) : true
-  }
-  if (firstLine.includes('] "')) {
-    const m = FAST_ACCESS_STATUS_RE.exec(firstLine)
-    if (m) {
-      const code = Number(m[1]) || 0
-      return allowedLevels.has(code >= 500 ? 'ERRO' : code >= 400 ? 'WARN' : 'HTTP')
+    const closeAll = (): void => {
+      gunzip?.destroy()
+      fileStream.destroy()
     }
-  }
-  if (FAST_LOGFMT_START_RE.test(firstLine)) {
-    const m = FAST_LOGFMT_LEVEL_RE.exec(firstLine)
-    if (m) return allowedLevels.has(normalizeLevel(m[1]))
-  }
-  return true
+    const finishOk = (): void => {
+      if (settled) return
+      settled = true
+      closeAll()
+      resolve(lineNo)
+    }
+    const finishErr = (err: Error): void => {
+      if (settled) return
+      settled = true
+      closeAll()
+      reject(err)
+    }
+
+    fileStream.on('error', finishErr)
+    gunzip?.on('error', finishErr)
+    source.on('data', (chunk: Buffer) => {
+      if (settled) return
+      const data = carry + decoder.write(chunk)
+      let start = 0
+      let nl: number
+      while ((nl = data.indexOf('\n', start)) !== -1) {
+        lineNo++
+        const end = nl > start && data.charCodeAt(nl - 1) === 13 ? nl - 1 : nl
+        const line = data.slice(start, end)
+        start = nl + 1
+        if (onLine(line, lineNo)) {
+          finishOk()
+          return
+        }
+      }
+      carry = start === 0 ? data : data.slice(start)
+    })
+    source.on('end', () => {
+      if (settled) return
+      const rest = carry + decoder.end()
+      if (rest.length > 0) {
+        lineNo++
+        const line = rest.charCodeAt(rest.length - 1) === 13 ? rest.slice(0, -1) : rest
+        onLine(line, lineNo)
+      }
+      finishOk()
+    })
+  })
 }
 
 async function assertReadableTextOrGzipFile(fullPath: string): Promise<void> {
@@ -294,18 +299,6 @@ async function assertReadableTextOrGzipFile(fullPath: string): Promise<void> {
     }
   } finally {
     await handle.close()
-  }
-}
-
-function emptyChunk(offset: number, totalSize: number): ChunkResponse {
-  return {
-    entries: [],
-    startOffset: offset,
-    endOffset: offset,
-    totalSize,
-    hasMoreBefore: offset > 0,
-    hasMoreAfter: offset < totalSize,
-    startLine: 1
   }
 }
 
@@ -359,21 +352,23 @@ export class LocalLogSource implements LogSource {
   }
 
   private resolveSafeFilePath(file: string): string {
-    if (this.singleFileName !== null && file !== this.singleFileName) {
-      throw new Error(
-        pickLocaleText(
-          '单文件临时模式下仅允许访问当前打开的文件',
-          'Only the opened file can be accessed in temporary single-file mode'
+    if (this.singleFileName !== null) {
+      if (file !== this.singleFileName) {
+        throw new Error(
+          pickLocaleText(
+            '单文件临时模式下仅允许访问当前打开的文件',
+            'Only the opened file can be accessed in temporary single-file mode'
+          )
         )
-      )
+      }
+      return this.rawPath
     }
     return resolveSafeLocalPath(this.baseDir, file)
   }
 
-  async testConnection(): Promise<{ fileCount: number; fingerprint?: string }> {
-    await this.inspectTarget()
+  async testConnection(): Promise<{ fileCount: number; fingerprint?: string; groups?: DateGroup[] }> {
     const groups = await this.listFiles()
-    return { fileCount: groups.reduce((acc, g) => acc + g.files.length, 0) }
+    return { fileCount: groups.reduce((acc, g) => acc + g.files.length, 0), groups }
   }
 
   async listFiles(): Promise<DateGroup[]> {
@@ -386,7 +381,13 @@ export class LocalLogSource implements LogSource {
 
     const candidatePaths: string[] = []
     const walk = async (dir: string, depth: number): Promise<void> => {
-      const entries = await fs.promises.readdir(dir, { withFileTypes: true })
+      let entries: fs.Dirent[]
+      try {
+        entries = await fs.promises.readdir(dir, { withFileTypes: true })
+      } catch (err) {
+        if (depth > 0) return
+        throw err
+      }
       const subDirs: string[] = []
       for (const entry of entries) {
         const fullPath = path.join(dir, entry.name)
@@ -423,18 +424,13 @@ export class LocalLogSource implements LogSource {
 
   async readChunk(req: ChunkRequest): Promise<ChunkResponse> {
     const fullPath = this.resolveSafeFilePath(req.file)
-    const limitBytes = Math.min(
-      Math.max(Math.floor(req.limitBytes ?? DEFAULT_CHUNK_BYTES), 1),
-      2 * 1024 * 1024
-    )
+    const limitBytes = clampInt(req.limitBytes, DEFAULT_CHUNK_BYTES, 1, 2 * 1024 * 1024)
 
     if (fullPath.toLowerCase().endsWith('.gz')) {
-      const { text, totalSize } = await readGzipTail(fullPath, limitBytes)
-      const entries = parseRawText(text, req.file, 1)
-      const byteLen = Buffer.byteLength(text, 'utf8')
+      const { text, startOffset, totalSize } = await readGzipTail(fullPath, limitBytes)
       return {
-        entries,
-        startOffset: Math.max(0, totalSize - byteLen),
+        entries: parseRawText(text, req.file, 1),
+        startOffset,
         endOffset: totalSize,
         totalSize,
         hasMoreBefore: false,
@@ -504,7 +500,7 @@ export class LocalLogSource implements LogSource {
 
   async readContext(req: ContextRequest): Promise<ContextResponse> {
     const fullPath = this.resolveSafeFilePath(req.file)
-    const radius = Math.min(Math.max(req.radius ?? 30, 5), 200)
+    const radius = clampInt(req.radius, 30, 5, 200)
     const focusLine = Math.max(1, Math.floor(req.line))
     const startLine = Math.max(1, focusLine - radius)
     const endLine = focusLine + radius
@@ -518,19 +514,11 @@ export class LocalLogSource implements LogSource {
       totalSeen = totalLinesSeen
     } else {
       const slice: NumberedLine[] = []
-      const { rl, destroy } = createLineStream(fullPath)
-      let lineNo = 0
-      try {
-        for await (const line of rl) {
-          lineNo++
-          if (lineNo >= startLine && lineNo <= endLine) slice.push({ lineNo, text: line })
-          if (lineNo > endLine) break
-        }
-      } finally {
-        destroy()
-      }
+      totalSeen = await forEachFileLine(fullPath, (line, lineNo) => {
+        if (lineNo >= startLine && lineNo <= endLine) slice.push({ lineNo, text: line })
+        return lineNo > endLine
+      })
       entries = parseNumberedLines(slice, req.file)
-      totalSeen = lineNo
     }
 
     const lastEntry = entries[entries.length - 1]
@@ -546,7 +534,7 @@ export class LocalLogSource implements LogSource {
   async search(req: SearchRequest): Promise<SearchResponse> {
     const startedAt = Date.now()
     const fullPath = this.resolveSafeFilePath(req.file)
-    const maxMatches = Math.min(Math.max(req.maxMatches ?? DEFAULT_MAX_MATCHES, 1), 1000)
+    const maxMatches = clampInt(req.maxMatches, DEFAULT_MAX_MATCHES, 1, 1000)
     const query = req.query.trim()
     const levels = req.levels ?? []
     const excludeTerms = (req.excludeTerms ?? []).map((t) => t.trim()).filter(Boolean)
@@ -575,12 +563,12 @@ export class LocalLogSource implements LogSource {
     }
 
     const allowedLevels = levels.length > 0 ? new Set<LogLevel>(levels) : null
-    const isErrFile = isErrorFileName(req.file)
+    const skipInfoDebu =
+      allowedLevels !== null && !allowedLevels.has('INFO') && !allowedLevels.has('DEBU')
     const isTailSample = req.sampleFrom === 'tail'
     const matchedEntries: LogEntry[] = []
     let tailRingPos = 0
     let truncated = false
-    let lineNo = 0
     const blockBuffer: NumberedLine[] = []
     let blockHasMatch = false
 
@@ -589,13 +577,9 @@ export class LocalLogSource implements LogSource {
       const hasHit = blockHasMatch
       blockHasMatch = false
 
-      if (matcher && !hasHit) {
-        blockBuffer.length = 0
-        return false
-      }
       if (
-        allowedLevels &&
-        !canBlockPossiblyMatchLevels(blockBuffer[0].text, allowedLevels, isErrFile)
+        (matcher && !hasHit) ||
+        (skipInfoDebu && EXPLICIT_INFO_DEBU_HEAD_RE.test(blockBuffer[0].text))
       ) {
         blockBuffer.length = 0
         return false
@@ -631,21 +615,15 @@ export class LocalLogSource implements LogSource {
       return false
     }
 
-    const { rl, destroy } = createLineStream(fullPath)
-    try {
-      for await (const line of rl) {
-        lineNo++
-        if (blockBuffer.length > 0 && isLogHeaderStart(line) && flushBlock()) break
-        const isMatch = matcher ? matcher(line) : false
-        if (isMatch) blockHasMatch = true
-        blockBuffer.push({ lineNo, text: line, isMatch })
-        if (blockBuffer.length > MAX_BLOCK_LINES && flushBlock()) break
-      }
-      if (!truncated || isTailSample) {
-        flushBlock()
-      }
-    } finally {
-      destroy()
+    await forEachFileLine(fullPath, (line, lineNo) => {
+      if (blockBuffer.length > 0 && isLogHeaderStart(line) && flushBlock()) return true
+      const isMatch = matcher ? matcher(line) : false
+      if (isMatch) blockHasMatch = true
+      blockBuffer.push({ lineNo, text: line, isMatch })
+      return blockBuffer.length > MAX_BLOCK_LINES && flushBlock()
+    })
+    if (!truncated || isTailSample) {
+      flushBlock()
     }
 
     const orderedEntries =
@@ -684,14 +662,7 @@ export class LocalLogSource implements LogSource {
     }
   ): Promise<TailHandle> {
     const fullPath = this.resolveSafeFilePath(file)
-    if (fullPath.toLowerCase().endsWith('.gz')) {
-      throw new Error(
-        pickLocaleText(
-          '压缩归档文件（.gz）不支持实时 Tail 追踪',
-          'Live tail is not supported for compressed (.gz) archives'
-        )
-      )
-    }
+    assertTailNotGzip(fullPath)
 
     const initialChunk = await this.readChunk({ file, fromEnd: true, limitBytes: 128 * 1024 })
     let lastPos = initialChunk.endOffset
@@ -762,6 +733,7 @@ export class LocalLogSource implements LogSource {
     const timer = setInterval(() => {
       void poll()
     }, 300)
+    timer.unref?.()
 
     const tailHandle: TailHandle = {
       stop: () => {

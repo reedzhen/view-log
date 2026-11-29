@@ -1,3 +1,4 @@
+import { pickLocaleText } from '../../shared/locale'
 import type {
   AnalyzeFileRequest,
   ChunkRequest,
@@ -16,12 +17,16 @@ import type {
 import { analyzeLogEntries } from '../parser/issueAnalyzer'
 import { isLogHeaderStart } from '../parser/logParser'
 
+export const DEFAULT_CHUNK_BYTES = 256 * 1024
+export const DEFAULT_MAX_MATCHES = 200
+export const MAX_TAIL_PENDING_BYTES = 2 * 1024 * 1024
+
 export interface TailHandle {
   stop: () => void
 }
 
 export interface LogSource {
-  testConnection(): Promise<{ fileCount: number; fingerprint?: string }>
+  testConnection(): Promise<{ fileCount: number; fingerprint?: string; groups?: DateGroup[] }>
   listFiles(): Promise<DateGroup[]>
   readChunk(req: ChunkRequest): Promise<ChunkResponse>
   readContext(req: ContextRequest): Promise<ContextResponse>
@@ -38,6 +43,29 @@ export interface LogSource {
     }
   ): Promise<TailHandle>
   close(): void
+}
+
+export function emptyChunk(offset: number, totalSize: number): ChunkResponse {
+  return {
+    entries: [],
+    startOffset: offset,
+    endOffset: offset,
+    totalSize,
+    hasMoreBefore: offset > 0,
+    hasMoreAfter: offset < totalSize,
+    startLine: 1
+  }
+}
+
+export function assertTailNotGzip(filePath: string): void {
+  if (filePath.toLowerCase().endsWith('.gz')) {
+    throw new Error(
+      pickLocaleText(
+        '压缩归档文件（.gz）不支持实时 Tail 追踪',
+        'Live tail is not supported for compressed (.gz) archives'
+      )
+    )
+  }
 }
 
 export function buildLevelPattern(levels: LogLevel[]): string {
@@ -155,37 +183,9 @@ export function trimLeadingPartialLineFromBuffer(
 
 /**
  * Language-agnostic trimmer for initial live-tail snapshots cut mid-file (e.g. `tail -n 100`).
- * If earlier lines were skipped and the snapshot contains at least one structured log header,
- * drops leading headless continuation/stack lines belonging to the truncated previous entry.
- * Pure plain-text (`RAW`) files contain no structured headers and are preserved intact.
+ * Drops leading headless continuation/stack entries before the first structured log header,
+ * while preserving pure plain-text (`RAW`) files intact.
  */
-export function trimInitialTailSnapshot(
-  text: string,
-  startLine: number,
-  skippedBefore: boolean
-): { text: string; startLine: number } {
-  if (!skippedBefore || !text) {
-    return { text, startLine }
-  }
-  const rawLines = text.split('\n')
-  const checkLen =
-    rawLines.length > 0 && rawLines[rawLines.length - 1] === ''
-      ? rawLines.length - 1
-      : rawLines.length
-  for (let i = 0; i < checkLen; i++) {
-    const raw = rawLines[i]
-    const clean = raw.length > 0 && raw.charCodeAt(raw.length - 1) === 13 ? raw.slice(0, -1) : raw
-    if (isLogHeaderStart(clean)) {
-      if (i === 0) return { text, startLine }
-      return {
-        text: rawLines.slice(i).join('\n'),
-        startLine: startLine + i
-      }
-    }
-  }
-  return { text, startLine }
-}
-
 export function trimLeadingHeadlessEntries(entries: LogEntry[]): LogEntry[] {
   const firstHeaderIdx = entries.findIndex((e) => isLogHeaderStart(e.rawHeader ?? ''))
   return firstHeaderIdx > 0 ? entries.slice(firstHeaderIdx) : entries

@@ -1,7 +1,6 @@
 import os from 'os'
 import path from 'path'
 import {
-  app,
   BrowserWindow,
   dialog,
   ipcMain,
@@ -33,6 +32,7 @@ import type { LocalMcpServer } from './mcp/mcpServer'
 import type { ProfileStore } from './profileStore'
 import type { SessionManager } from './sessionManager'
 import { loadLocalSshConfig } from './ssh/sshConfigParser'
+import { isTrustedReleaseUrl, type UpdateChecker } from './updateChecker'
 
 // Retain active OS notifications so V8 never GCs them before the user clicks
 const activeNotifications = new Set<Notification>()
@@ -41,7 +41,8 @@ export function registerIpcHandlers(
   profiles: ProfileStore,
   sessionManager: SessionManager,
   getMainWindow: () => BrowserWindow | null,
-  mcpServer?: LocalMcpServer
+  mcpServer?: LocalMcpServer,
+  updateChecker?: UpdateChecker
 ): void {
   const sendToMainWindow = (channel: string, payload: unknown): void => {
     const win = getMainWindow()
@@ -222,8 +223,6 @@ export function registerIpcHandlers(
     return { ok: true }
   })
 
-  ipcMain.handle(IPC_CHANNELS.APP_GET_VERSION, () => app.getVersion())
-
   ipcMain.handle(IPC_CHANNELS.AI_BUILD_BRIEF, (_evt, req: BuildDebugBriefRequest) =>
     buildDebugBrief(req, sessionManager)
   )
@@ -238,5 +237,28 @@ export function registerIpcHandlers(
       mcpServer.updateConfig(patch)
     )
     ipcMain.handle(IPC_CHANNELS.MCP_REGENERATE_TOKEN, () => mcpServer.regenerateToken())
+  }
+
+  if (updateChecker) {
+    updateChecker.onStateChange((nextState) => {
+      sendToMainWindow(IPC_CHANNELS.UPDATE_STATE_CHANGE, nextState)
+    })
+
+    ipcMain.handle(IPC_CHANNELS.UPDATE_GET_STATE, () => updateChecker.getState())
+    ipcMain.handle(IPC_CHANNELS.UPDATE_CHECK, () => updateChecker.check({ manual: true }))
+    ipcMain.handle(IPC_CHANNELS.UPDATE_SET_AUTO_CHECK, (_evt, enabled: boolean) =>
+      updateChecker.setAutoCheck(Boolean(enabled))
+    )
+    ipcMain.handle(IPC_CHANNELS.UPDATE_DISMISS, (_evt, version?: string) =>
+      updateChecker.dismissVersion(typeof version === 'string' ? version : undefined)
+    )
+    ipcMain.handle(IPC_CHANNELS.UPDATE_OPEN_DOWNLOAD, async () => {
+      const targetUrl = updateChecker.getDownloadTargetUrl()
+      if (!isTrustedReleaseUrl(targetUrl)) {
+        return { ok: false }
+      }
+      await shell.openExternal(targetUrl)
+      return { ok: true }
+    })
   }
 }

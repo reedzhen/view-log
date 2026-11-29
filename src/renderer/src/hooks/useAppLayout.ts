@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   DEFAULT_SIDEBAR_WIDTH,
   clampSidebarWidth,
@@ -83,19 +83,30 @@ export function useAppLayout(syncOverlayDeps: { connected: boolean; homeOpen: bo
     localStorage.setItem('viewlog-default-date-range', range)
   }, [])
 
+  const preferredSidebarWidthRef = useRef(preferredSidebarWidth)
+  preferredSidebarWidthRef.current = preferredSidebarWidth
+  const resizeRafRef = useRef<number | null>(null)
+
   useEffect(() => {
     let rafId: number | null = null
     const updateWidth = (): void => {
       if (rafId !== null) return
       rafId = window.requestAnimationFrame(() => {
         rafId = null
-        setWindowWidth(window.innerWidth)
+        const nextW = window.innerWidth
+        setWindowWidth((prev) =>
+          clampSidebarWidth(preferredSidebarWidthRef.current, prev) !==
+          clampSidebarWidth(preferredSidebarWidthRef.current, nextW)
+            ? nextW
+            : prev
+        )
       })
     }
     const ro = new ResizeObserver(updateWidth)
     ro.observe(document.documentElement)
     return () => {
       if (rafId !== null) window.cancelAnimationFrame(rafId)
+      if (resizeRafRef.current !== null) window.cancelAnimationFrame(resizeRafRef.current)
       ro.disconnect()
     }
   }, [])
@@ -115,7 +126,7 @@ export function useAppLayout(syncOverlayDeps: { connected: boolean; homeOpen: bo
     }
   }, [])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const opt = getThemeOption(theme)
     const root = document.documentElement
     root.setAttribute('data-theme', opt.id)
@@ -144,21 +155,23 @@ export function useAppLayout(syncOverlayDeps: { connected: boolean; homeOpen: bo
     [preferredSidebarWidth, windowWidth]
   )
 
-  const handleResizeSidebar = useCallback(
-    (nextWidth: number) => {
-      setPreferredSidebarWidth(clampSidebarWidth(nextWidth, windowWidth))
-    },
-    [windowWidth]
-  )
+  const handleResizeSidebar = useCallback((nextWidth: number) => {
+    if (resizeRafRef.current !== null) window.cancelAnimationFrame(resizeRafRef.current)
+    resizeRafRef.current = window.requestAnimationFrame(() => {
+      resizeRafRef.current = null
+      setPreferredSidebarWidth(clampSidebarWidth(nextWidth, window.innerWidth))
+    })
+  }, [])
 
-  const handleCommitSidebarWidth = useCallback(
-    (finalWidth: number) => {
-      const clamped = clampSidebarWidth(finalWidth, windowWidth)
-      setPreferredSidebarWidth(clamped)
-      saveSidebarWidth(clamped)
-    },
-    [windowWidth]
-  )
+  const handleCommitSidebarWidth = useCallback((finalWidth: number) => {
+    if (resizeRafRef.current !== null) {
+      window.cancelAnimationFrame(resizeRafRef.current)
+      resizeRafRef.current = null
+    }
+    const clamped = clampSidebarWidth(finalWidth, window.innerWidth)
+    setPreferredSidebarWidth(clamped)
+    saveSidebarWidth(clamped)
+  }, [])
 
   const handleResetSidebarWidth = useCallback(() => {
     setPreferredSidebarWidth(DEFAULT_SIDEBAR_WIDTH)

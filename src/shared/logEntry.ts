@@ -29,10 +29,14 @@ export function getEntryRawText(entry: LogEntry): string {
 export function desensitizeText(text: string): string {
   return text
     .replace(
-      /\b(deviceKey|device_key|password|passwd|secret|token|apiKey|api_key)\s*[:=]\s*["']?[^\s,"'&}]+["']?/gi,
+      /(["'])(deviceKey|device_key|password|passwd|secret|client_secret|clientSecret|token|access_token|accessToken|refresh_token|refreshToken|apiKey|api_key|Authorization)\1(\s*:\s*)(["'])(?:Bearer\s+)?[^"'\\]*(?:\\.[^"'\\]*)*\4/gi,
+      '$1$2$1$3$4<REDACTED>$4'
+    )
+    .replace(
+      /\b(deviceKey|device_key|password|passwd|secret|client_secret|clientSecret|token|access_token|accessToken|refresh_token|refreshToken|apiKey|api_key)\s*[:=]\s*["']?[^\s,"'&}]+["']?/gi,
       '$1=<REDACTED>'
     )
-    .replace(/\b(Authorization)\s*:\s*(?:Bearer\s+)?[^\s,"']+/gi, '$1: <REDACTED>')
+    .replace(/\b(Authorization)\s*:\s*(?:Bearer\s+)?[^\s,"'}]+/gi, '$1: <REDACTED>')
     .replace(/(Signature|OSSAccessKeyId|X-Amz-Signature)=[^&\s"']+/gi, '$1=<REDACTED>')
     .replace(/(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)/g, '$1****$2')
     .replace(/\b(\d{1,3}\.\d{1,3})\.\d{1,3}\.\d{1,3}\b/g, '$1.*.*')
@@ -177,16 +181,17 @@ export function splitHighlightWithRegex(text: string, regex: RegExp | null): Hig
     return [{ text, highlighted: false }]
   }
 
-  regex.lastIndex = 0
+  const gRegex = regex.global ? regex : new RegExp(regex.source, `${regex.flags}g`)
+  gRegex.lastIndex = 0
   const segments: HighlightSegment[] = []
   let lastIndex = 0
   let match: RegExpExecArray | null
   let guard = 0
 
-  while ((match = regex.exec(text)) !== null && guard < 200) {
+  while ((match = gRegex.exec(text)) !== null && guard < 200) {
     guard++
     if (match[0].length === 0) {
-      regex.lastIndex++
+      gRegex.lastIndex++
       continue
     }
     if (match.index > lastIndex) {

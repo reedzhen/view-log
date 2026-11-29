@@ -22,7 +22,6 @@ import {
 import { formatShiftBriefText } from '../src/shared/logEntry'
 import { tryQuickDecode } from '../src/shared/quickDecode'
 import {
-  appendExcludeTermToQuery,
   matchesExcludeTerms,
   parseSearchQuery,
   removeExcludeTermFromQuery
@@ -277,7 +276,6 @@ describe('#4 Search Noise-Exclusion (parser + Local + SSH integration)', () => {
       excludeTerms: []
     })
 
-    expect(appendExcludeTermToQuery('timeout', 'health check')).toBe('timeout -"health check"')
     expect(removeExcludeTermFromQuery('timeout -health -probe', 'health')).toBe('timeout -probe')
     expect(removeExcludeTermFromQuery('"-flag" -health', 'health')).toBe('"-flag"')
     expect(matchesExcludeTerms('GET /healthz 200', ['health'], false)).toBe(true)
@@ -512,13 +510,13 @@ describe.skipIf(process.platform === 'win32')(
       for (let i = 1; i <= 8; i++) {
         const sec = String(10 + i).padStart(2, '0')
         const entryLines = [
-          `2026-11-28T18:31:${sec}.808+08:00 {09eb51fdd${i}} 200 "POST http api.example.com /open/device/control HTTP/1.1" 12.4, 198.51.100.34, "", "", 1401, "设备不存在", ""`,
+          `2026-11-28T18:31:${sec}.808+08:00 {aa00bb11c${i}} 200 "POST http api.example.com /api/jobs/dispatch HTTP/1.1" 12.4, 198.51.100.34, "", "", 1401, "目标节点不存在", ""`,
           'Stack:',
-          '1. 设备不存在'
+          '1. 目标节点不存在'
         ]
         for (let f = 1; f <= 9; f++) {
-          entryLines.push(`   ${f}). myapp/internal/logic/open.(*sOpen).ControlDevice`)
-          entryLines.push(`\t/workspace/myapp/internal/logic/open/open.go:${270 + f}`)
+          entryLines.push(`   ${f}). myapp/internal/logic/job.(*JobService).Dispatch`)
+          entryLines.push(`\t/workspace/myapp/internal/logic/job/job.go:${270 + f}`)
         }
         entryLines.push('')
         blocks.push(entryLines.join('\n'))
@@ -569,7 +567,7 @@ describe.skipIf(process.platform === 'win32')(
           // Append a 9th entry and verify line number continuity (`totalLines + 1` = 177)
           fs.appendFileSync(
             errFilePath,
-            '2026-11-28T18:32:00.000+08:00 [ERRO] {9999999999} POST /open/device/control 1401 设备不存在\n',
+            '2026-11-28T18:32:00.000+08:00 [ERRO] {9999999999} POST /api/jobs/dispatch 1401 目标节点不存在\n',
             'utf8'
           )
           await new Promise<void>((resolve, reject) => {

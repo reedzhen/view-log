@@ -9,6 +9,7 @@ import { LocalMcpServer } from './mcp/mcpServer'
 import { ProfileStore } from './profileStore'
 import { SessionManager } from './sessionManager'
 import { KnownHostsStore } from './ssh/knownHosts'
+import { UpdateChecker } from './updateChecker'
 import {
   MIN_WINDOW_HEIGHT,
   MIN_WINDOW_WIDTH,
@@ -56,6 +57,7 @@ const MAX_DIAGNOSTIC_LOG_BYTES = 8192
 let mainWindow: BrowserWindow | null = null
 let sessionManager: SessionManager | null = null
 let mcpServer: LocalMcpServer | null = null
+let updateChecker: UpdateChecker | null = null
 let windowStatePath = ''
 let isQuitting = false
 let relaunchScheduled = false
@@ -82,6 +84,11 @@ function writeDiagnosticLog(tag: string, detail: string): void {
 }
 
 function disposeRuntimeResources(): void {
+  try {
+    updateChecker?.dispose()
+  } catch {
+    // ignore
+  }
   try {
     mcpServer?.disposeSync()
   } catch {
@@ -136,7 +143,7 @@ function isAllowedNavigationTarget(targetUrl: string): boolean {
   try {
     const allowed = pathToFileURL(path.join(__dirname, '../renderer/index.html')).href
     const parsed = new URL(targetUrl)
-    return parsed.protocol === 'file:' && `${parsed.origin}${parsed.pathname}` === allowed
+    return parsed.protocol === 'file:' && parsed.href.split(/[?#]/)[0] === allowed
   } catch {
     return false
   }
@@ -387,8 +394,15 @@ if (!gotSingleInstanceLock) {
     sessionManager = new SessionManager(knownHosts, profileStore)
     const mcpConfigStore = new McpConfigStore(path.join(userDataDir, 'mcp-settings.json'))
     mcpServer = new LocalMcpServer(mcpConfigStore, sessionManager)
+    updateChecker = new UpdateChecker({
+      filePath: path.join(userDataDir, 'update-state.json'),
+      currentVersion: app.getVersion()
+    })
 
-    registerIpcHandlers(profileStore, sessionManager, () => mainWindow, mcpServer)
+    registerIpcHandlers(profileStore, sessionManager, () => mainWindow, mcpServer, updateChecker)
+    if (!process.env['VIEWLOG_LOCAL_DIR']) {
+      updateChecker.scheduleAutoCheck()
+    }
 
     if (mcpConfigStore.get().enabled) {
       void mcpServer.syncWithConfig().catch((err) => {

@@ -58,13 +58,13 @@ describe('file date extraction and grouping', () => {
 describe('structured and generic log parser', () => {
   it('parses structured service logs with multi-line Stack traces', () => {
     const sample = [
-      '2026-11-26T08:42:01.465+08:00 [WARN] {4ef98bbf8b71eb183e1ab655f0cf1763} auth failed: token is empty',
-      '2026-11-26T09:29:24.218+08:00 [ERRO] {1f0b95a02174eb186a33b6551f2a304b} 设备上传图片失败 error:设备凭证无效',
+      '2026-11-26T08:42:01.465+08:00 [WARN] {11112222333344445555666677770002} auth failed: token is empty',
+      '2026-11-26T09:29:24.218+08:00 [ERRO] {11112222333344445555666677770001} 媒体文件上传失败 error:上传令牌无效',
       'Stack:',
-      '1.  myapp/internal/controller/open.(*DeviceController).UploadFile',
-      '    /workspace/myapp/internal/controller/open/device.go:58',
+      '1.  myapp/internal/controller/media.(*MediaController).UploadFile',
+      '    /workspace/myapp/internal/controller/media/upload.go:58',
       '',
-      '2026-11-26T09:47:13.586+08:00 [INFO] {ea91269c1a75eb18b53ab655dc3faf17} ok'
+      '2026-11-26T09:47:13.586+08:00 [INFO] {11112222333344445555666677770003} ok'
     ].join('\n')
 
     const entries = parseRawText(sample, '2026-11-26.log', 1)
@@ -73,24 +73,24 @@ describe('structured and generic log parser', () => {
       startLine: 1,
       endLine: 1,
       level: 'WARN',
-      traceId: '4ef98bbf8b71eb183e1ab655f0cf1763',
+      traceId: '11112222333344445555666677770002',
       displayTime: '08:42:01.465'
     })
     expect(entries[1]).toMatchObject({
       startLine: 2,
       endLine: 5,
       level: 'ERRO',
-      traceId: '1f0b95a02174eb186a33b6551f2a304b'
+      traceId: '11112222333344445555666677770001'
     })
     expect(entries[1].stackLines).toHaveLength(3)
     expect(entries[0].stackLines).toBeUndefined()
     expect(entries[0].matchedLines).toBeUndefined()
     expect(getEntryRawText(entries[1])).toBe(
       [
-        '2026-11-26T09:29:24.218+08:00 [ERRO] {1f0b95a02174eb186a33b6551f2a304b} 设备上传图片失败 error:设备凭证无效',
+        '2026-11-26T09:29:24.218+08:00 [ERRO] {11112222333344445555666677770001} 媒体文件上传失败 error:上传令牌无效',
         'Stack:',
-        '1.  myapp/internal/controller/open.(*DeviceController).UploadFile',
-        '    /workspace/myapp/internal/controller/open/device.go:58'
+        '1.  myapp/internal/controller/media.(*MediaController).UploadFile',
+        '    /workspace/myapp/internal/controller/media/upload.go:58'
       ].join('\n')
     )
     expect(entries[2].startLine).toBe(7)
@@ -99,10 +99,10 @@ describe('structured and generic log parser', () => {
 
   it('parses HTTP error logs with method, path, bizCode, and Stack', () => {
     const sample = [
-      '2026-11-26T09:29:24.218+08:00 {1f0b95a02174eb186a33b6551f2a304b} 200 "POST http api.example.com /open/device/file/upload HTTP/1.1" 4534.385, 198.51.100.22, "", "", 1413, "设备凭证无效", ""',
+      '2026-11-26T09:29:24.218+08:00 {11112222333344445555666677770001} 200 "POST http api.example.com /api/media/upload HTTP/1.1" 4534.385, 198.51.100.22, "", "", 1413, "上传令牌无效", ""',
       'Stack:',
-      '1. 设备凭证无效',
-      '   1).  myapp/internal/logic/device.(*sDevice).UploadFile'
+      '1. 上传令牌无效',
+      '   1).  myapp/internal/logic/media.(*MediaService).UploadFile'
     ].join('\n')
 
     const entries = parseRawText(sample, 'error-20261126.log', 10)
@@ -111,14 +111,14 @@ describe('structured and generic log parser', () => {
       startLine: 10,
       endLine: 13,
       level: 'ERRO',
-      traceId: '1f0b95a02174eb186a33b6551f2a304b',
+      traceId: '11112222333344445555666677770001',
       http: {
         statusCode: 200,
         method: 'POST',
-        path: '/open/device/file/upload',
+        path: '/api/media/upload',
         clientIp: '198.51.100.22',
         bizCode: '1413',
-        bizMessage: '设备凭证无效'
+        bizMessage: '上传令牌无效'
       }
     })
     expect(entries[0].stackLines).toHaveLength(3)
@@ -126,13 +126,13 @@ describe('structured and generic log parser', () => {
 
   it('reconstructs full entry and matchedLines from grep -n -B/-A output when hit is inside Stack', () => {
     const grepOut = [
-      '1-2026-11-26T08:42:01.465+08:00 [WARN] {4ef98bbf8b71eb183e1ab655f0cf1763} unrelated warn',
-      '2-2026-11-26T09:29:24.218+08:00 [ERRO] {1f0b95a02174eb186a33b6551f2a304b} 设备上传图片失败',
+      '1-2026-11-26T08:42:01.465+08:00 [WARN] {11112222333344445555666677770002} unrelated warn',
+      '2-2026-11-26T09:29:24.218+08:00 [ERRO] {11112222333344445555666677770001} 媒体文件上传失败',
       '3-Stack:',
-      '4-1.  myapp/internal/controller/open.(*DeviceController).UploadFile',
-      '5:    /workspace/myapp/internal/controller/open/device.go:58',
+      '4-1.  myapp/internal/controller/media.(*MediaController).UploadFile',
+      '5:    /workspace/myapp/internal/controller/media/upload.go:58',
       '6-',
-      '7-2026-11-26T09:47:13.586+08:00 [INFO] {ea91269c1a75eb18b53ab655dc3faf17} unrelated info'
+      '7-2026-11-26T09:47:13.586+08:00 [INFO] {11112222333344445555666677770003} unrelated info'
     ].join('\n')
 
     const entries = parseGrepContextOutput(grepOut, '2026-11-26.log')
@@ -172,9 +172,9 @@ describe('structured and generic log parser', () => {
       JSON.stringify({
         time: '2026-11-26 14:02:32.947',
         level: 'INFO',
-        traceId: '007e216b0983eb1850183a330220d338',
-        ctx: 'DEV2026000001',
-        content: '收到业务数据上报: [countChange]'
+        traceId: '11112222333344445555666677770009',
+        ctx: 'NODE2026000001',
+        content: '收到业务数据上报: [statusChanged]'
       }),
       JSON.stringify({
         time: '2026-11-26 14:02:30.745',
@@ -183,20 +183,20 @@ describe('structured and generic log parser', () => {
       JSON.stringify({
         time: '2026-11-26 14:03:01.100',
         level: 'ERRO',
-        traceId: '007e216b0983eb1850183a330220d338',
-        content: '设备上传失败\nStack:\n1. myapp/internal/logic.Upload\n   /app/device.go:88'
+        traceId: '11112222333344445555666677770009',
+        content: '文件上传失败\nStack:\n1. myapp/internal/logic.Upload\n   /app/upload.go:88'
       })
     ].join('\n')
 
-    const entries = parseRawText(sample, 'mqtt/2026-11-26.log', 1)
+    const entries = parseRawText(sample, 'worker/2026-11-26.log', 1)
     expect(entries).toHaveLength(3)
     expect(entries[0]).toMatchObject({
       isJson: true,
       level: 'INFO',
       displayTime: '14:02:32.947',
-      traceId: '007e216b0983eb1850183a330220d338',
-      ctx: 'DEV2026000001',
-      message: '收到业务数据上报: [countChange]'
+      traceId: '11112222333344445555666677770009',
+      ctx: 'NODE2026000001',
+      message: '收到业务数据上报: [statusChanged]'
     })
     expect('jsonFields' in entries[0]).toBe(false)
     expect(entries[1].isJson).toBe(true)
@@ -206,7 +206,7 @@ describe('structured and generic log parser', () => {
     expect(entries[2].stackLines).toEqual([
       'Stack:',
       '1. myapp/internal/logic.Upload',
-      '   /app/device.go:88'
+      '   /app/upload.go:88'
     ])
   })
 
@@ -392,7 +392,7 @@ describe('structured and generic log parser', () => {
 
   it('parses logfmt lines (quotes, escapes, epoch ts, trace_id, embedded stack) without false positives on plain key=value text', () => {
     const sample = [
-      'time=2026-11-27T10:04:00.123Z level=error service=order-api trace_id=4ef98bbf8b71eb183e1ab655f0cf1763 msg="database \\"primary\\" timeout" err="dial tcp 10.0.0.5:5432: i/o timeout" retries=3',
+      'time=2026-11-27T10:04:00.123Z level=error service=order-api trace_id=11112222333344445555666677770002 msg="database \\"primary\\" timeout" err="dial tcp 10.0.0.5:5432: i/o timeout" retries=3',
       'ts=1732673040 lvl=warn caller=handler.go:42 msg="slow query" duration=1520ms',
       't=2026-11-27T10:05:00+08:00 lvl=eror component=worker msg="panic recovered" stack="goroutine 1:\\n/app/worker.go:88"',
       'foo=bar baz=123',
@@ -413,7 +413,7 @@ describe('structured and generic log parser', () => {
       level: 'ERRO',
       displayTime: '10:04:00.123',
       ctx: 'order-api',
-      traceId: '4ef98bbf8b71eb183e1ab655f0cf1763'
+      traceId: '11112222333344445555666677770002'
     })
     expect(entries[0].message).toBe(
       'database "primary" timeout: dial tcp 10.0.0.5:5432: i/o timeout retries=3'
@@ -472,20 +472,20 @@ describe('structured and generic log parser', () => {
     expect(report.clusters[0].sampleEntry.stackLines?.[120]).toContain('30 more lines')
   })
 
-  it('parses sequence-prefixed device ring logs (calibrated & uncalibrated) and compact [module]level logs', () => {
+  it('parses sequence-prefixed ring logs (calibrated & uncalibrated) and compact [module]level logs', () => {
     const sample = [
-      '#1 时间未校准 · 开机 00:00:20 启动/信息 启动 EdgeDeviceX1 5.55.0 (55500)',
+      '#1 时间未校准 · 开机 00:00:20 启动/信息 启动 SampleNode 1.2.0 (10200)',
       '#3 时间未校准 · 开机 00:00:21 系统/警告 上次恢复记录 pending=true reason=none',
-      '#4 2026-11-27 08:21:06 系统/信息 模型: /system/edge/model-slots/B/model.bin',
-      '状态文件: /system/edge/data/device.state',
-      '#39 2026-11-27 08:21:09 维护/错误 维护通道异常: 维护接口超时',
-      '#271 2026-11-27 15:09:11 计数/警告 人工计数修正 in=0 out=0 occupancy=0（不自动补偿）',
-      '2026-11-27 08:34:46[云端接入]warnMQTT 连接断开，进入重连退避',
-      '2026-11-27 08:34:46[云端接入]errorMQTT 未连上，失败于会话读写',
-      '2026-11-27 08:35:17[计数]info过线事件 track=236 direction=out frame=1667798'
+      '#4 2026-11-27 08:21:06 系统/信息 配置: /var/lib/demo/config/B/runtime.bin',
+      '状态文件: /var/lib/demo/data/node.state',
+      '#39 2026-11-27 08:21:09 任务/错误 任务通道异常: 上游接口超时',
+      '#271 2026-11-27 15:09:11 指标/警告 指标校准 reset=0 pending=0（不自动补偿）',
+      '2026-11-27 08:34:46[网络]warn连接断开，进入重连退避',
+      '2026-11-27 08:34:46[网络]error连接未就绪，失败于会话读写',
+      '2026-11-27 08:35:17[指标]info任务事件 seq=236 action=done batch=1024'
     ].join('\n')
 
-    const entries = parseRawText(sample, 'DEV000000001_业务日志环_20261127_151456.log', 1)
+    const entries = parseRawText(sample, 'NODE001_ring_20261127.log', 1)
     expect(entries).toHaveLength(8)
 
     expect(entries[0]).toMatchObject({
@@ -493,7 +493,7 @@ describe('structured and generic log parser', () => {
       ctx: '启动',
       displayTime: '+00:00:20',
       timestamp: '时间未校准 · 开机 00:00:20',
-      message: '启动 EdgeDeviceX1 5.55.0 (55500)'
+      message: '启动 SampleNode 1.2.0 (10200)'
     })
     expect(entries[1]).toMatchObject({
       level: 'WARN',
@@ -506,43 +506,43 @@ describe('structured and generic log parser', () => {
       level: 'INFO',
       ctx: '系统',
       displayTime: '08:21:06',
-      message: '模型: /system/edge/model-slots/B/model.bin',
-      stackLines: ['状态文件: /system/edge/data/device.state']
+      message: '配置: /var/lib/demo/config/B/runtime.bin',
+      stackLines: ['状态文件: /var/lib/demo/data/node.state']
     })
     expect(entries[3]).toMatchObject({
       level: 'ERRO',
-      ctx: '维护',
+      ctx: '任务',
       displayTime: '08:21:09',
-      message: '维护通道异常: 维护接口超时'
+      message: '任务通道异常: 上游接口超时'
     })
     expect(entries[4]).toMatchObject({
       level: 'WARN',
-      ctx: '计数',
+      ctx: '指标',
       displayTime: '15:09:11'
     })
     expect(entries[5]).toMatchObject({
       level: 'WARN',
-      ctx: '云端接入',
+      ctx: '网络',
       displayTime: '08:34:46',
-      message: 'MQTT 连接断开，进入重连退避'
+      message: '连接断开，进入重连退避'
     })
     expect(entries[6]).toMatchObject({
       level: 'ERRO',
-      ctx: '云端接入',
+      ctx: '网络',
       displayTime: '08:34:46',
-      message: 'MQTT 未连上，失败于会话读写'
+      message: '连接未就绪，失败于会话读写'
     })
     expect(entries[7]).toMatchObject({
       level: 'INFO',
-      ctx: '计数',
+      ctx: '指标',
       displayTime: '08:35:17',
-      message: '过线事件 track=236 direction=out frame=1667798'
+      message: '任务事件 seq=236 action=done batch=1024'
     })
 
     // Header start detector matches new formats without falsely matching PHP `#0 /path` frames
-    expect(isLogHeaderStart('#271 2026-11-27 15:09:11 计数/警告 人工计数修正')).toBe(true)
+    expect(isLogHeaderStart('#271 2026-11-27 15:09:11 指标/警告 指标校准')).toBe(true)
     expect(isLogHeaderStart('#1 时间未校准 · 开机 00:00:20 启动/信息 启动')).toBe(true)
-    expect(isLogHeaderStart('2026-11-27 08:35:17[计数]info过线事件 track=236')).toBe(true)
+    expect(isLogHeaderStart('2026-11-27 08:35:17[指标]info任务事件 seq=236')).toBe(true)
     expect(isLogHeaderStart('#0 /var/www/app/Database.php(42): PDO->__construct()')).toBe(false)
 
     // Timeline excludes uncalibrated `+00:00:20` uptime entries so span starts at calibrated 08:21
@@ -558,18 +558,18 @@ describe('structured and generic log parser', () => {
 
   it('tokenizes log messages semantically and overlays cross-token search highlights cleanly', () => {
     const msg =
-      'ack cmd=setCount id=3de8479e-14c6-47c0-9ae7-7ee6400d1ed5 error=- queued=true body={"cmd":"setCount","inCount":0}'
+      'ack cmd=syncConfig id=00000000-0000-4000-8000-000000000001 error=- queued=true body={"cmd":"syncConfig","retryCount":0}'
     const tokens = tokenizeLogMessage(msg)
 
     expect(tokens.map((t) => `${t.kind}:${t.text}`)).toEqual([
       'plain:ack ',
       'key:cmd',
       'dim:=',
-      'val:setCount',
+      'val:syncConfig',
       'plain: ',
       'key:id',
       'dim:=',
-      'val:3de8479e-14c6-47c0-9ae7-7ee6400d1ed5',
+      'val:00000000-0000-4000-8000-000000000001',
       'plain: ',
       'key:error',
       'dim:=-',
@@ -582,33 +582,33 @@ describe('structured and generic log parser', () => {
       'dim:={',
       'key:"cmd"',
       'dim::',
-      'val:"setCount"',
+      'val:"syncConfig"',
       'dim:,',
-      'key:"inCount"',
+      'key:"retryCount"',
       'dim::',
       'num:0',
       'dim:}'
     ])
 
     // Error values highlight in error color; CJK keys and standalone IP/paths work
-    const errTokens = tokenizeLogMessage('连接失败 peer=198.51.100.23 error=timeout 抓拍=有')
+    const errTokens = tokenizeLogMessage('连接失败 peer=198.51.100.23 error=timeout 状态=异常')
     expect(errTokens).toContainEqual({ kind: 'erro', text: 'timeout' })
-    expect(errTokens).toContainEqual({ kind: 'key', text: '抓拍' })
-    expect(errTokens).toContainEqual({ kind: 'val', text: '有' })
+    expect(errTokens).toContainEqual({ kind: 'key', text: '状态' })
+    expect(errTokens).toContainEqual({ kind: 'val', text: '异常' })
 
-    // Cross-token search highlight (`cmd=setCount`) merges into a single highlighted run
-    const runs = buildHighlightedMessageRuns(msg, /cmd=setCount/gi)
-    expect(runs.find((r) => r.highlighted)?.text).toBe('cmd=setCount')
+    // Cross-token search highlight (`cmd=syncConfig`) merges into a single highlighted run
+    const runs = buildHighlightedMessageRuns(msg, /cmd=syncConfig/gi)
+    expect(runs.find((r) => r.highlighted)?.text).toBe('cmd=syncConfig')
     expect(runs.map((r) => r.text).join('')).toBe(msg)
   })
 
   it('folds orphan Go and GoFrame stack slices without false positives on compiler output, lists, or plain RAW logs', () => {
     const goOrphanSlice = [
-      '\t/workspace/myapp/internal/logic/device/device.go:418',
-      '2). myapp/internal/logic/open.(*sOpen).getTargetDevice',
-      '\t/workspace/myapp/internal/logic/open/open.go:278',
+      '\t/workspace/myapp/internal/logic/media/media.go:418',
+      '2). myapp/internal/logic/job.(*JobService).getTargetNode',
+      '\t/workspace/myapp/internal/logic/job/job.go:278',
       '',
-      '2026-11-28T18:31:13.808+08:00 [ERRO] {09eb51fddb} POST /open/device/control 1401 设备不存在'
+      '2026-11-28T18:31:13.808+08:00 [ERRO] {aa00bb11c0} POST /api/jobs/dispatch 1401 目标节点不存在'
     ].join('\n')
 
     const goEntries = parseRawText(goOrphanSlice, 'error-20261128.log', 101)
@@ -653,5 +653,15 @@ describe('structured and generic log parser', () => {
     const checklistEntries = parseRawText(checklistLog, 'app.log', 1)
     expect(checklistEntries).toHaveLength(1)
     expect(checklistEntries[0].level).toBe('INFO')
+
+    // 3. Logback / SLF4J `[thread] ERROR` and lowercase `[auth] error` must preserve ERRO + ctx
+    const logbackSample = [
+      '2026-11-28 10:01:02.345 [main] ERROR com.example.OrderApp - Failed to bind port',
+      '2026-11-28 10:01:03.000 [auth-worker] error token signature invalid'
+    ].join('\n')
+    const logbackEntries = parseRawText(logbackSample, 'app.log', 1)
+    expect(logbackEntries).toHaveLength(2)
+    expect(logbackEntries[0]).toMatchObject({ level: 'ERRO', ctx: 'main' })
+    expect(logbackEntries[1]).toMatchObject({ level: 'ERRO', ctx: 'auth-worker' })
   })
 })

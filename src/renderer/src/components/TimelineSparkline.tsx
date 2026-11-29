@@ -63,7 +63,7 @@ export const TimelineSparkline = memo(function TimelineSparkline({
             <span className="truncate">{stats.spanLabel}</span>
             {stats.totalErro > 0 && (
               <span
-                className="shrink-0 rounded px-1 py-0.2 text-[10px] font-semibold"
+                className="shrink-0 rounded px-1 py-0.5 text-[10px] font-semibold"
                 style={{ backgroundColor: 'var(--vl-erro-bg)', color: 'var(--vl-erro)' }}
               >
                 {stats.totalErro} E
@@ -71,7 +71,7 @@ export const TimelineSparkline = memo(function TimelineSparkline({
             )}
             {stats.totalWarn > 0 && (
               <span
-                className="shrink-0 rounded px-1 py-0.2 text-[10px] font-semibold"
+                className="shrink-0 rounded px-1 py-0.5 text-[10px] font-semibold"
                 style={{ backgroundColor: 'var(--vl-warn-bg)', color: 'var(--vl-warn)' }}
               >
                 {stats.totalWarn} W

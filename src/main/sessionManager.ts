@@ -55,6 +55,8 @@ export class SessionManager {
   private idleTimer: NodeJS.Timeout | null = null
   private connectSeq = 0
   private tailStartSeq = 0
+  private reconnectingPromise: Promise<ConnectionStatus> | null = null
+  private prefetchedFiles: { groups: DateGroup[]; expiresAt: number } | null = null
 
   constructor(
     knownHosts: KnownHostsStore,
@@ -138,6 +140,7 @@ export class SessionManager {
       return
     }
     this.stopTail(true)
+    this.prefetchedFiles = null
     try {
       this.source?.close()
     } catch {
@@ -191,6 +194,71 @@ export class SessionManager {
     return undefined
   }
 
+  private buildSshEndpointOptions(
+    endpoint: {
+      host: string
+      port: number
+      username: string
+      authType?: ConnectInput['authType']
+      privateKeyPath?: string
+      password?: string
+      useSavedPassword?: boolean
+    },
+    profileId: string | undefined,
+    secretGetter: (id: string) => string | undefined,
+    trustHostFingerprint: string | undefined,
+    isJump: boolean
+  ): SSHJumpHostOptions {
+    if (!endpoint.host.trim()) {
+      throw new Error(
+        isJump
+          ? pickLocaleText('请输入跳板机地址（Host / IP）', 'Please enter jump host address')
+          : pickLocaleText('请输入服务器地址（Host / IP）', 'Please enter server host or IP')
+      )
+    }
+    if (!endpoint.username.trim()) {
+      throw new Error(
+        isJump
+          ? pickLocaleText('请输入跳板机用户名', 'Please enter jump host username')
+          : pickLocaleText('请输入 SSH 用户名', 'Please enter SSH username')
+      )
+    }
+    const authType = endpoint.authType ?? (endpoint.privateKeyPath ? 'privateKey' : 'password')
+    const secret = this.resolveSecret(
+      endpoint.password,
+      endpoint.useSavedPassword,
+      profileId,
+      secretGetter
+    )
+    if (authType === 'password' && !secret) {
+      throw new Error(
+        isJump
+          ? pickLocaleText('请输入跳板机密码', 'Please enter jump host password')
+          : pickLocaleText('请输入 SSH 密码', 'Please enter SSH password')
+      )
+    }
+    if (authType === 'privateKey' && !endpoint.privateKeyPath?.trim()) {
+      throw new Error(
+        isJump
+          ? pickLocaleText('请选择或输入跳板机私钥路径', 'Please select or enter jump host key path')
+          : pickLocaleText(
+              '请选择或输入 SSH 私钥路径，例如 ~/.ssh/id_ed25519',
+              'Please select or enter SSH private key path, e.g. ~/.ssh/id_ed25519'
+            )
+      )
+    }
+    return {
+      host: endpoint.host.trim(),
+      port: Number(endpoint.port) || 22,
+      username: endpoint.username.trim(),
+      authType,
+      password: authType === 'password' ? secret : undefined,
+      privateKeyPath: authType === 'privateKey' ? endpoint.privateKeyPath?.trim() : undefined,
+      passphrase: authType === 'privateKey' ? secret : undefined,
+      trustHostFingerprint
+    }
+  }
+
   private createSource(input: ConnectInput): LogSource {
     if (input.mode === 'local') {
       if (!input.logDir.trim()) {
@@ -201,14 +269,13 @@ export class SessionManager {
       return new LocalLogSource(input.logDir.trim())
     }
 
-    if (!input.host.trim()) {
-      throw new Error(
-        pickLocaleText('请输入服务器地址（Host / IP）', 'Please enter server host or IP')
-      )
-    }
-    if (!input.username.trim()) {
-      throw new Error(pickLocaleText('请输入 SSH 用户名', 'Please enter SSH username'))
-    }
+    const targetOpts = this.buildSshEndpointOptions(
+      input,
+      input.profileId,
+      (id) => this.profiles.getPassword(id),
+      input.trustHostFingerprint,
+      false
+    )
     if (!input.logDir.trim()) {
       throw new Error(
         pickLocaleText(
@@ -218,77 +285,17 @@ export class SessionManager {
       )
     }
 
-    const authType = input.authType ?? (input.privateKeyPath ? 'privateKey' : 'password')
-    const secret = this.resolveSecret(
-      input.password,
-      input.useSavedPassword,
-      input.profileId,
-      (id) => this.profiles.getPassword(id)
-    )
-
-    if (authType === 'password' && !secret) {
-      throw new Error(pickLocaleText('请输入 SSH 密码', 'Please enter SSH password'))
-    }
-    if (authType === 'privateKey' && !input.privateKeyPath?.trim()) {
-      throw new Error(
-        pickLocaleText(
-          '请选择或输入 SSH 私钥路径，例如 ~/.ssh/id_ed25519',
-          'Please select or enter SSH private key path, e.g. ~/.ssh/id_ed25519'
+    const jumpHostOpts = input.jumpHost?.enabled
+      ? this.buildSshEndpointOptions(
+          input.jumpHost,
+          input.profileId,
+          (id) => this.profiles.getJumpPassword(id),
+          input.trustHostFingerprint,
+          true
         )
-      )
-    }
+      : undefined
 
-    let jumpHostOpts: SSHJumpHostOptions | undefined
-    if (input.jumpHost && input.jumpHost.enabled) {
-      if (!input.jumpHost.host.trim()) {
-        throw new Error(
-          pickLocaleText('请输入跳板机地址（Host / IP）', 'Please enter jump host address')
-        )
-      }
-      if (!input.jumpHost.username.trim()) {
-        throw new Error(pickLocaleText('请输入跳板机用户名', 'Please enter jump host username'))
-      }
-      const jumpAuth =
-        input.jumpHost.authType ?? (input.jumpHost.privateKeyPath ? 'privateKey' : 'password')
-      const jumpSecret = this.resolveSecret(
-        input.jumpHost.password,
-        input.jumpHost.useSavedPassword,
-        input.profileId,
-        (id) => this.profiles.getJumpPassword(id)
-      )
-      if (jumpAuth === 'password' && !jumpSecret) {
-        throw new Error(pickLocaleText('请输入跳板机密码', 'Please enter jump host password'))
-      }
-      if (jumpAuth === 'privateKey' && !input.jumpHost.privateKeyPath?.trim()) {
-        throw new Error(
-          pickLocaleText('请选择或输入跳板机私钥路径', 'Please select or enter jump host key path')
-        )
-      }
-      jumpHostOpts = {
-        host: input.jumpHost.host.trim(),
-        port: Number(input.jumpHost.port) || 22,
-        username: input.jumpHost.username.trim(),
-        authType: jumpAuth,
-        password: jumpAuth === 'password' ? jumpSecret : undefined,
-        privateKeyPath: jumpAuth === 'privateKey' ? input.jumpHost.privateKeyPath?.trim() : undefined,
-        passphrase: jumpAuth === 'privateKey' ? jumpSecret : undefined
-      }
-    }
-
-    const conn = new SSHConnection(
-      {
-        host: input.host.trim(),
-        port: Number(input.port) || 22,
-        username: input.username.trim(),
-        authType,
-        password: authType === 'password' ? secret : undefined,
-        privateKeyPath: authType === 'privateKey' ? input.privateKeyPath?.trim() : undefined,
-        passphrase: authType === 'privateKey' ? secret : undefined,
-        jumpHost: jumpHostOpts,
-        trustHostFingerprint: input.trustHostFingerprint
-      },
-      this.knownHosts
-    )
+    const conn = new SSHConnection({ ...targetOpts, jumpHost: jumpHostOpts }, this.knownHosts)
     return new SSHLogSource(conn, input.logDir.trim())
   }
 
@@ -338,6 +345,9 @@ export class SessionManager {
       }
       this.disconnectInternal(false)
       this.source = nextSource
+      this.prefetchedFiles = testRes.groups
+        ? { groups: testRes.groups, expiresAt: Date.now() + 3000 }
+        : null
       const sessionId = crypto.randomUUID()
       const isTemporary = Boolean(input.temporary)
       const savedProfile =
@@ -399,28 +409,50 @@ export class SessionManager {
       this.touchActivity()
       return this.getStatus()
     }
-    try {
-      const testRes = await this.source.testConnection()
-      this.status = {
-        ...this.status,
-        idleDisconnected: false,
-        idleDisconnectedAt: undefined,
-        fingerprint: testRes.fingerprint ?? this.status.fingerprint
-      }
-      if (this.status.profileId) {
-        this.profiles.touchLastConnected(this.status.profileId)
-      }
-      this.scheduleIdleTimer()
-      this.emitStatusChange()
-      return this.getStatus()
-    } catch (err) {
-      try {
-        this.source.close()
-      } catch {
-        // ignore
-      }
-      throw err
+    if (this.reconnectingPromise) {
+      return this.reconnectingPromise
     }
+
+    const seq = this.connectSeq
+    const targetSource = this.source
+    this.reconnectingPromise = (async () => {
+      try {
+        const testRes = await targetSource.testConnection()
+        if (seq !== this.connectSeq || this.source !== targetSource) {
+          throw new RemoteExecCancelledError('superseded')
+        }
+        this.prefetchedFiles = testRes.groups
+          ? { groups: testRes.groups, expiresAt: Date.now() + 3000 }
+          : null
+        this.status = {
+          ...this.status,
+          idleDisconnected: false,
+          idleDisconnectedAt: undefined,
+          fingerprint: testRes.fingerprint ?? this.status.fingerprint
+        }
+        if (this.status.profileId) {
+          this.profiles.touchLastConnected(this.status.profileId)
+        }
+        this.scheduleIdleTimer()
+        this.emitStatusChange()
+        return this.getStatus()
+      } catch (err) {
+        const isSuperseded =
+          err instanceof RemoteExecCancelledError && err.reason === 'superseded'
+        if (this.source === targetSource && !isSuperseded) {
+          try {
+            targetSource.close()
+          } catch {
+            // ignore
+          }
+        }
+        throw err
+      } finally {
+        this.reconnectingPromise = null
+      }
+    })()
+
+    return this.reconnectingPromise
   }
 
   private disconnectInternal(bumpConnectSeq: boolean): void {
@@ -429,6 +461,8 @@ export class SessionManager {
     }
     this.clearIdleTimer()
     this.stopTail(true)
+    this.prefetchedFiles = null
+    this.reconnectingPromise = null
     if (this.source) {
       this.source.close()
       this.source = null
@@ -464,40 +498,43 @@ export class SessionManager {
     return this.source
   }
 
+  private async withSource<T>(fn: (source: LogSource) => Promise<T>): Promise<T> {
+    const res = await fn(this.requireSource())
+    this.touchActivity()
+    return res
+  }
+
   async listFiles(): Promise<DateGroup[]> {
-    const res = await this.requireSource().listFiles()
+    const source = this.requireSource()
+    const cached = this.prefetchedFiles
+    this.prefetchedFiles = null
+    if (cached && cached.expiresAt > Date.now()) {
+      this.touchActivity()
+      return cached.groups
+    }
+    const res = await source.listFiles()
     this.touchActivity()
     return res
   }
 
-  async readChunk(req: ChunkRequest): Promise<ChunkResponse> {
-    const res = await this.requireSource().readChunk(req)
-    this.touchActivity()
-    return res
+  readChunk(req: ChunkRequest): Promise<ChunkResponse> {
+    return this.withSource((s) => s.readChunk(req))
   }
 
-  async readContext(req: ContextRequest): Promise<ContextResponse> {
-    const res = await this.requireSource().readContext(req)
-    this.touchActivity()
-    return res
+  readContext(req: ContextRequest): Promise<ContextResponse> {
+    return this.withSource((s) => s.readContext(req))
   }
 
-  async search(req: SearchRequest): Promise<SearchResponse> {
-    const res = await this.requireSource().search(req)
-    this.touchActivity()
-    return res
+  search(req: SearchRequest): Promise<SearchResponse> {
+    return this.withSource((s) => s.search(req))
   }
 
-  async traceSearch(req: TraceSearchRequest): Promise<TraceSearchResponse> {
-    const res = await this.requireSource().traceSearch(req)
-    this.touchActivity()
-    return res
+  traceSearch(req: TraceSearchRequest): Promise<TraceSearchResponse> {
+    return this.withSource((s) => s.traceSearch(req))
   }
 
-  async analyzeFile(req: AnalyzeFileRequest): Promise<FileIssueReport> {
-    const res = await this.requireSource().analyzeFile(req)
-    this.touchActivity()
-    return res
+  analyzeFile(req: AnalyzeFileRequest): Promise<FileIssueReport> {
+    return this.withSource((s) => s.analyzeFile(req))
   }
 
   async startTail(

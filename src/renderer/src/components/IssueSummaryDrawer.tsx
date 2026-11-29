@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   ArrowSquareOut,
   BellRinging,
@@ -56,7 +56,6 @@ interface IssueSummaryDrawerProps {
   onWatchRegression?: (cluster: IssueCluster) => void
   onCopyForAi?: (cluster: IssueCluster) => Promise<boolean>
   onClose: () => void
-  onAfterClose?: () => void
   onJumpToIssue: (cluster: IssueCluster) => void
 }
 
@@ -80,11 +79,10 @@ export function IssueSummaryDrawer({
   onWatchRegression,
   onCopyForAi,
   onClose,
-  onAfterClose,
   onJumpToIssue
 }: IssueSummaryDrawerProps): React.JSX.Element | null {
   const { locale, t } = useI18n()
-  const { copiedKey: copiedId, copy: copyFeedback, markCopied, clear: clearCopy } =
+  const { copiedKey: copiedId, copy: copyFeedback, markCopied } =
     useCopyFeedback<string>(1600)
   const [buildingAiId, setBuildingAiId] = useState<string | null>(null)
   const [expandedStacks, setExpandedStacks] = useState<Record<string, boolean>>({})
@@ -102,14 +100,6 @@ export function IssueSummaryDrawer({
       setOnlyNewFilter(false)
     }
   }, [baselineDiff])
-
-  const handleAfterClose = useCallback(() => {
-    setExpandedStacks({})
-    clearCopy()
-    setLevelFilter('ALL')
-    setOnlyNewFilter(false)
-    onAfterClose?.()
-  }, [clearCopy, onAfterClose])
 
   const copyText = (id: string, text: string): void => {
     void copyFeedback(id, text)
@@ -180,7 +170,6 @@ export function IssueSummaryDrawer({
       headerAlign="start"
       bodyClassName="flex-1 overflow-y-auto bg-[var(--vl-bg)] p-3"
       onClose={onClose}
-      onAfterClose={handleAfterClose}
       headerLeft={
         <>
           <div className="flex items-center gap-2">
@@ -542,7 +531,7 @@ export function IssueSummaryDrawer({
                     )}
                     {cluster.bizCode && (
                       <span
-                        className="shrink-0 rounded px-1.5 py-0.2 font-semibold"
+                        className="shrink-0 rounded px-1.5 py-0.5 font-semibold"
                         style={{
                           backgroundColor: 'var(--vl-erro-bg)',
                           color: 'var(--vl-erro)'

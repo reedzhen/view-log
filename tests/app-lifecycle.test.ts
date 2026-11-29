@@ -17,6 +17,13 @@ import { ProfileStore, type SecretCipher } from '../src/main/profileStore'
 import { SessionManager } from '../src/main/sessionManager'
 import { KnownHostsStore } from '../src/main/ssh/knownHosts'
 import { RemoteExecCancelledError, SSHConnection } from '../src/main/ssh/sshManager'
+import {
+  UpdateChecker,
+  compareSemver,
+  isNewerVersion,
+  isTrustedReleaseUrl,
+  summarizeReleaseNotes
+} from '../src/main/updateChecker'
 import { getThemeOption, normalizeThemeMode } from '../src/renderer/src/utils/themes'
 
 const tmpDirs: string[] = []
@@ -472,5 +479,204 @@ describe('version bumping and release artifact organization', () => {
     expect(normalizeThemeMode('invalid')).toBe('dark')
     expect(normalizeThemeMode('system')).toBe('system')
     expect(normalizeThemeMode('light')).toBe('light')
+  })
+
+  it('resolves macOS signing identity for local self-signed certs, env overrides, and CI ad-hoc fallback', async () => {
+    const modPath = pathToFileURL(path.resolve(process.cwd(), 'scripts/package-mac.mjs')).href
+    const {
+      DEFAULT_LOCAL_MAC_IDENTITY,
+      parseValidCodesignIdentities,
+      resolveMacSignOptions,
+      buildElectronBuilderMacArgs
+    } = (await import(modPath)) as {
+      DEFAULT_LOCAL_MAC_IDENTITY: string
+      parseValidCodesignIdentities: (output: string) => string[]
+      resolveMacSignOptions: (opts: {
+        env?: Record<string, string | undefined>
+        validIdentities?: string[]
+      }) => { identity: string; timestamp?: string; source: string }
+      buildElectronBuilderMacArgs: (
+        target: string,
+        signOptions: { identity: string; timestamp?: string }
+      ) => string[]
+    }
+
+    const parsed = parseValidCodesignIdentities(
+      [
+        '  1) 0123456789ABCDEF0123456789ABCDEF01234567 "ViewLog Local Dev"',
+        '  2) 0123456789ABCDEF0123456789ABCDEF01234567 "ViewLog Local Dev"',
+        '  3) FEDCBA9876543210FEDCBA9876543210FEDCBA98 "Developer ID Application: Reed Zhen (TEAM123456)"',
+        '     3 valid identities found'
+      ].join('\n')
+    )
+    expect(parsed).toEqual([
+      DEFAULT_LOCAL_MAC_IDENTITY,
+      'Developer ID Application: Reed Zhen (TEAM123456)'
+    ])
+
+    // Auto-selects local ViewLog cert outside CI with offline timestamp=none
+    const localOpt = resolveMacSignOptions({ env: {}, validIdentities: parsed })
+    expect(localOpt).toEqual({
+      identity: DEFAULT_LOCAL_MAC_IDENTITY,
+      timestamp: 'none',
+      source: 'local-cert'
+    })
+    expect(buildElectronBuilderMacArgs('dir', localOpt)).toEqual([
+      '--mac',
+      'dir',
+      '--arm64',
+      '--publish',
+      'never',
+      `-c.mac.identity=${DEFAULT_LOCAL_MAC_IDENTITY}`,
+      '-c.mac.timestamp=none'
+    ])
+
+    // Ignores unrelated certs and skips local auto-discovery on CI
+    expect(
+      resolveMacSignOptions({ env: {}, validIdentities: ['Other Dev Cert'] })
+    ).toEqual({ identity: '-', source: 'ad-hoc' })
+    expect(
+      resolveMacSignOptions({ env: { CI: 'true' }, validIdentities: parsed })
+    ).toEqual({ identity: '-', source: 'ad-hoc' })
+
+    // Explicit env overrides: ad-hoc "-", custom self-signed cert, and Apple Developer ID cert
+    expect(
+      resolveMacSignOptions({
+        env: { VIEWLOG_MAC_IDENTITY: '-' },
+        validIdentities: parsed
+      })
+    ).toEqual({ identity: '-', source: 'env' })
+    expect(
+      resolveMacSignOptions({
+        env: { VIEWLOG_MAC_IDENTITY: 'Custom Local Sign' },
+        validIdentities: parsed
+      })
+    ).toEqual({ identity: 'Custom Local Sign', timestamp: 'none', source: 'env' })
+    expect(
+      resolveMacSignOptions({
+        env: { CSC_NAME: 'Reed Zhen (TEAM123456)' },
+        validIdentities: parsed
+      })
+    ).toEqual({ identity: 'Reed Zhen (TEAM123456)', source: 'env' })
+
+    expect(buildElectronBuilderMacArgs('dmg', { identity: '-' })).toEqual([
+      '--mac',
+      'dmg',
+      '--arm64',
+      '--publish',
+      'never'
+    ])
+    expect(() => buildElectronBuilderMacArgs('zip', { identity: '-' })).toThrow(
+      /Unsupported macOS packaging target/
+    )
+  })
+
+  it('checks GitHub Releases updates with SemVer, trusted URLs, 24h cooldown, silent auto-errors, and dismiss persistence', async () => {
+    expect(compareSemver('v1.0.2', '1.0.1')).toBe(1)
+    expect(compareSemver('1.0.2-beta.1', '1.0.2')).toBe(-1)
+    expect(compareSemver('1.0.2-beta.2', '1.0.2-beta.10')).toBe(-1)
+    expect(isNewerVersion('v1.1.0', '1.0.9')).toBe(true)
+    expect(isNewerVersion('1.0.1', '1.0.1')).toBe(false)
+    expect(isNewerVersion('invalid', '1.0.1')).toBe(false)
+
+    expect(isTrustedReleaseUrl('https://github.com/reedzhen/view-log/releases/tag/v1.0.2')).toBe(
+      true
+    )
+    expect(isTrustedReleaseUrl('http://github.com/reedzhen/view-log/releases/tag/v1.0.2')).toBe(
+      false
+    )
+    expect(isTrustedReleaseUrl('https://evil.example/ViewLog.dmg')).toBe(false)
+
+    expect(summarizeReleaseNotes('line1\n\n\n\nline2  ', 50)).toBe('line1\n\nline2')
+
+    const dir = makeTmpDir()
+    const stateFile = path.join(dir, 'update-state.json')
+    let nowMs = Date.parse('2026-11-29T10:00:00.000Z')
+    let fetchCalls = 0
+    let nextResponse: () => Promise<Response> = async () =>
+      new Response(
+        JSON.stringify({
+          tag_name: 'v1.0.2',
+          html_url: 'https://github.com/reedzhen/view-log/releases/tag/v1.0.2',
+          body: '- Faster remote grep\n- macOS local signing',
+          published_at: '2026-11-29T09:00:00Z',
+          draft: false,
+          prerelease: false
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+
+    const mockFetch: typeof fetch = async () => {
+      fetchCalls++
+      return nextResponse()
+    }
+
+    const checker = new UpdateChecker({
+      filePath: stateFile,
+      currentVersion: '1.0.1',
+      fetchImpl: mockFetch,
+      now: () => nowMs
+    })
+
+    // 1. Auto check finds v1.0.2
+    const found = await checker.check({ manual: false })
+    expect(fetchCalls).toBe(1)
+    expect(found.status).toBe('available')
+    expect(found.latestVersion).toBe('1.0.2')
+    expect(found.releaseNotes).toContain('Faster remote grep')
+    expect(checker.getDownloadTargetUrl()).toBe(
+      'https://github.com/reedzhen/view-log/releases/tag/v1.0.2'
+    )
+
+    // 2. Within 24h cooldown, auto check does not hit network again
+    nowMs += 60 * 60 * 1000
+    await checker.check({ manual: false })
+    expect(fetchCalls).toBe(1)
+
+    // 3. Dismiss v1.0.2 persists across restarts
+    checker.dismissVersion('1.0.2')
+    expect(checker.getState().dismissedVersion).toBe('1.0.2')
+
+    const restarted = new UpdateChecker({
+      filePath: stateFile,
+      currentVersion: '1.0.1',
+      fetchImpl: mockFetch,
+      now: () => nowMs
+    })
+    expect(restarted.getState().status).toBe('available')
+    expect(restarted.getState().dismissedVersion).toBe('1.0.2')
+
+    // 4. After cooldown, background network failure fails silently without error field
+    nowMs += 25 * 60 * 60 * 1000
+    nextResponse = async () => {
+      throw new Error('ECONNREFUSED')
+    }
+    const silentFail = await restarted.check({ manual: false })
+    expect(fetchCalls).toBe(2)
+    expect(silentFail.status).toBe('available')
+    expect(silentFail.error).toBeUndefined()
+
+    // 5. Manual check surfaces localized error on failure
+    const manualFail = await restarted.check({ manual: true })
+    expect(fetchCalls).toBe(3)
+    expect(manualFail.status).toBe('error')
+    expect(manualFail.error).toBeTruthy()
+
+    // 6. Disabling autoCheck skips background checks
+    restarted.setAutoCheck(false)
+    nowMs += 25 * 60 * 60 * 1000
+    await restarted.check({ manual: false })
+    expect(fetchCalls).toBe(3)
+
+    // 7. Once upgraded to v1.0.2, stale cache & dismissedVersion are cleared on startup
+    const upgraded = new UpdateChecker({
+      filePath: stateFile,
+      currentVersion: '1.0.2',
+      fetchImpl: mockFetch,
+      now: () => nowMs
+    })
+    expect(upgraded.getState().status).toBe('idle')
+    expect(upgraded.getState().latestVersion).toBeUndefined()
+    expect(upgraded.getState().dismissedVersion).toBeUndefined()
   })
 })

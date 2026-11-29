@@ -225,19 +225,19 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
     // 4. Remote keyword search (Chinese + multi-line Stack preserved)
     const cnRes = await source.search({
       file: '2026-11-26.log',
-      query: '设备凭证无效'
+      query: '上传令牌无效'
     })
     expect(cnRes.entries).toHaveLength(1)
-    expect(cnRes.entries[0].traceId).toBe('1f0b95a02174eb186a33b6551f2a304b')
+    expect(cnRes.entries[0].traceId).toBe('11112222333344445555666677770001')
     expect(cnRes.entries[0].stackLines?.length).toBeGreaterThan(3)
 
     // 5. Remote search matching inside Stack frame
     const stackRes = await source.search({
       file: 'error-20261126.log',
-      query: 'mqtt_down.go:131'
+      query: 'dispatcher.go:131'
     })
     expect(stackRes.entries).toHaveLength(1)
-    expect(stackRes.entries[0].http?.path).toBe('/open/device/control')
+    expect(stackRes.entries[0].http?.path).toBe('/api/jobs/dispatch')
     expect(stackRes.entries[0].matchedLines?.[0]).toBeGreaterThan(stackRes.entries[0].startLine)
 
     // 6. Keyword starting with hyphen (ensures `-e` guards grep flags) & zero hits
@@ -249,7 +249,7 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
 
     // 7. Same-day cross-file TraceId lookup
     const traceRes = await source.traceSearch({
-      traceId: '1f0b95a02174eb186a33b6551f2a304b',
+      traceId: '11112222333344445555666677770001',
       date: '2026-11-26',
       files: ['2026-11-26.log', 'error-20261126.log']
     })
@@ -823,5 +823,35 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
     expect(sshLogfmtReport.errorCount).toBe(1)
     expect(sshLogfmtReport.warnCount).toBe(1)
     expect(sshLogfmtReport.clusters[0].affectedCtx).toContain('billing')
+
+    // 5. Remote symlink escape and unreadable file permissions must fail explicitly instead of leaking or returning empty
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-ssh-outside-'))
+    cleanups.push(() => fs.rmSync(outsideDir, { recursive: true, force: true }))
+    const outsideSecret = path.join(outsideDir, 'etc-shadow.log')
+    fs.writeFileSync(outsideSecret, '2026-11-27 12:00:00 [ERRO] secret-outside\n', 'utf8')
+    fs.symlinkSync(outsideSecret, path.join(logDir, 'symlink-20261127.log'))
+
+    const namesAfterSymlink = (await source.listFiles()).flatMap((g) => g.files.map((f) => f.name))
+    expect(namesAfterSymlink).not.toContain('symlink-20261127.log')
+    await expect(source.readChunk({ file: 'symlink-20261127.log' })).rejects.toThrow(/软链|symlink/i)
+    await expect(source.search({ file: 'symlink-20261127.log', query: 'secret' })).rejects.toThrow(
+      /软链|symlink/i
+    )
+
+    if (process.getuid?.() !== 0) {
+      const noReadPath = path.join(logDir, 'unreadable-20261127.log')
+      fs.writeFileSync(noReadPath, '2026-11-27 12:00:00 [ERRO] locked\n', 'utf8')
+      fs.chmodSync(noReadPath, 0o000)
+      cleanups.push(() => {
+        try {
+          fs.chmodSync(noReadPath, 0o644)
+        } catch {
+          // ignore
+        }
+      })
+      await expect(source.readChunk({ file: 'unreadable-20261127.log' })).rejects.toThrow(
+        /权限|Permission/i
+      )
+    }
   })
 })

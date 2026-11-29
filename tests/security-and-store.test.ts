@@ -29,7 +29,7 @@ afterEach(() => {
 describe('shell safety and path traversal protection', () => {
   it('safely quotes shell injection payloads and Chinese strings', () => {
     expect(shellQuote(`'; rm -rf / #`)).toBe(`''\\''; rm -rf / #'`)
-    expect(shellQuote('$(whoami) `id` 设备凭证无效')).toBe(`'$(whoami) \`id\` 设备凭证无效'`)
+    expect(shellQuote('$(whoami) `id` 上传令牌无效')).toBe(`'$(whoami) \`id\` 上传令牌无效'`)
     expect(() => shellQuote('bad\0null')).toThrow()
   })
 
@@ -48,11 +48,22 @@ describe('shell safety and path traversal protection', () => {
     expect(() => resolveSafeRemotePath('/var/log/myapp/service', 'a/../../secret.log')).toThrow()
   })
 
-  it('blocks local directory traversal', () => {
+  it('blocks local directory traversal and symlink escapes', () => {
     const base = makeTmpDir()
+    const outsideDir = makeTmpDir()
+    const outsideSecret = path.join(outsideDir, 'secret.log')
+    fs.writeFileSync(outsideSecret, 'top-secret\n', 'utf8')
+
     expect(resolveSafeLocalPath(base, '2026-11-26.log')).toBe(path.join(base, '2026-11-26.log'))
     expect(() => resolveSafeLocalPath(base, '../outside.log')).toThrow()
     expect(() => resolveSafeLocalPath(base, '/etc/passwd')).toThrow()
+
+    if (process.platform !== 'win32') {
+      fs.symlinkSync(outsideSecret, path.join(base, 'linked-secret.log'))
+      fs.symlinkSync(outsideDir, path.join(base, 'linked-dir'))
+      expect(() => resolveSafeLocalPath(base, 'linked-secret.log')).toThrow(/软链|symlink/i)
+      expect(() => resolveSafeLocalPath(base, 'linked-dir/secret.log')).toThrow(/软链|symlink/i)
+    }
   })
 })
 
@@ -126,7 +137,35 @@ describe('ProfileStore with encrypted secret storage', () => {
     expect(updated.hasSavedPassword).toBe(true)
     expect(store.getPassword(updated.id)).toBe('SuperSecretPassword!99')
 
-    // Disabling rememberPassword clears stored secret
+    // Switching authType from password to privateKey without a passphrase must NOT reuse old login password
+    const switchedToKey = store.save({
+      id: saved.id,
+      name: 'Production API KeyAuth',
+      mode: 'ssh',
+      host: '10.1.2.3',
+      port: 22,
+      username: 'ops',
+      authType: 'privateKey',
+      privateKeyPath: '~/.ssh/id_ed25519',
+      logDir: '/var/log/myapp/service',
+      rememberPassword: true
+    })
+    expect(switchedToKey.hasSavedPassword).toBe(false)
+    expect(store.getPassword(switchedToKey.id)).toBeUndefined()
+
+    // Re-save password and verify disabling rememberPassword clears stored secret
+    store.save({
+      id: saved.id,
+      name: 'Production API ReSave',
+      mode: 'ssh',
+      host: '10.1.2.3',
+      port: 22,
+      username: 'ops',
+      authType: 'password',
+      password: 'SuperSecretPassword!99',
+      logDir: '/var/log/myapp/service',
+      rememberPassword: true
+    })
     const cleared = store.save({
       id: saved.id,
       name: 'Production API NoSave',

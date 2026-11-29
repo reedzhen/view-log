@@ -327,6 +327,7 @@ export function WelcomeScreen({
                     }}
                     onKeyDown={(e) => {
                       if (
+                        e.target === e.currentTarget &&
                         (e.key === 'Enter' || e.key === ' ') &&
                         !quickConnectingId &&
                         !deleting &&

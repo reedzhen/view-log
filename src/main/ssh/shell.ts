@@ -1,3 +1,4 @@
+import fs from 'fs'
 import path from 'path'
 import { pickLocaleText } from '../../shared/locale'
 
@@ -73,8 +74,26 @@ export function resolveSafeRemotePath(baseDir: string, relativePath: string): st
   return resolved
 }
 
+function tryRealpathSync(target: string): string | null {
+  try {
+    return fs.realpathSync(target)
+  } catch {
+    return null
+  }
+}
+
+function lstatExistsSync(target: string): boolean {
+  try {
+    fs.lstatSync(target)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /**
- * Safely resolve a relative file path inside a local base directory.
+ * Safely resolve a relative file path inside a local base directory,
+ * blocking `..` traversal, absolute overrides, null bytes, and symlinks escaping `baseDir`.
  */
 export function resolveSafeLocalPath(baseDir: string, relativePath: string): string {
   const cleanBase = path.resolve(baseDir)
@@ -91,6 +110,27 @@ export function resolveSafeLocalPath(baseDir: string, relativePath: string): str
         'Target file is outside the configured log directory'
       )
     )
+  }
+  const realBase = tryRealpathSync(cleanBase)
+  if (realBase) {
+    let cur = resolved
+    while (cur !== cleanBase && !lstatExistsSync(cur)) {
+      const parent = path.dirname(cur)
+      if (parent === cur) break
+      cur = parent
+    }
+    if (cur !== cleanBase) {
+      const realCur = tryRealpathSync(cur)
+      const realRel = realCur ? path.relative(realBase, realCur) : '..'
+      if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
+        throw new Error(
+          pickLocaleText(
+            '检测到软链越界访问，已拦截',
+            'Symlink escape outside configured log directory blocked'
+          )
+        )
+      }
+    }
   }
   return resolved
 }

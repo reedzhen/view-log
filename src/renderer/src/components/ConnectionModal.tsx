@@ -12,11 +12,12 @@ import {
 import {
   isCancelledIpcError,
   type ConnectionMode,
+  type ConnectionStatus,
   type ServerProfile,
   type SshConfigHostEntry,
   type TestConnectionResult
 } from '../../../shared/types'
-import { useAnimatedPresence } from '../hooks/useAnimatedPresence'
+import { useAnimatedPresence, usePopoverDismiss } from '../hooks/useAnimatedPresence'
 import { useI18n } from '../i18n'
 import { cleanIpcError } from '../utils/format'
 import {
@@ -49,7 +50,7 @@ interface ConnectionModalProps {
   onClose: () => void
   onProfilesChanged: () => Promise<void>
   onProfileSaved?: (saved: ServerProfile) => void
-  onConnected: () => Promise<void>
+  onConnected: (status: ConnectionStatus) => Promise<void>
 }
 
 export function ConnectionModal({
@@ -146,27 +147,7 @@ export function ConnectionModal({
     }
   }, [open, focusSection, initialProfileId, initialIntent])
 
-  useEffect(() => {
-    if (!sshConfigMenuOpen) return
-    const onDocMouseDown = (e: MouseEvent): void => {
-      if (sshConfigMenuRef.current && !sshConfigMenuRef.current.contains(e.target as Node)) {
-        setSshConfigMenuOpen(false)
-      }
-    }
-    const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopImmediatePropagation()
-        setSshConfigMenuOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', onDocMouseDown)
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => {
-      document.removeEventListener('mousedown', onDocMouseDown)
-      window.removeEventListener('keydown', onKeyDown, true)
-    }
-  }, [sshConfigMenuOpen])
+  usePopoverDismiss(sshConfigMenuOpen, [sshConfigMenuRef], () => setSshConfigMenuOpen(false))
 
   useEffect(() => {
     if (!mounted || !open || focusSection !== 'ide') return
@@ -249,8 +230,8 @@ export function ConnectionModal({
     let saved: ServerProfile | undefined
     try {
       saved = await saveAndSyncForm()
-      await window.viewLog.connect(buildConnectInput(overrideTrust, saved))
-      await onConnected()
+      const nextStatus = await window.viewLog.connect(buildConnectInput(overrideTrust, saved))
+      await onConnected(nextStatus)
       onClose()
     } catch (err) {
       if (isCancelledIpcError(err)) return
@@ -260,7 +241,11 @@ export function ConnectionModal({
         msg.includes('主机指纹发生变化') ||
         msg.toLowerCase().includes('host key fingerprint changed')
       ) {
-        setTestResult(await window.viewLog.testConnection(buildConnectInput(overrideTrust, saved)))
+        const mismatchRes = await window.viewLog.testConnection(
+          buildConnectInput(overrideTrust, saved)
+        )
+        setTestResult(mismatchRes)
+        if (mismatchRes.hostKeyMismatch) setErrorMsg(null)
       }
     } finally {
       setConnecting(false)

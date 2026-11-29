@@ -20,16 +20,8 @@ export interface SSHJumpHostOptions {
   trustHostFingerprint?: string
 }
 
-interface SSHConnectionOptions {
-  host: string
-  port: number
-  username: string
-  authType?: AuthType
-  password?: string
-  privateKeyPath?: string
-  passphrase?: string
+interface SSHConnectionOptions extends SSHJumpHostOptions {
   jumpHost?: SSHJumpHostOptions
-  trustHostFingerprint?: string
   readyTimeoutMs?: number
 }
 
@@ -111,6 +103,40 @@ function formatSshConnectError(err: Error, host: string, port: number, isJump = 
   return p ? new Error(`${p}${msg}`) : err
 }
 
+function destroyClient(client: Client | null): void {
+  if (!client) return
+  try {
+    client.end()
+  } catch {
+    // ignore
+  }
+  try {
+    client.destroy()
+  } catch {
+    // ignore
+  }
+}
+
+function destroyChannel(stream: ClientChannel | null, destroy = true): void {
+  if (!stream) return
+  try {
+    stream.signal?.('TERM')
+  } catch {
+    // ignore
+  }
+  try {
+    stream.end()
+  } catch {
+    // ignore
+  }
+  try {
+    stream.close()
+    if (destroy) stream.destroy()
+  } catch {
+    // ignore
+  }
+}
+
 export class SSHConnection {
   private client: Client | null = null
   private jumpClient: Client | null = null
@@ -135,16 +161,7 @@ export class SSHConnection {
   }
 
   private buildConnectConfig(
-    opts: {
-      host: string
-      port: number
-      username: string
-      authType?: AuthType
-      password?: string
-      privateKeyPath?: string
-      passphrase?: string
-      trustHostFingerprint?: string
-    },
+    opts: SSHJumpHostOptions,
     isJump: boolean,
     onHostKeyError: (err: HostKeyMismatchError) => void,
     onFingerprint?: (fp: string) => void
@@ -191,16 +208,7 @@ export class SSHConnection {
   }
 
   private connectClient(
-    opts: {
-      host: string
-      port: number
-      username: string
-      authType?: AuthType
-      password?: string
-      privateKeyPath?: string
-      passphrase?: string
-      trustHostFingerprint?: string
-    },
+    opts: SSHJumpHostOptions,
     isJump: boolean,
     sock?: ClientChannel,
     onFingerprint?: (fp: string) => void
@@ -229,24 +237,11 @@ export class SSHConnection {
       const client = new Client()
       let settled = false
 
-      const forceDestroyClient = (): void => {
-        try {
-          client.end()
-        } catch {
-          // ignore
-        }
-        try {
-          client.destroy()
-        } catch {
-          // ignore
-        }
-      }
-
       const finishReject = (err: Error): void => {
         if (settled) return
         settled = true
         this.pendingConnectCancels.delete(abortPending)
-        forceDestroyClient()
+        destroyClient(client)
         reject(err)
       }
 
@@ -352,12 +347,7 @@ export class SSHConnection {
             this.client = null
           }
           if (createdJump && this.jumpClient === createdJump) {
-            try {
-              createdJump.end()
-              createdJump.destroy()
-            } catch {
-              // ignore
-            }
+            destroyClient(createdJump)
             this.jumpClient = null
           }
         })
@@ -378,22 +368,8 @@ export class SSHConnection {
         this.connected = true
       } catch (err) {
         this.connected = false
-        if (targetClient) {
-          try {
-            targetClient.end()
-            targetClient.destroy()
-          } catch {
-            // ignore
-          }
-        }
-        if (createdJump) {
-          try {
-            createdJump.end()
-            createdJump.destroy()
-          } catch {
-            // ignore
-          }
-        }
+        destroyClient(targetClient)
+        destroyClient(createdJump)
         throw err
       }
     })().finally(() => {
@@ -463,14 +439,7 @@ export class SSHConnection {
       let activeStream: ClientChannel | null = null
 
       const terminateStream = (): void => {
-        if (!activeStream) return
-        try {
-          activeStream.signal?.('TERM')
-          activeStream.close()
-          activeStream.destroy()
-        } catch {
-          // ignore
-        }
+        destroyChannel(activeStream)
       }
 
       const cancelExec = (reason: RemoteCancelReason = 'superseded'): void => {
@@ -525,13 +494,7 @@ export class SSHConnection {
         }
 
         if (finished) {
-          try {
-            stream.signal?.('TERM')
-            stream.close()
-            stream.destroy()
-          } catch {
-            // ignore
-          }
+          destroyChannel(stream)
           return
         }
 
@@ -621,11 +584,31 @@ export class SSHConnection {
       onClose?: () => void
     }
   ): Promise<StreamHandle> {
+    const gen = this.closeGeneration
     const client = await this.ensureConnected()
+    if (gen !== this.closeGeneration) {
+      throw new RemoteExecCancelledError('closed')
+    }
+
     return new Promise<StreamHandle>((resolve, reject) => {
+      let aborted = false
+      const cancelPending = (reason: RemoteCancelReason = 'closed'): void => {
+        if (aborted) return
+        aborted = true
+        this.activeExecCancels.delete(cancelPending)
+        reject(new RemoteExecCancelledError(reason))
+      }
+      this.activeExecCancels.add(cancelPending)
+
       client.exec(command, (err, stream) => {
+        this.activeExecCancels.delete(cancelPending)
         if (err) {
-          reject(err)
+          if (!aborted) reject(err)
+          return
+        }
+        if (aborted || gen !== this.closeGeneration) {
+          destroyChannel(stream)
+          if (!aborted) reject(new RemoteExecCancelledError('closed'))
           return
         }
         this.activeStreams.add(stream)
@@ -637,17 +620,7 @@ export class SSHConnection {
           if (closed) return
           closed = true
           this.activeStreams.delete(stream)
-          try {
-            stream.signal?.('TERM')
-          } catch {
-            // ignore
-          }
-          try {
-            stream.end()
-            stream.close()
-          } catch {
-            // ignore
-          }
+          destroyChannel(stream, false)
         }
 
         stream.on('data', (chunk: Buffer) => {
@@ -723,33 +696,13 @@ export class SSHConnection {
     }
     this.activeExecCancels.clear()
     for (const stream of this.activeStreams) {
-      try {
-        stream.signal?.('TERM')
-        stream.close()
-        stream.destroy()
-      } catch {
-        // ignore
-      }
+      destroyChannel(stream)
     }
     this.activeStreams.clear()
     this.connected = false
-    if (this.client) {
-      try {
-        this.client.end()
-        this.client.destroy()
-      } catch {
-        // ignore
-      }
-      this.client = null
-    }
-    if (this.jumpClient) {
-      try {
-        this.jumpClient.end()
-        this.jumpClient.destroy()
-      } catch {
-        // ignore
-      }
-      this.jumpClient = null
-    }
+    destroyClient(this.client)
+    this.client = null
+    destroyClient(this.jumpClient)
+    this.jumpClient = null
   }
 }

@@ -5,13 +5,13 @@ import { describe, expect, it } from 'vitest'
 import { LocalLogSource } from '../src/main/logsource/localSource'
 import {
   analyzeLogEntries,
-  desensitizeText,
-  extractPrimaryCodeLocation,
   normalizeHttpPathForCluster,
   stripHttpQuery
 } from '../src/main/parser/issueAnalyzer'
 import { parseRawText } from '../src/main/parser/logParser'
+import { extractPrimaryCodeLocation } from '../src/shared/codeLocation'
 import {
+  desensitizeText,
   getClusterMaskedText,
   getClusterRawText,
   getReportMaskedText,
@@ -19,52 +19,79 @@ import {
 } from '../src/shared/logEntry'
 
 describe('issue analyzer & desensitizer', () => {
-  it('masks sensitive keys, tokens, phones, and public IPs', () => {
+  it('masks sensitive keys, JSON secrets, tokens, phones, and public IPs', () => {
     const raw =
-      'error sn:DEV2026000001 deviceKey:1378567266d222b4cf7dc1e0a11e8323 phone=13812345678 ip=198.51.100.45 Signature=abc123&OSSAccessKeyId=LTAI5t8Rk'
+      'error sn:NODE2026000001 deviceKey:deadbeef00112233445566778899aabb phone=13812345678 ip=198.51.100.45 Signature=abc123&OSSAccessKeyId=LTAI5t8Rk {"password":"myJsonPassword!","access_token":"tok_live_999","Authorization":"Bearer eyJhbGciOiJIUzI1NiJ9.aaa.bbb"}'
     const clean = desensitizeText(raw)
-    expect(clean).not.toContain('1378567266d222b4cf7dc1e0a11e8323')
+    expect(clean).not.toContain('deadbeef00112233445566778899aabb')
     expect(clean).not.toContain('13812345678')
     expect(clean).not.toContain('198.51.100.45')
     expect(clean).not.toContain('LTAI5t8Rk')
+    expect(clean).not.toContain('myJsonPassword!')
+    expect(clean).not.toContain('tok_live_999')
+    expect(clean).not.toContain('eyJhbGciOiJIUzI1NiJ9')
     expect(clean).toContain('deviceKey=<REDACTED>')
+    expect(clean).toContain('"password":"<REDACTED>"')
+    expect(clean).toContain('"access_token":"<REDACTED>"')
     expect(clean).toContain('138****5678')
     expect(clean).toContain('198.51.*.*')
   })
 
-  it('extracts business code file:line while skipping middleware boilerplate', () => {
+  it('extracts business code file:line while skipping middleware boilerplate and supporting PHP frames', () => {
     const loc = extractPrimaryCodeLocation([
       'Stack:',
       '1. myapp/internal/middleware.Response',
       '   /workspace/myapp/internal/middleware/response.go:25',
-      '2. myapp/internal/logic/mqtt.parseControlAckResult',
-      '   /workspace/myapp/internal/logic/mqtt/mqtt_down.go:131'
+      '2. myapp/internal/logic/queue.parseAckResult',
+      '   /workspace/myapp/internal/logic/queue/dispatcher.go:131'
     ])
-    expect(loc).toBe('internal/logic/mqtt/mqtt_down.go:131')
+    expect(loc).toBe('internal/logic/queue/dispatcher.go:131')
+
+    const phpLoc = extractPrimaryCodeLocation([
+      '#0 /var/www/html/vendor/laravel/framework/Pipeline.php(128): Closure()',
+      '#1 /var/www/html/app/Services/OrderService.php(42): App\\Services\\OrderService->charge()'
+    ])
+    expect(phpLoc).toBe('app/Services/OrderService.php:42')
+
+    // Cross-midnight cluster preserves chronological firstSeen / lastSeen
+    const midnightEntries = parseRawText(
+      [
+        '2026-11-26T23:59:58.100+08:00 [ERRO] Redis timeout order=101',
+        '2026-11-27T00:00:02.500+08:00 [ERRO] Redis timeout order=102'
+      ].join('\n'),
+      'app.log',
+      1
+    )
+    const midnightReport = analyzeLogEntries('app.log', midnightEntries, {
+      truncated: false,
+      durationMs: 1
+    })
+    expect(midnightReport.clusters[0].firstSeen).toBe('23:59:58.100')
+    expect(midnightReport.clusters[0].lastSeen).toBe('00:00:02.500')
   })
 
   it('clusters repeated errors and exports pure original raw and masked logs', () => {
     const firstRawEntry = [
-      '2026-11-26T08:42:14.202+08:00 {aaaa1111bbbb2222cccc3333dddd4444} 200 "POST https api.example.com /api/auth/mini-phone-login HTTP/1.1" 751812.439, 198.51.100.45, "", "", 1008, "该手机号未开通员工账号，请联系管理员", ""',
+      '2026-11-26T08:42:14.202+08:00 {aaaa1111bbbb2222cccc3333dddd4444} 200 "POST https api.example.com /api/auth/sms-login HTTP/1.1" 751812.439, 198.51.100.45, "", "", 1008, "账号未激活，请联系管理员", ""',
       'Stack:',
-      '1. 该手机号未开通员工账号，请联系管理员',
-      '   1). myapp/internal/logic/staff.(*sStaffAuth).PhoneLogin',
-      '       /workspace/myapp/internal/logic/staff/staff_auth.go:193'
+      '1. 账号未激活，请联系管理员',
+      '   1). myapp/internal/logic/account.(*AuthService).SmsLogin',
+      '       /workspace/myapp/internal/logic/account/auth.go:193'
     ].join('\n')
     const thirdRawEntry = [
-      '2026-11-26T09:29:24.218+08:00 [ERRO] {1f0b95a02174eb186a33b6551f2a304b} 设备上传图片失败 error:设备凭证无效 sn:DEV2026000001 deviceKey:secret_real_key_123456',
+      '2026-11-26T09:29:24.218+08:00 [ERRO] {11112222333344445555666677770001} 媒体文件上传失败 error:上传令牌无效 sn:NODE2026000001 deviceKey:secret_real_key_123456',
       'Stack:',
-      '1. myapp/internal/controller/open.(*DeviceController).UploadFile',
-      '   /workspace/myapp/internal/controller/open/device.go:58'
+      '1. myapp/internal/controller/media.(*MediaController).UploadFile',
+      '   /workspace/myapp/internal/controller/media/upload.go:58'
     ].join('\n')
     const raw = [
       firstRawEntry,
       '',
-      '2026-11-26T08:45:25.791+08:00 {bbbb1111bbbb2222cccc3333dddd4444} 200 "POST https api.example.com /api/auth/mini-phone-login HTTP/1.1" 437741.193, 198.51.100.46, "", "", 1008, "该手机号未开通员工账号，请联系管理员", ""',
+      '2026-11-26T08:45:25.791+08:00 {bbbb1111bbbb2222cccc3333dddd4444} 200 "POST https api.example.com /api/auth/sms-login HTTP/1.1" 437741.193, 198.51.100.46, "", "", 1008, "账号未激活，请联系管理员", ""',
       'Stack:',
-      '1. 该手机号未开通员工账号，请联系管理员',
-      '   1). myapp/internal/logic/staff.(*sStaffAuth).PhoneLogin',
-      '       /workspace/myapp/internal/logic/staff/staff_auth.go:193',
+      '1. 账号未激活，请联系管理员',
+      '   1). myapp/internal/logic/account.(*AuthService).SmsLogin',
+      '       /workspace/myapp/internal/logic/account/auth.go:193',
       '',
       thirdRawEntry
     ].join('\n')
@@ -79,8 +106,8 @@ describe('issue analyzer & desensitizer', () => {
     expect(report.errorCount).toBe(3)
     expect(report.clusterCount).toBe(2)
     expect(report.clusters[0].count).toBe(2)
-    expect(report.clusters[0].codeLocation).toBe('internal/logic/staff/staff_auth.go:193')
-    expect(report.clusters[1].affectedCtx).toEqual(['DEV2026000001'])
+    expect(report.clusters[0].codeLocation).toBe('internal/logic/account/auth.go:193')
+    expect(report.clusters[1].affectedCtx).toEqual(['NODE2026000001'])
 
     // IPC payload omits precomputed duplicate text blobs
     expect('rawText' in report.clusters[0]).toBe(false)
@@ -118,7 +145,7 @@ describe('issue analyzer & desensitizer', () => {
       const report = await source.analyzeFile({ file: 'error-20261126.log' })
       expect(report.errorCount).toBe(3)
       expect(report.clusterCount).toBe(3)
-      expect(report.clusters.some((c) => c.codeLocation === 'internal/logic/mqtt/mqtt_down.go:131')).toBe(
+      expect(report.clusters.some((c) => c.codeLocation === 'internal/logic/queue/dispatcher.go:131')).toBe(
         true
       )
       const fullRaw = getReportRawText(report)
@@ -133,33 +160,33 @@ describe('issue analyzer & desensitizer', () => {
   })
 
   it('clusters same HTTP endpoint across query params, 3/4-digit IDs, float latency, and empty bizMessage', () => {
-    expect(stripHttpQuery('/api/module-config/info?placeId=1061&moduleCode=ai_ticket')).toBe(
-      '/api/module-config/info'
+    expect(stripHttpQuery('/api/feature-flags/info?tenantId=1061&moduleCode=checkout')).toBe(
+      '/api/feature-flags/info'
     )
     expect(normalizeHttpPathForCluster('/api/orders/12345/items/99?tab=1')).toBe(
       '/api/orders/:id/items/:id'
     )
 
     const raw1 = [
-      '2026-11-21T02:12:16.842+08:00 {aaaa1111bbbb2222cccc3333dddd0001} 200 "GET https api.example.com /api/module-config/info?placeId=1061&moduleCode=ai_ticket&configKey=ai_robot_url HTTP/1.1" 12345.638, 198.51.100.11, "https://servicewechat.com/app", "", -1, "", ""',
+      '2026-11-21T02:12:16.842+08:00 {aaaa1111bbbb2222cccc3333dddd0001} 200 "GET https api.example.com /api/feature-flags/info?tenantId=1061&moduleCode=checkout&configKey=webhook_url HTTP/1.1" 12345.638, 198.51.100.11, "https://example.com/client", "", -1, "", ""',
       'Stack:',
-      '1. module config not found',
-      '   1). myapp/internal/logic/hotel_module.(*sModuleConfig).Info',
-      '       /workspace/myapp/internal/logic/hotel_module/module_config.go:69'
+      '1. feature flag not found',
+      '   1). myapp/internal/logic/feature_flags.(*FlagService).Info',
+      '       /workspace/myapp/internal/logic/feature_flags/flag_service.go:69'
     ].join('\n')
     const raw2 = [
-      '2026-11-21T02:26:24.916+08:00 {aaaa1111bbbb2222cccc3333dddd0002} 200 "GET https api.example.com /api/module-config/info?placeId=574&moduleCode=ai_ticket&configKey=ai_robot_url HTTP/1.1" 98765.758, 198.51.100.22, "https://servicewechat.com/app", "", -1, "", ""',
+      '2026-11-21T02:26:24.916+08:00 {aaaa1111bbbb2222cccc3333dddd0002} 200 "GET https api.example.com /api/feature-flags/info?tenantId=574&moduleCode=checkout&configKey=webhook_url HTTP/1.1" 98765.758, 198.51.100.22, "https://example.com/client", "", -1, "", ""',
       'Stack:',
-      '1. module config not found',
-      '   1). myapp/internal/logic/hotel_module.(*sModuleConfig).Info',
-      '       /workspace/myapp/internal/logic/hotel_module/module_config.go:69'
+      '1. feature flag not found',
+      '   1). myapp/internal/logic/feature_flags.(*FlagService).Info',
+      '       /workspace/myapp/internal/logic/feature_flags/flag_service.go:69'
     ].join('\n')
     const raw3 = [
-      '2026-11-21T02:37:37.665+08:00 {aaaa1111bbbb2222cccc3333dddd0003} 200 "GET https api.example.com /api/module-config/info?placeId=776&moduleCode=ai_ticket&configKey=ai_robot_url HTTP/1.1" 33333.341, 198.51.100.33, "https://servicewechat.com/app", "", -1, "", ""',
+      '2026-11-21T02:37:37.665+08:00 {aaaa1111bbbb2222cccc3333dddd0003} 200 "GET https api.example.com /api/feature-flags/info?tenantId=776&moduleCode=checkout&configKey=webhook_url HTTP/1.1" 33333.341, 198.51.100.33, "https://example.com/client", "", -1, "", ""',
       'Stack:',
-      '1. module config not found',
-      '   1). myapp/internal/logic/hotel_module.(*sModuleConfig).Info',
-      '       /workspace/myapp/internal/logic/hotel_module/module_config.go:69'
+      '1. feature flag not found',
+      '   1). myapp/internal/logic/feature_flags.(*FlagService).Info',
+      '       /workspace/myapp/internal/logic/feature_flags/flag_service.go:69'
     ].join('\n')
     const pathParam1 =
       '2026-11-21T03:00:01.000+08:00 {bbbb1111bbbb2222cccc3333dddd0001} 500 "POST https api.example.com /api/orders/1001/cancel HTTP/1.1" 42.100, 198.51.100.44, "", "", -1, "", ""'
@@ -179,8 +206,8 @@ describe('issue analyzer & desensitizer', () => {
 
     const configCluster = report.clusters[0]
     expect(configCluster.count).toBe(3)
-    expect(configCluster.httpEndpoint).toBe('GET /api/module-config/info')
-    expect(configCluster.title).toBe('module config not found')
+    expect(configCluster.httpEndpoint).toBe('GET /api/feature-flags/info')
+    expect(configCluster.title).toBe('feature flag not found')
     expect(configCluster.title).not.toContain('<num>')
     expect(configCluster.title).not.toContain('<ip>')
     expect(configCluster.firstSeen).toBe('02:12:16.842')

@@ -12,32 +12,34 @@ interface RawHostBlock {
   proxyJump?: string
 }
 
+function getDefaultSshUser(): string {
+  try {
+    return os.userInfo().username || 'root'
+  } catch {
+    return 'root'
+  }
+}
+
 export function expandTilde(inputPath: string, homeDir = os.homedir()): string {
   const trimmed = inputPath.trim().replace(/^["']|["']$/g, '')
   if (trimmed === '~') return homeDir
-  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
-    const rest = trimmed.slice(2).replace(/\\/g, '/')
+  const m = /^(?:~|%USERPROFILE%)[/\\](.*)$/i.exec(trimmed)
+  if (m) {
+    const segs = m[1].replace(/\\/g, '/').split('/')
     return /^[A-Za-z]:\\/.test(homeDir)
-      ? path.win32.join(homeDir, ...rest.split('/'))
-      : path.join(homeDir, ...rest.split('/'))
-  }
-  if (/^%USERPROFILE%[/\\]/i.test(trimmed)) {
-    const rest = trimmed.slice('%USERPROFILE%'.length + 1).replace(/\\/g, '/')
-    return /^[A-Za-z]:\\/.test(homeDir)
-      ? path.win32.join(homeDir, ...rest.split('/'))
-      : path.join(homeDir, ...rest.split('/'))
+      ? path.win32.join(homeDir, ...segs)
+      : path.join(homeDir, ...segs)
   }
   return trimmed
 }
 
 function parseProxyJumpSpec(
   spec: string,
-  aliasMap: Map<string, SshConfigHostEntry>
+  aliasMap: Map<string, SshConfigHostEntry>,
+  defaultUser: string
 ): SshConfigHostEntry['resolvedJumpHost'] | undefined {
   // Support single or first hop in comma-separated ProxyJump (e.g. "bastion" or "ops@1.2.3.4:2222")
-  const firstHop = spec
-    .split(',')[0]
-    ?.trim()
+  const firstHop = spec.split(',')[0]?.trim()
   if (!firstHop || firstHop.toLowerCase() === 'none') return undefined
 
   const aliased = aliasMap.get(firstHop)
@@ -50,7 +52,7 @@ function parseProxyJumpSpec(
     }
   }
 
-  // Parse [user@]host[:port]
+  // Parse [user@]host[:port] (including bracketed IPv6 like `[::1]:2222`)
   let user = ''
   let rest = firstHop
   const atIdx = rest.indexOf('@')
@@ -61,12 +63,27 @@ function parseProxyJumpSpec(
 
   let host = rest
   let port = 22
-  const colonIdx = rest.lastIndexOf(':')
-  if (colonIdx !== -1 && !rest.includes(']')) {
-    const maybePort = Number(rest.slice(colonIdx + 1))
-    if (Number.isInteger(maybePort) && maybePort > 0 && maybePort <= 65535) {
-      host = rest.slice(0, colonIdx)
-      port = maybePort
+  let explicitPort = false
+  const ipv6Bracket = /^\[([^\]]+)\](?::(\d+))?$/.exec(rest)
+  if (ipv6Bracket) {
+    host = ipv6Bracket[1]
+    if (ipv6Bracket[2]) {
+      const p = Number(ipv6Bracket[2])
+      if (Number.isInteger(p) && p > 0 && p <= 65535) {
+        port = p
+        explicitPort = true
+      }
+    }
+  } else {
+    const firstColon = rest.indexOf(':')
+    const lastColon = rest.lastIndexOf(':')
+    if (firstColon !== -1 && firstColon === lastColon) {
+      const maybePort = Number(rest.slice(lastColon + 1))
+      if (Number.isInteger(maybePort) && maybePort > 0 && maybePort <= 65535) {
+        host = rest.slice(0, lastColon)
+        port = maybePort
+        explicitPort = true
+      }
     }
   }
 
@@ -75,7 +92,7 @@ function parseProxyJumpSpec(
   if (hostAliased) {
     return {
       host: hostAliased.host,
-      port: colonIdx !== -1 ? port : hostAliased.port,
+      port: explicitPort ? port : hostAliased.port,
       username: user || hostAliased.username,
       identityFile: hostAliased.identityFile
     }
@@ -84,7 +101,7 @@ function parseProxyJumpSpec(
   return {
     host,
     port,
-    username: user || os.userInfo().username || 'root'
+    username: user || defaultUser
   }
 }
 
@@ -95,14 +112,14 @@ function parseProxyJumpSpec(
 export function parseSshConfigText(
   text: string,
   homeDir = os.homedir(),
-  defaultUser = os.userInfo().username || 'root'
+  defaultUser = getDefaultSshUser()
 ): SshConfigHostEntry[] {
   const blocks: RawHostBlock[] = []
   let current: RawHostBlock | null = null
   let globalDefaults: Omit<RawHostBlock, 'patterns'> = {}
 
   for (const rawLine of text.split(/\r?\n/)) {
-    const noComment = rawLine.replace(/#.*$/, '').trim()
+    const noComment = rawLine.replace(/(?:^|\s)#.*$/, '').trim()
     if (!noComment) continue
 
     const match = /^([A-Za-z][A-Za-z0-9]*)(?:\s*=\s*|\s+)(.+)$/.exec(noComment)
@@ -195,7 +212,7 @@ export function parseSshConfigText(
 
   for (const entry of entries) {
     if (entry.proxyJump) {
-      entry.resolvedJumpHost = parseProxyJumpSpec(entry.proxyJump, aliasMap)
+      entry.resolvedJumpHost = parseProxyJumpSpec(entry.proxyJump, aliasMap, defaultUser)
     }
   }
 

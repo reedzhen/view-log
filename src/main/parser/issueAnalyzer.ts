@@ -1,9 +1,7 @@
 import { extractPrimaryCodeLocation } from '../../shared/codeLocation'
 import { pickLocaleText, type Locale } from '../../shared/locale'
-import { desensitizeText, getEntryRawText } from '../../shared/logEntry'
+import { getEntryRawText } from '../../shared/logEntry'
 import type { AnalyzeSampleMode, FileIssueReport, IssueCluster, LogEntry } from '../../shared/types'
-
-export { desensitizeText, extractPrimaryCodeLocation }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const HEX_ID_RE = /^[0-9a-f]{16,64}$/i
@@ -300,23 +298,13 @@ export function analyzeLogEntries(
   let errorCount = 0
   let warnCount = 0
 
-  interface Accumulator {
-    id: string
-    level: 'ERRO' | 'WARN'
-    count: number
-    title: string
-    detail?: string
-    httpEndpoint?: string
-    bizCode?: string
-    codeLocation?: string
-    firstSeen: string
-    lastSeen: string
-    ctxSet: Set<string>
-    searchKeyword: string
-    sampleEntry: LogEntry
+  interface ClusterEntry {
+    cluster: IssueCluster
+    firstSortTime: string
+    lastSortTime: string
   }
 
-  const map = new Map<string, Accumulator>()
+  const map = new Map<string, ClusterEntry>()
 
   for (const entry of entries) {
     if (entry.level !== 'ERRO' && entry.level !== 'WARN') continue
@@ -350,64 +338,60 @@ export function analyzeLogEntries(
     const existing = map.get(key)
     const ctxVal = extractCtx(entry, leadingCtx)
     const timeVal = entry.displayTime || entry.timestamp
+    const sortTime = entry.timestamp || timeVal
 
     if (existing) {
-      existing.count++
+      const c = existing.cluster
+      c.count++
       if (timeVal) {
-        if (!existing.firstSeen || timeVal < existing.firstSeen) existing.firstSeen = timeVal
-        if (!existing.lastSeen || timeVal > existing.lastSeen) existing.lastSeen = timeVal
+        if (!existing.firstSortTime || sortTime < existing.firstSortTime) {
+          existing.firstSortTime = sortTime
+          c.firstSeen = timeVal
+        }
+        if (!existing.lastSortTime || sortTime > existing.lastSortTime) {
+          existing.lastSortTime = sortTime
+          c.lastSeen = timeVal
+        }
       }
-      if (ctxVal && existing.ctxSet.size < 8) {
-        existing.ctxSet.add(ctxVal)
+      if (ctxVal && c.affectedCtx.length < 8 && !c.affectedCtx.includes(ctxVal)) {
+        c.affectedCtx.push(ctxVal)
       }
-      if (!existing.detail && detail) {
-        existing.detail = detail
+      if (!c.detail && detail) {
+        c.detail = detail
       }
-      if ((existing.sampleEntry.stackLines?.length ?? 0) === 0 && stackLines.length > 0) {
-        existing.sampleEntry = entry
+      if ((c.sampleEntry.stackLines?.length ?? 0) === 0 && stackLines.length > 0) {
+        c.sampleEntry = entry
       }
     } else {
-      const ctxSet = new Set<string>()
-      if (ctxVal) ctxSet.add(ctxVal)
-      map.set(key, {
+      const cluster: IssueCluster = {
         id: key,
         level: entry.level,
         count: 1,
         title,
-        detail,
-        httpEndpoint,
-        bizCode,
-        codeLocation,
         firstSeen: timeVal,
         lastSeen: timeVal,
-        ctxSet,
+        affectedCtx: ctxVal ? [ctxVal] : [],
         searchKeyword: extractSearchKeyword(entry, title, codeLocation),
         sampleEntry: entry
-      })
+      }
+      if (detail) cluster.detail = detail
+      if (httpEndpoint) cluster.httpEndpoint = httpEndpoint
+      if (bizCode) cluster.bizCode = bizCode
+      if (codeLocation) cluster.codeLocation = codeLocation
+      map.set(key, { cluster, firstSortTime: sortTime, lastSortTime: sortTime })
     }
   }
 
-  const sortedAcc = Array.from(map.values()).sort((a, b) => {
-    if (a.level !== b.level) return a.level === 'ERRO' ? -1 : 1
-    if (b.count !== a.count) return b.count - a.count
-    return b.lastSeen.localeCompare(a.lastSeen)
-  })
-
-  const clusters: IssueCluster[] = sortedAcc.map((acc) => ({
-    id: acc.id,
-    level: acc.level,
-    count: acc.count,
-    title: acc.title,
-    detail: acc.detail,
-    httpEndpoint: acc.httpEndpoint,
-    bizCode: acc.bizCode,
-    codeLocation: acc.codeLocation,
-    firstSeen: acc.firstSeen,
-    lastSeen: acc.lastSeen,
-    affectedCtx: Array.from(acc.ctxSet),
-    searchKeyword: acc.searchKeyword,
-    sampleEntry: compactSampleEntry(acc.sampleEntry)
-  }))
+  const clusters = Array.from(map.values())
+    .sort((a, b) => {
+      if (a.cluster.level !== b.cluster.level) return a.cluster.level === 'ERRO' ? -1 : 1
+      if (b.cluster.count !== a.cluster.count) return b.cluster.count - a.cluster.count
+      return b.lastSortTime.localeCompare(a.lastSortTime)
+    })
+    .map(({ cluster }) => {
+      cluster.sampleEntry = compactSampleEntry(cluster.sampleEntry)
+      return cluster
+    })
 
   return {
     file,

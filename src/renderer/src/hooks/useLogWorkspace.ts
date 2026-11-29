@@ -170,9 +170,13 @@ export function useLogWorkspace({
 
       const reqSeq = ++searchReqSeqRef.current
       setActiveTimeBucket(null)
-      if (!q && lvls.length === 0) {
+      if (!q && lvls.length === 0 && excludes.length === 0) {
         setSearchResult(null)
         setSubmittedQuery('')
+        setSearching(false)
+        return
+      }
+      if (q && rx && !isValidRegex(q)) {
         setSearching(false)
         return
       }
@@ -256,7 +260,7 @@ export function useLogWorkspace({
       const nextRx = override.isRegex ?? cur.isRegex
       const nextLvls = override.levels ?? cur.selectedLevels
       const parsed = parseSearchQuery(nextQ, nextRx)
-      if (parsed.query || nextLvls.length > 0) {
+      if (parsed.query || nextLvls.length > 0 || parsed.excludeTerms.length > 0) {
         void executeRemoteSearch(override)
       } else if (clearWhenEmpty) {
         clearSearch(false)
@@ -297,7 +301,7 @@ export function useLogWorkspace({
       const nextQuery = removeExcludeTermFromQuery(latestRef.current.query, term)
       setQuery(nextQuery)
       setActiveTimeBucket(null)
-      syncRemoteAfterFilterEdit({ query: nextQuery })
+      syncRemoteAfterFilterEdit({ query: nextQuery }, true)
     },
     [syncRemoteAfterFilterEdit]
   )
@@ -368,12 +372,18 @@ export function useLogWorkspace({
     )
   }, [browseState.entries, stableDeferredExcludeTerms, caseSensitive])
 
+  const sortedBrowseEntries = useMemo(
+    () => (sortOrder === 'desc' ? [...filteredBrowseEntries].reverse() : filteredBrowseEntries),
+    [filteredBrowseEntries, sortOrder]
+  )
+
   const sparklineSourceEntries = useMemo(() => {
     if (tailMode) return tailEntries
     return searchResult ? searchResult.entries : filteredBrowseEntries
   }, [tailMode, tailEntries, searchResult, filteredBrowseEntries])
 
-  const tailInvalidRegex = tailMode && isRegex && !isValidRegex(deferredQuery)
+  const invalidRegex = isRegex && !isValidRegex(deferredQuery)
+  const tailInvalidRegex = tailMode && invalidRegex
 
   const displayedEntries = useMemo(() => {
     let base: LogEntry[]
@@ -406,7 +416,7 @@ export function useLogWorkspace({
     } else if (searchResult) {
       base = searchResult.entries
     } else {
-      base = sortOrder === 'desc' ? [...filteredBrowseEntries].reverse() : filteredBrowseEntries
+      base = sortedBrowseEntries
     }
 
     return activeTimeBucket ? base.filter((entry) => isEntryInTimeRange(entry, activeTimeBucket)) : base
@@ -415,8 +425,7 @@ export function useLogWorkspace({
     tailEntries,
     tailInvalidRegex,
     searchResult,
-    filteredBrowseEntries,
-    sortOrder,
+    sortedBrowseEntries,
     parsedDeferredQuery,
     selectedLevels,
     isRegex,
@@ -433,6 +442,7 @@ export function useLogWorkspace({
     setQuery,
     parsedQuery,
     isRegex,
+    invalidRegex,
     caseSensitive,
     selectedLevels,
     sortOrder,

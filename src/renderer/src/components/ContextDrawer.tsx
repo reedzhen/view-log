@@ -1,6 +1,5 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import { ListMagnifyingGlass } from '@phosphor-icons/react'
-import { compileHighlightRegex } from '../../../shared/logEntry'
 import type { ContextResponse } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { LogEntryRow } from './LogEntryRow'
@@ -11,14 +10,11 @@ interface ContextDrawerProps {
   loading: boolean
   data: ContextResponse | null
   error: string | null
-  highlightQuery: string
-  isRegex?: boolean
-  caseSensitive?: boolean
+  highlightRegex?: RegExp | null
   canOpenInIde?: boolean
   preferredIdeLabel?: string
   onOpenCodeLocation?: (codeLocation: string) => void
   onClose: () => void
-  onAfterClose?: () => void
   onCrossFileTrace: (traceId: string) => void
 }
 
@@ -27,22 +23,15 @@ export function ContextDrawer({
   loading,
   data,
   error,
-  highlightQuery,
-  isRegex = false,
-  caseSensitive = false,
+  highlightRegex = null,
   canOpenInIde = false,
   preferredIdeLabel = 'IDE',
   onOpenCodeLocation,
   onClose,
-  onAfterClose,
   onCrossFileTrace
 }: ContextDrawerProps): React.JSX.Element | null {
   const { t } = useI18n()
   const listRef = useRef<HTMLDivElement | null>(null)
-  const highlightRegex = useMemo(
-    () => compileHighlightRegex(highlightQuery, { isRegex, caseSensitive }),
-    [highlightQuery, isRegex, caseSensitive]
-  )
 
   useEffect(() => {
     if (!open || loading || !data) return
@@ -57,7 +46,6 @@ export function ContextDrawer({
     <SlideOverDrawer
       open={open}
       onClose={onClose}
-      onAfterClose={onAfterClose}
       headerLeft={
         <>
           <div className="flex items-center gap-2">
@@ -107,10 +95,7 @@ export function ContextDrawer({
               <LogEntryRow
                 key={entry.id}
                 entry={entry}
-                highlightQuery={highlightQuery}
                 highlightRegex={highlightRegex}
-                isRegex={isRegex}
-                caseSensitive={caseSensitive}
                 globalExpandStacks={isFocused}
                 isFocused={isFocused}
                 canOpenInIde={canOpenInIde}

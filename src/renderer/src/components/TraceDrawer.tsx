@@ -20,7 +20,6 @@ interface TraceDrawerProps {
   onOpenCodeLocation?: (codeLocation: string) => void
   onCopyForAi?: () => Promise<boolean>
   onClose: () => void
-  onAfterClose?: () => void
 }
 
 function formatTraceTimeSpan(entries: LogEntry[]): string {
@@ -48,12 +47,11 @@ export function TraceDrawer({
   preferredIdeLabel = 'IDE',
   onOpenCodeLocation,
   onCopyForAi,
-  onClose,
-  onAfterClose
+  onClose
 }: TraceDrawerProps): React.JSX.Element | null {
   const { t } = useI18n()
   const traceRegex = useMemo(() => compileHighlightRegex(traceId), [traceId])
-  const { copiedKey: copiedMode, copy, markCopied, clear: clearCopy } =
+  const { copiedKey: copiedMode, copy, markCopied } =
     useCopyFeedback<'masked' | 'ai'>(1600)
   const [buildingAi, setBuildingAi] = useState(false)
   const [levelFilter, setLevelFilter] = useState<'ALL' | 'ERRO' | 'WARN'>('ALL')
@@ -61,12 +59,6 @@ export function TraceDrawer({
   useEffect(() => {
     setLevelFilter('ALL')
   }, [traceId, date])
-
-  const handleAfterClose = useCallback(() => {
-    setLevelFilter('ALL')
-    clearCopy()
-    onAfterClose?.()
-  }, [clearCopy, onAfterClose])
 
   const traceMeta = useMemo(() => {
     const entries = data?.entries ?? []
@@ -138,7 +130,6 @@ export function TraceDrawer({
     (entry: LogEntry) => (
       <LogEntryRow
         entry={entry}
-        highlightQuery={traceId}
         highlightRegex={traceRegex}
         globalExpandStacks={true}
         showSourceBadge={true}
@@ -147,7 +138,7 @@ export function TraceDrawer({
         onOpenCodeLocation={onOpenCodeLocation}
       />
     ),
-    [traceId, traceRegex, canOpenInIde, preferredIdeLabel, onOpenCodeLocation]
+    [traceRegex, canOpenInIde, preferredIdeLabel, onOpenCodeLocation]
   )
 
   return (
@@ -157,7 +148,6 @@ export function TraceDrawer({
       headerAlign="start"
       bodyClassName="@container flex flex-1 flex-col overflow-hidden bg-[var(--vl-bg)]"
       onClose={onClose}
-      onAfterClose={handleAfterClose}
       headerLeft={
         <>
           <div className="flex items-center gap-2">

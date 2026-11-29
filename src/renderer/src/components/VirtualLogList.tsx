@@ -34,10 +34,10 @@ const VIRTUALIZE_THRESHOLD = 80
 const MAX_STALE_HEIGHT_CACHE = 2000
 
 interface VirtualRowProps {
-  id: string
+  entry: LogEntry
+  renderRow: (entry: LogEntry) => ReactNode
   observerRef: MutableRefObject<ResizeObserver | null>
   rowNodesRef: MutableRefObject<Map<string, HTMLElement>>
-  children: ReactNode
 }
 
 /**
@@ -45,11 +45,12 @@ interface VirtualRowProps {
  * eliminating per-render ref-callback thrashing during scrolling or typing.
  */
 const VirtualRow = memo(function VirtualRow({
-  id,
+  entry,
+  renderRow,
   observerRef,
-  rowNodesRef,
-  children
+  rowNodesRef
 }: VirtualRowProps): React.JSX.Element {
+  const id = entry.id
   const nodeRef = useRef<HTMLDivElement | null>(null)
 
   useLayoutEffect(() => {
@@ -67,7 +68,7 @@ const VirtualRow = memo(function VirtualRow({
 
   return (
     <div ref={nodeRef} data-vrow-id={id}>
-      {children}
+      {renderRow(entry)}
     </div>
   )
 })
@@ -87,9 +88,11 @@ export const VirtualLogList = memo(
     const [measureTick, setMeasureTick] = useState(0)
     const rafScrollRef = useRef<number | null>(null)
 
-    // Clear measured height cache when switching files to free memory
+    // Clear measured height cache and scroll offset when switching files
     useEffect(() => {
       heightsRef.current.clear()
+      if (containerRef.current) containerRef.current.scrollTop = 0
+      setScrollTop(0)
       setMeasureTick((v) => v + 1)
     }, [resetKey])
 
@@ -173,28 +176,32 @@ export const VirtualLogList = memo(
       if (!shouldVirtualize || n === 0) {
         return { startIdx: 0, endIdx: n }
       }
-      // Binary search first row whose bottom > scrollTop
+      const effectiveScrollTop = Math.min(scrollTop, Math.max(0, totalHeight - viewportHeight))
+      // Binary search first row whose bottom > effectiveScrollTop
       let lo = 0
       let hi = n - 1
       while (lo < hi) {
         const mid = (lo + hi) >>> 1
-        if (offsets[mid + 1] <= scrollTop) {
+        if (offsets[mid + 1] <= effectiveScrollTop) {
           lo = mid + 1
         } else {
           hi = mid
         }
       }
       const start = Math.max(0, lo - OVERSCAN)
-      const viewBottom = scrollTop + viewportHeight
+      const viewBottom = effectiveScrollTop + viewportHeight
       let end = lo
       while (end < n && offsets[end] < viewBottom) {
         end++
       }
       return { startIdx: start, endIdx: Math.min(n, end + OVERSCAN) }
-    }, [entries.length, shouldVirtualize, offsets, scrollTop, viewportHeight])
+    }, [entries.length, shouldVirtualize, offsets, totalHeight, scrollTop, viewportHeight])
 
     const handleScroll = useCallback(() => {
-      if (!shouldVirtualize) return
+      if (!shouldVirtualize) {
+        setScrollTop((prev) => (prev === 0 ? prev : 0))
+        return
+      }
       if (rafScrollRef.current !== null) return
       rafScrollRef.current = requestAnimationFrame(() => {
         rafScrollRef.current = null
@@ -273,12 +280,11 @@ export const VirtualLogList = memo(
               shouldVirtualize ? (
                 <VirtualRow
                   key={entry.id}
-                  id={entry.id}
+                  entry={entry}
+                  renderRow={renderRow}
                   observerRef={observerRef}
                   rowNodesRef={rowNodesRef}
-                >
-                  {renderRow(entry)}
-                </VirtualRow>
+                />
               ) : (
                 <div key={entry.id}>{renderRow(entry)}</div>
               )

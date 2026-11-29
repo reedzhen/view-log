@@ -87,17 +87,6 @@ function formatExcludeToken(term: string): string {
   return /\s/.test(clean) ? `-"${clean.replace(/"/g, '')}"` : `-${clean}`
 }
 
-export function appendExcludeTermToQuery(rawInput: string, term: string): string {
-  const clean = term.trim()
-  if (!clean) return rawInput
-  const parsed = parseSearchQuery(rawInput, false)
-  if (parsed.excludeTerms.some((t) => t.toLowerCase() === clean.toLowerCase())) {
-    return rawInput
-  }
-  const token = formatExcludeToken(clean)
-  return rawInput.trim() ? `${rawInput.trim()} ${token}` : token
-}
-
 export function removeExcludeTermFromQuery(rawInput: string, termToRemove: string): string {
   const parsed = parseSearchQuery(rawInput, false)
   const targetLow = termToRemove.toLowerCase()

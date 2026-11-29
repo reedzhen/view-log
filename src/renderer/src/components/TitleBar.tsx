@@ -1,5 +1,18 @@
-import { GearSix, House, SidebarSimple } from '@phosphor-icons/react'
-import type { ConnectionStatus, McpRuntimeState, ServerProfile } from '../../../shared/types'
+import { useEffect, useRef, useState } from 'react'
+import {
+  ArrowCircleUp,
+  ArrowSquareOut,
+  GearSix,
+  House,
+  SidebarSimple
+} from '@phosphor-icons/react'
+import type {
+  AppUpdateState,
+  ConnectionStatus,
+  McpRuntimeState,
+  ServerProfile
+} from '../../../shared/types'
+import { usePopoverDismiss } from '../hooks/useAnimatedPresence'
 import { useI18n } from '../i18n'
 import { AppLogo } from './AppLogo'
 import { ConnectionSwitcher } from './ConnectionSwitcher'
@@ -14,6 +27,7 @@ interface TitleBarProps {
   switchingProfileId: string | null
   reconnecting: boolean
   mcpState?: McpRuntimeState | null
+  updateState?: AppUpdateState | null
   onGoHome: () => void
   onToggleSidebar: () => void
   onSwitchProfile: (profile: ServerProfile) => void
@@ -24,6 +38,8 @@ interface TitleBarProps {
   onRefresh: () => void
   onOpenSettings: () => void
   onOpenMcpSettings?: () => void
+  onOpenUpdateDownload?: () => void
+  onDismissUpdate?: (version?: string) => void
 }
 
 function RefreshCycleIcon({ className }: { className?: string }): React.JSX.Element {
@@ -58,6 +74,7 @@ export function TitleBar({
   switchingProfileId,
   reconnecting,
   mcpState,
+  updateState,
   onGoHome,
   onToggleSidebar,
   onSwitchProfile,
@@ -67,13 +84,33 @@ export function TitleBar({
   onDisconnect,
   onRefresh,
   onOpenSettings,
-  onOpenMcpSettings
+  onOpenMcpSettings,
+  onOpenUpdateDownload,
+  onDismissUpdate
 }: TitleBarProps): React.JSX.Element {
   const { t } = useI18n()
   const platform = window.viewLog?.platform
   const isMac = platform === 'darwin'
   const isWin = platform === 'win32'
   const refreshShortcut = isMac ? 'Cmd+R' : 'Ctrl+R'
+
+  const [updatePopoverOpen, setUpdatePopoverOpen] = useState(false)
+  const updateMenuRef = useRef<HTMLDivElement | null>(null)
+
+  const latestVersion = updateState?.latestVersion
+  const showUpdateBadge = Boolean(
+    updateState?.status === 'available' &&
+      latestVersion &&
+      updateState.dismissedVersion !== latestVersion
+  )
+
+  useEffect(() => {
+    if (!showUpdateBadge && updatePopoverOpen) {
+      setUpdatePopoverOpen(false)
+    }
+  }, [showUpdateBadge, updatePopoverOpen])
+
+  usePopoverDismiss(updatePopoverOpen, [updateMenuRef], () => setUpdatePopoverOpen(false))
 
   return (
     <header
@@ -136,6 +173,81 @@ export function TitleBar({
       </div>
 
       <div className="app-no-drag flex shrink-0 items-center gap-1">
+        {showUpdateBadge && latestVersion && (
+          <div ref={updateMenuRef} className="relative mr-0.5">
+            <button
+              type="button"
+              data-testid="titlebar-update-pill"
+              onClick={() => setUpdatePopoverOpen((v) => !v)}
+              title={t('titlebar.updateTitle', { version: latestVersion })}
+              className="inline-flex h-6 items-center gap-1 rounded-full border px-2 font-mono text-[10.5px] font-medium transition hover:opacity-90"
+              style={{
+                borderColor: 'color-mix(in srgb, var(--vl-accent) 38%, transparent)',
+                backgroundColor: 'var(--vl-accent-soft)',
+                color: 'var(--vl-accent-text)'
+              }}
+            >
+              <ArrowCircleUp size={12} weight="fill" className="shrink-0" />
+              <span>{t('titlebar.updatePill', { version: latestVersion })}</span>
+            </button>
+
+            {updatePopoverOpen && (
+              <div
+                data-testid="titlebar-update-popover"
+                role="dialog"
+                aria-label={t('titlebar.updatePopoverTitle', { version: latestVersion })}
+                className="absolute top-full right-0 z-50 mt-2 w-[312px] rounded-xl border border-[var(--vl-border)] bg-[var(--vl-bg)] p-3.5 shadow-2xl"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--vl-text)]">
+                    <ArrowCircleUp
+                      size={15}
+                      weight="fill"
+                      style={{ color: 'var(--vl-accent-text)' }}
+                    />
+                    <span>{t('titlebar.updatePopoverTitle', { version: latestVersion })}</span>
+                  </div>
+                  {updateState?.currentVersion && (
+                    <span className="font-mono text-[10.5px] text-[var(--vl-text-dim)]">
+                      {t('titlebar.updateCurrentVersion', { version: updateState.currentVersion })}
+                    </span>
+                  )}
+                </div>
+
+                <div className="mt-2.5 max-h-40 overflow-y-auto rounded-lg border border-[var(--vl-border-subtle)] bg-[var(--vl-surface)] px-2.5 py-2 text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--vl-text-secondary)]">
+                  {updateState?.releaseNotes || t('titlebar.updateNotesFallback')}
+                </div>
+
+                <div className="mt-3 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    data-testid="titlebar-update-dismiss-btn"
+                    onClick={() => {
+                      onDismissUpdate?.(latestVersion)
+                      setUpdatePopoverOpen(false)
+                    }}
+                    className="rounded-md px-2 py-1 text-[11.5px] text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+                  >
+                    {t('titlebar.updateDismiss')}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="titlebar-update-download-btn"
+                    onClick={() => {
+                      onOpenUpdateDownload?.()
+                      setUpdatePopoverOpen(false)
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[var(--vl-accent)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--vl-accent-fg)] transition hover:opacity-90"
+                  >
+                    <span>{t('titlebar.updateDownload')}</span>
+                    <ArrowSquareOut size={13} />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {mcpState?.running && (
           <button
             type="button"

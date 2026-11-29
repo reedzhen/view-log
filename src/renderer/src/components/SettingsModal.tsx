@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
+  ArrowSquareOut,
   Check,
   Palette,
   PlugsConnected,
@@ -8,6 +9,7 @@ import {
   X
 } from '@phosphor-icons/react'
 import type {
+  AppUpdateState,
   DefaultDateRange,
   IdleDisconnectPolicy,
   IdleTimeoutMinutes,
@@ -25,8 +27,6 @@ import { SwitchToggle } from './SlideOverDrawer'
 
 export type SettingsTab = 'appearance' | 'connection' | 'reading' | 'mcp'
 
-let cachedAppVersion = ''
-
 interface SettingsModalProps {
   open: boolean
   initialTab?: SettingsTab
@@ -37,6 +37,7 @@ interface SettingsModalProps {
   defaultSortOrder: 'asc' | 'desc'
   defaultDateRange: DefaultDateRange
   mcpState: McpRuntimeState | null
+  updateState: AppUpdateState | null
   onChangeTheme: (theme: ThemeId) => void
   onChangeThemeMode: (mode: ThemeMode) => void
   onUpdateIdlePolicy: (patch: Partial<IdleDisconnectPolicy>) => void
@@ -44,6 +45,9 @@ interface SettingsModalProps {
   onChangeDefaultDateRange: (range: DefaultDateRange) => void
   onUpdateMcpConfig: (patch: McpConfigPatch) => Promise<void>
   onRegenerateMcpToken: () => Promise<void>
+  onCheckForUpdates: () => Promise<void>
+  onSetUpdateAutoCheck: (enabled: boolean) => Promise<void>
+  onOpenUpdateDownload: () => Promise<void>
   onClose: () => void
 }
 
@@ -155,6 +159,7 @@ export function SettingsModal({
   defaultSortOrder,
   defaultDateRange,
   mcpState,
+  updateState,
   onChangeTheme,
   onChangeThemeMode,
   onUpdateIdlePolicy,
@@ -162,34 +167,18 @@ export function SettingsModal({
   onChangeDefaultDateRange,
   onUpdateMcpConfig,
   onRegenerateMcpToken,
+  onCheckForUpdates,
+  onSetUpdateAutoCheck,
+  onOpenUpdateDownload,
   onClose
 }: SettingsModalProps): React.JSX.Element | null {
   const { locale, setLocale, t } = useI18n()
   const { mounted, visible } = useAnimatedPresence(open, 180)
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab)
-  const [appVersion, setAppVersion] = useState(cachedAppVersion)
 
   useEffect(() => {
     if (open) setActiveTab(initialTab)
   }, [open, initialTab])
-
-  useEffect(() => {
-    if (!open || cachedAppVersion) return
-    let cancelled = false
-    window.viewLog
-      ?.getAppVersion?.()
-      .then((ver) => {
-        const cleaned = typeof ver === 'string' ? ver.trim() : ''
-        if (cleaned) {
-          cachedAppVersion = cleaned
-          if (!cancelled) setAppVersion(cleaned)
-        }
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
-    }
-  }, [open])
 
   if (!mounted) return null
 
@@ -203,6 +192,9 @@ export function SettingsModal({
   const activeNav = navItems.find((item) => item.id === activeTab) ?? navItems[0]
   const currentTheme = getThemeOption(theme)
   const idleEnabled = idlePolicy.timeoutMinutes > 0
+  const displayVersion = updateState?.currentVersion ?? ''
+  const updateAvailable = Boolean(updateState?.status === 'available' && updateState.latestVersion)
+  const checkingUpdate = updateState?.status === 'checking'
 
   return (
     <div
@@ -253,12 +245,18 @@ export function SettingsModal({
               )
             })}
           </nav>
-          {appVersion && (
+          {displayVersion && (
             <div
               data-testid="settings-app-version"
-              className="mt-auto px-2.5 pt-2 font-mono text-[11px] text-[var(--vl-text-dim)] select-all"
+              className="mt-auto flex items-center gap-1.5 px-2.5 pt-2 font-mono text-[11px] text-[var(--vl-text-dim)] select-all"
             >
-              ViewLog v{appVersion}
+              <span>ViewLog v{displayVersion}</span>
+              {updateAvailable && (
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: 'var(--vl-accent)' }}
+                />
+              )}
             </div>
           )}
         </aside>
@@ -376,6 +374,81 @@ export function SettingsModal({
                     ]}
                     onSelect={setLocale}
                   />
+                </div>
+
+                <div className="space-y-4 border-t border-[var(--vl-border-subtle)] pt-5">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-[var(--vl-text)]">
+                        {t('settings.update.title')}
+                      </div>
+                      <p
+                        data-testid="settings-update-status"
+                        className="mt-0.5 text-[11.5px]"
+                        style={{
+                          color:
+                            updateState?.status === 'error'
+                              ? 'var(--vl-erro)'
+                              : updateAvailable
+                                ? 'var(--vl-accent-text)'
+                                : 'var(--vl-text-muted)'
+                        }}
+                      >
+                        {checkingUpdate
+                          ? t('settings.update.checking')
+                          : updateAvailable && updateState?.latestVersion
+                            ? t('settings.update.available', {
+                                latest: updateState.latestVersion,
+                                current: displayVersion || '?'
+                              })
+                            : updateState?.status === 'up-to-date'
+                              ? t('settings.update.upToDate', { version: displayVersion || '?' })
+                              : updateState?.status === 'error' && updateState.error
+                                ? updateState.error
+                                : t('settings.update.current', { version: displayVersion || '?' })}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      {updateAvailable && (
+                        <button
+                          type="button"
+                          data-testid="settings-update-download-btn"
+                          onClick={() => void onOpenUpdateDownload()}
+                          className="inline-flex items-center gap-1 rounded-md bg-[var(--vl-accent)] px-2.5 py-1.5 text-xs font-medium text-[var(--vl-accent-fg)] transition hover:opacity-90"
+                        >
+                          <span>{t('settings.update.download')}</span>
+                          <ArrowSquareOut size={13} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        data-testid="settings-update-check-btn"
+                        disabled={checkingUpdate}
+                        onClick={() => void onCheckForUpdates()}
+                        className="rounded-md border border-[var(--vl-border)] bg-[var(--vl-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--vl-text)] transition hover:bg-[var(--vl-hover)] disabled:opacity-50"
+                      >
+                        {checkingUpdate
+                          ? t('settings.update.checkingBtn')
+                          : t('settings.update.checkNow')}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-[var(--vl-text)]">
+                        {t('settings.update.autoTitle')}
+                      </div>
+                      <p className="mt-0.5 text-[11.5px] text-[var(--vl-text-muted)]">
+                        {t('settings.update.autoDesc')}
+                      </p>
+                    </div>
+                    <SwitchToggle
+                      checked={updateState?.autoCheck ?? true}
+                      testId="settings-update-auto-toggle"
+                      onChange={() => void onSetUpdateAutoCheck(!(updateState?.autoCheck ?? true))}
+                    />
+                  </div>
                 </div>
               </div>
             )}

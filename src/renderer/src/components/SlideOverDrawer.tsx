@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { X } from '@phosphor-icons/react'
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence'
 
@@ -10,13 +10,11 @@ interface SlideOverDrawerProps {
   headerAlign?: 'center' | 'start'
   bodyClassName?: string
   onClose: () => void
-  onAfterClose?: () => void
   children: ReactNode
 }
 
 /**
  * Shared animated slide-over drawer shell used by Context, Trace, and Issue Summary drawers.
- * Invokes `onAfterClose` once the exit animation finishes so callers can release cached payload data.
  */
 export function SlideOverDrawer({
   open,
@@ -26,25 +24,9 @@ export function SlideOverDrawer({
   headerAlign = 'center',
   bodyClassName = '@container flex-1 overflow-y-auto bg-[var(--vl-bg)]',
   onClose,
-  onAfterClose,
   children
 }: SlideOverDrawerProps): React.JSX.Element | null {
   const { mounted, visible } = useAnimatedPresence(open, 240)
-  const wasMountedRef = useRef(false)
-  const onAfterCloseRef = useRef(onAfterClose)
-
-  useEffect(() => {
-    onAfterCloseRef.current = onAfterClose
-  }, [onAfterClose])
-
-  useEffect(() => {
-    if (mounted) {
-      wasMountedRef.current = true
-    } else if (wasMountedRef.current) {
-      wasMountedRef.current = false
-      onAfterCloseRef.current?.()
-    }
-  }, [mounted])
 
   if (!mounted) return null
 
