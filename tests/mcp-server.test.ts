@@ -350,7 +350,7 @@ describe('Local Read-Only MCP Server (Stage 2)', () => {
       cleanups.push(() => new Promise<void>((resolve) => srv.close(() => resolve())))
       const sshPort = (srv.address() as net.AddressInfo).port
 
-      const { sessionManager, mcp } = createMcpHarness({ idleUnitMs: 20, bindPortOverride: 0 })
+      const { sessionManager, mcp } = createMcpHarness({ idleUnitMs: 60, bindPortOverride: 0 })
       sessionManager.setIdlePolicy({ timeoutMinutes: 5, disconnectDuringTail: true })
 
       await sessionManager.connect({
@@ -366,7 +366,7 @@ describe('Local Read-Only MCP Server (Stage 2)', () => {
       const port = Number(new URL(state.endpoint).port)
       const token = state.config.token
 
-      await new Promise((r) => setTimeout(r, 220))
+      await new Promise((r) => setTimeout(r, 450))
       expect(sessionManager.getStatus().idleDisconnected).toBe(true)
 
       const blocked = await callMcpRpc(port, token, {

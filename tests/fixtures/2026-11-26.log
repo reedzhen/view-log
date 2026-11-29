@@ -1,0 +1,18 @@
+2026-11-26T08:42:01.465+08:00 [WARN] {4ef98bbf8b71eb183e1ab655f0cf1763} auth failed: token is empty, url: /api/auth/profile
+2026-11-26T09:03:53.079+08:00 [WARN] {cd8ac921bd72eb182c26b655192a8851} auth parse token failed: 令牌解析失败: token has invalid claims: token is expired, url: /api/auth/profile
+2026-11-26T09:29:24.218+08:00 [ERRO] {1f0b95a02174eb186a33b6551f2a304b} 设备上传图片失败 error:设备凭证无效 sn:DEV2026000001 deviceKey:demo_sanitized_key
+Stack:
+1.  myapp/internal/controller/open.(*DeviceController).UploadFile
+    /workspace/myapp/internal/controller/open/device.go:58
+2.  myapp/internal/middleware.Response
+    /workspace/myapp/internal/middleware/response.go:25
+3.  myapp/internal/middleware.OperationRecord
+    /workspace/myapp/internal/middleware/operation_record.go:24
+4.  myapp/internal/middleware.Ctx
+    /workspace/myapp/internal/middleware/middleware.go:22
+5.  myapp/internal/middleware.CORS
+    /workspace/myapp/internal/middleware/cors.go:10
+
+2026-11-26T09:47:13.586+08:00 [INFO] {ea91269c1a75eb18b53ab655dc3faf17} device heartbeat synced ok, count: 42
+2026-11-26T10:40:10.748+08:00 [WARN] {1299b859fe77eb189a5ab655b521fb84} auth parse token failed: 令牌解析失败: token has invalid claims: token is expired, url: /api/project/list
+2026-11-26T11:49:10.403+08:00 [DEBU] {c1656b30c27beb18f38ab6554f646549} cache miss key=device:summary:102

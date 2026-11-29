@@ -603,8 +603,8 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
       encryptString: (s) => Buffer.from(s, 'utf8'),
       decryptString: (b) => b.toString('utf8')
     })
-    // 1 policy minute = 25ms in test (5m => 125ms)
-    const manager = new SessionManager(knownHosts, profiles, { idleUnitMs: 25 })
+    // 1 policy minute = 80ms in test (5m => 400ms) for stable CI timing
+    const manager = new SessionManager(knownHosts, profiles, { idleUnitMs: 80 })
     cleanups.push(() => manager.dispose())
 
     const statusHistory: ConnectionStatus[] = []
@@ -626,7 +626,7 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
       tailEvents.push(evt)
     )
 
-    await new Promise((r) => setTimeout(r, 240))
+    await new Promise((r) => setTimeout(r, 600))
 
     expect(manager.getStatus().connected).toBe(true)
     expect(manager.getStatus().idleDisconnected).toBe(true)
@@ -649,11 +649,11 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
     // When disconnectDuringTail is false, active Tail suspends idle timeout until stopped
     manager.setIdlePolicy({ timeoutMinutes: 5, disconnectDuringTail: false })
     await manager.startTail({ file: '2026-11-27.log', initialLines: 10 }, () => {})
-    await new Promise((r) => setTimeout(r, 220))
+    await new Promise((r) => setTimeout(r, 550))
     expect(manager.getStatus().idleDisconnected).toBe(false)
 
     manager.stopTail()
-    await new Promise((r) => setTimeout(r, 220))
+    await new Promise((r) => setTimeout(r, 600))
     expect(manager.getStatus().idleDisconnected).toBe(true)
 
     // Local directory sessions must never auto-disconnect on SSH idle timeout
@@ -664,7 +664,7 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
       username: '',
       logDir
     })
-    await new Promise((r) => setTimeout(r, 220))
+    await new Promise((r) => setTimeout(r, 550))
     expect(manager.getStatus().connected).toBe(true)
     expect(manager.getStatus().idleDisconnected).toBe(false)
   })

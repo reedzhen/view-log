@@ -1,0 +1,2 @@
+2026-11-25T16:10:02.111+08:00 [INFO] {aaaaaaaa111111112222222233333333} service booted successfully on :8080
+2026-11-25T18:22:45.901+08:00 [ERRO] {bbbbbbbb111111112222222233333333} mqtt reconnect timeout, retry=3

@@ -4,6 +4,7 @@ dist/
 release/
 .tmp/
 *.log
+!tests/fixtures/*.log
 *.tsbuildinfo
 .DS_Store
 coverage/

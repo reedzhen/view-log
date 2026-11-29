@@ -1,0 +1,29 @@
+2026-11-26T08:42:14.202+08:00 {8df6e8898e71eb18511ab655ab425f6e} 200 "POST https api.example.com /api/auth/mini-phone-login HTTP/1.1" 751812.439, 198.51.100.10, "https://example.com/demo/frame.html", "Mozilla/5.0 DemoClient", 1008, "该手机号未开通员工账号，请联系管理员", ""
+Stack:
+1. 该手机号未开通员工账号，请联系管理员
+   1).  myapp/internal/logic/staff.(*sStaffAuth).PhoneLogin
+        /workspace/myapp/internal/logic/staff/staff_auth.go:193
+   2).  myapp/internal/controller/auth.(*OpenController).MiniPhoneLogin
+        /workspace/myapp/internal/controller/auth/mini.go:32
+   3).  myapp/internal/middleware.Response
+        /workspace/myapp/internal/middleware/response.go:25
+
+2026-11-26T09:29:24.218+08:00 {1f0b95a02174eb186a33b6551f2a304b} 200 "POST http api.example.com /open/device/file/upload HTTP/1.1" 4534.385, 198.51.100.22, "", "", 1413, "设备凭证无效", ""
+Stack:
+1. 设备凭证无效
+   1).  myapp/internal/logic/device.(*sDevice).UploadFile
+        /workspace/myapp/internal/logic/device/device.go:1607
+   2).  myapp/internal/controller/open.(*DeviceController).UploadFile
+        /workspace/myapp/internal/controller/open/device.go:50
+   3).  myapp/internal/middleware.Response
+        /workspace/myapp/internal/middleware/response.go:25
+
+2026-11-26T10:13:24.703+08:00 {90adb7638876eb18734ab655094c30aa} 200 "POST https api.example.com /open/device/control HTTP/1.1" 105680.937, 198.51.100.34, "", "", 400, "参数错误", ""
+Stack:
+1. [busy]设备繁忙(维护事务占用)
+   1).  myapp/internal/logic/mqtt.parseControlAckResult
+        /workspace/myapp/internal/logic/mqtt/mqtt_down.go:131
+   2).  myapp/internal/logic/mqtt.(*sMqtt).PublishControlAndWaitAck
+        /workspace/myapp/internal/logic/mqtt/mqtt_down.go:80
+   3).  myapp/internal/logic/open.(*sOpen).ControlDevice
+        /workspace/myapp/internal/logic/open/open.go:297
