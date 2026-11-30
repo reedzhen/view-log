@@ -1,11 +1,11 @@
 import type { RefObject } from 'react'
 import {
-  ArrowDown,
-  ArrowUp,
   ArrowsInLineVertical,
   ArrowsOutLineVertical,
   Broadcast,
   MagnifyingGlass,
+  SortAscending,
+  SortDescending,
   Stop,
   TextAa,
   WarningCircle,
@@ -203,7 +203,7 @@ export function LogToolbar({
               }
               className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
             >
-              {sortOrder === 'desc' ? <ArrowDown size={14} /> : <ArrowUp size={14} />}
+              {sortOrder === 'desc' ? <SortDescending size={15} /> : <SortAscending size={15} />}
             </button>
           )}
 
@@ -243,7 +243,7 @@ export function LogToolbar({
             title={t('toolbar.issueSummaryTitle')}
             className="flex h-7 items-center gap-1.5 rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2.5 text-xs font-medium text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] hover:text-[var(--vl-accent-text)]"
           >
-            <WarningCircle size={13} weight="duotone" />
+            <WarningCircle size={13} />
             <span>{t('toolbar.issueSummary')}</span>
           </button>
 

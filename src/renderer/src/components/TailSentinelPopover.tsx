@@ -4,8 +4,7 @@ import {
   BellSimple,
   SpeakerHigh,
   SpeakerSlash,
-  Trash,
-  Waveform
+  Trash
 } from '@phosphor-icons/react'
 import { isValidRegex } from '../../../shared/logEntry'
 import type { SentinelConfig, SentinelHit } from '../../../shared/sentinel'
@@ -82,7 +81,6 @@ export function TailSentinelPopover({
       >
         {config.enabled ? <BellRinging size={12} weight="fill" /> : <BellSimple size={12} />}
         <span>{t('sentinel.button')}</span>
-        {config.sonar && <Waveform size={11} weight="bold" />}
         {hits.length > 0 && (
           <span
             className="rounded-full px-1.5 font-mono text-[10px] font-bold"
@@ -217,10 +215,10 @@ export function TailSentinelPopover({
             </button>
           </div>
 
-          {/* Live Tail Audio Sonar */}
+          {/* Live Tail Log Audio */}
           <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--vl-border-subtle)] pt-2.5">
             <div className="flex min-w-0 items-start gap-1.5">
-              <Waveform
+              <SpeakerHigh
                 size={14}
                 className="mt-0.5 shrink-0"
                 style={{ color: config.sonar ? 'var(--vl-ctx)' : 'var(--vl-text-muted)' }}

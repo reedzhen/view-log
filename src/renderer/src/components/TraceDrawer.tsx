@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Check, GitBranch, ShieldCheck, Sparkle } from '@phosphor-icons/react'
+import { Check, FileCode, GitBranch, ShieldCheck } from '@phosphor-icons/react'
 import { compileHighlightRegex, desensitizeText, getEntryRawText } from '../../../shared/logEntry'
 import type { LogEntry, TraceSearchResponse } from '../../../shared/types'
 import { useCopyFeedback } from '../hooks/useCopyFeedback'
@@ -153,7 +153,6 @@ export function TraceDrawer({
           <div className="flex items-center gap-2">
             <GitBranch
               size={16}
-              weight="duotone"
               className="shrink-0"
               style={{ color: 'var(--vl-trace)' }}
             />
@@ -257,7 +256,7 @@ export function TraceDrawer({
                     </>
                   ) : (
                     <>
-                      <Sparkle size={13} weight="fill" />
+                      <FileCode size={13} />
                       <span>{t('trace.copyForAi')}</span>
                     </>
                   )}

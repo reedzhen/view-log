@@ -1330,8 +1330,7 @@ export default function App(): React.JSX.Element {
         >
           <div className="flex max-w-[380px] flex-col items-center rounded-2xl border-2 border-dashed border-[var(--vl-accent)] bg-[var(--vl-surface)]/95 px-8 py-7 text-center shadow-2xl">
             <FileArrowDown
-              size={34}
-              weight="duotone"
+              size={32}
               className="mb-2.5"
               style={{ color: 'var(--vl-accent-text)' }}
             />

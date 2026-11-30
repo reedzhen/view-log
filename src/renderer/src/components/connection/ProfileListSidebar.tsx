@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { FolderOpen, HardDrives, Key, Plus, Trash } from '@phosphor-icons/react'
+import { Folder, HardDrives, Plus, Trash } from '@phosphor-icons/react'
 import type { ServerProfile } from '../../../../shared/types'
 import { useI18n } from '../../i18n'
 
@@ -69,9 +69,7 @@ export function ProfileListSidebar({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     {p.mode === 'local' ? (
-                      <FolderOpen size={14} weight={iconWeight} className={iconClass} />
-                    ) : p.authType === 'privateKey' ? (
-                      <Key size={14} weight={iconWeight} className={iconClass} />
+                      <Folder size={14} weight={iconWeight} className={iconClass} />
                     ) : (
                       <HardDrives size={14} weight={iconWeight} className={iconClass} />
                     )}

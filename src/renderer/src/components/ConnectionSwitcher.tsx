@@ -3,7 +3,7 @@ import {
   CaretDown,
   Check,
   CircleNotch,
-  FolderOpen,
+  Folder,
   HardDrives,
   LockSimple,
   MagnifyingGlass,
@@ -159,7 +159,7 @@ export function ConnectionSwitcher({
                 className="shrink-0 animate-spin text-[var(--vl-accent-text)]"
               />
             ) : status.mode === 'local' ? (
-              <FolderOpen size={13} className="shrink-0 text-[var(--vl-accent-text)]" />
+              <Folder size={13} className="shrink-0 text-[var(--vl-accent-text)]" />
             ) : (
               <HardDrives
                 size={13}
@@ -324,7 +324,7 @@ export function ConnectionSwitcher({
                       {isSwitchingThis || (isCurrent && reconnecting) ? (
                         <CircleNotch size={13} className="animate-spin" />
                       ) : p.mode === 'local' ? (
-                        <FolderOpen size={13} />
+                        <Folder size={13} />
                       ) : (
                         <HardDrives size={13} />
                       )}

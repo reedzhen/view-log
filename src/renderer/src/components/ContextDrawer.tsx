@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { ListMagnifyingGlass } from '@phosphor-icons/react'
+import { Rows } from '@phosphor-icons/react'
 import type { ContextResponse } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { LogEntryRow } from './LogEntryRow'
@@ -49,7 +49,7 @@ export function ContextDrawer({
       headerLeft={
         <>
           <div className="flex items-center gap-2">
-            <ListMagnifyingGlass
+            <Rows
               size={15}
               className="shrink-0"
               style={{ color: 'var(--vl-accent-text)' }}

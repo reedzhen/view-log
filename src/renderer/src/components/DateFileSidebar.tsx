@@ -5,9 +5,9 @@ import {
   CaretRight,
   FileArchive,
   FileText,
-  FileX,
   Folder,
   MagnifyingGlass,
+  WarningCircle,
   X
 } from '@phosphor-icons/react'
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from '../../../shared/layout'
@@ -203,24 +203,18 @@ export const DateFileSidebar = memo(function DateFileSidebar({
             : 'text-[var(--vl-text-secondary)] hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]'
         }`}
       >
-        <div className="flex min-w-0 items-center gap-1">
+        <div className="flex min-w-0 items-center gap-1.5">
           {file.category === 'error' ? (
-            <FileX
-              size={14}
-              weight="duotone"
+            <WarningCircle
+              size={13}
               className="shrink-0"
               style={{ color: 'var(--vl-erro)' }}
             />
           ) : file.isGzip ? (
-            <FileArchive
-              size={14}
-              weight="duotone"
-              className="shrink-0 text-[var(--vl-text-dim)]"
-            />
+            <FileArchive size={13} className="shrink-0 text-[var(--vl-text-dim)]" />
           ) : (
             <FileText
-              size={14}
-              weight="duotone"
+              size={13}
               className="shrink-0"
               style={{ color: active ? 'var(--vl-accent-text)' : 'var(--vl-text-muted)' }}
             />
@@ -425,7 +419,6 @@ export const DateFileSidebar = memo(function DateFileSidebar({
                       )}
                       <Folder
                         size={14}
-                        weight="duotone"
                         className="shrink-0 text-[var(--vl-accent-text)]"
                       />
                       <span className="truncate font-mono text-xs font-medium text-[var(--vl-text)]">

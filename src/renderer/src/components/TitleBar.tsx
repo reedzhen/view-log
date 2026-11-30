@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowCircleUp,
+  ArrowsClockwise,
   ArrowSquareOut,
   GearSix,
-  House,
   SidebarSimple
 } from '@phosphor-icons/react'
 import type {
@@ -44,28 +44,6 @@ interface TitleBarProps {
   onOpenMcpSettings?: () => void
   onOpenUpdateDownload?: () => void
   onDismissUpdate?: (version?: string) => void
-}
-
-function RefreshCycleIcon({ className }: { className?: string }): React.JSX.Element {
-  return (
-    <svg
-      width="15"
-      height="15"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.9"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className={className}
-    >
-      <path d="M4.6 10.2A7.7 7.7 0 0 1 18.4 7.6" />
-      <path d="M18.9 4.4v3.4h-3.4" />
-      <path d="M19.4 13.8A7.7 7.7 0 0 1 5.6 16.4" />
-      <path d="M5.1 19.6v-3.4h3.4" />
-    </svg>
-  )
 }
 
 export function TitleBar({
@@ -143,14 +121,7 @@ export function TitleBar({
               data-testid="go-home-btn"
               className="app-no-drag group flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-[var(--vl-text)] transition hover:bg-[var(--vl-hover)]"
             >
-              {isFullScreen || !isMac ? (
-                <AppLogo size={20} />
-              ) : (
-                <House
-                  size={15}
-                  className="text-[var(--vl-text-muted)] transition group-hover:text-[var(--vl-accent-text)]"
-                />
-              )}
+              <AppLogo size={18} />
               <span className="text-[13px] font-semibold tracking-tight">ViewLog</span>
             </button>
 
@@ -216,7 +187,7 @@ export function TitleBar({
                 color: 'var(--vl-accent-text)'
               }}
             >
-              <ArrowCircleUp size={12} weight="fill" className="shrink-0" />
+              <ArrowCircleUp size={13} className="shrink-0" />
               <span>{t('titlebar.updatePill', { version: latestVersion })}</span>
             </button>
 
@@ -229,11 +200,7 @@ export function TitleBar({
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--vl-text)]">
-                    <ArrowCircleUp
-                      size={15}
-                      weight="fill"
-                      style={{ color: 'var(--vl-accent-text)' }}
-                    />
+                    <ArrowCircleUp size={15} style={{ color: 'var(--vl-accent-text)' }} />
                     <span>{t('titlebar.updatePopoverTitle', { version: latestVersion })}</span>
                   </div>
                   {updateState?.currentVersion && (
@@ -311,7 +278,7 @@ export function TitleBar({
             title={t('titlebar.refresh', { shortcut: refreshShortcut })}
             className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)] disabled:opacity-45"
           >
-            <RefreshCycleIcon className={refreshing ? 'animate-spin' : ''} />
+            <ArrowsClockwise size={15} className={refreshing ? 'animate-spin' : ''} />
           </button>
         )}
 

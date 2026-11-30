@@ -8,9 +8,7 @@ import {
   Code,
   Copy,
   FunnelSimple,
-  ListMagnifyingGlass,
-  Tag,
-  TextAlignLeft
+  Rows
 } from '@phosphor-icons/react'
 import { findStackLocationSpan } from '../../../shared/codeLocation'
 import { getEntryRawText, splitHighlightWithRegex } from '../../../shared/logEntry'
@@ -335,19 +333,17 @@ export const LogEntryRow = memo(function LogEntryRow({
               type="button"
               onClick={() => onFilterKeywordInFile(entry.ctx!)}
               title={t('row.ctxTitle', { ctx: entry.ctx })}
-              className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium transition hover:opacity-85"
+              className="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[11px] font-medium transition hover:opacity-85"
               style={{ color: 'var(--vl-ctx)', backgroundColor: 'var(--vl-ctx-bg)' }}
             >
-              <Tag size={11} />
               <HighlightedText text={entry.ctx} regex={resolvedRegex} />
             </button>
           ) : (
             <span
               title={entry.ctx}
-              className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium"
+              className="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[11px] font-medium"
               style={{ color: 'var(--vl-ctx)', backgroundColor: 'var(--vl-ctx-bg)' }}
             >
-              <Tag size={11} />
               <HighlightedText text={entry.ctx} regex={resolvedRegex} />
             </span>
           ))}
@@ -459,7 +455,7 @@ export const LogEntryRow = memo(function LogEntryRow({
                   title={t('row.contextTitle')}
                   className="flex h-6 items-center gap-1 rounded px-1.5 text-[11px] whitespace-nowrap text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-surface-2)] hover:text-[var(--vl-text)]"
                 >
-                  <ListMagnifyingGlass size={13} />
+                  <Rows size={12} />
                   <span>{t('row.contextButton')}</span>
                 </button>
               )}
@@ -495,7 +491,6 @@ export const LogEntryRow = memo(function LogEntryRow({
               }
             >
               {bodyOpen ? <CaretDown size={11} /> : <CaretRight size={11} />}
-              <TextAlignLeft size={12} />
               <span>{t('row.fullBody', { count: entry.multilineBody!.length })}</span>
             </button>
           )}

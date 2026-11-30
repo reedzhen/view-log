@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react'
 import {
   ArrowSquareOut,
   Check,
+  HardDrives,
   PlugsConnected,
   SlidersHorizontal,
-  Sparkle,
   X
 } from '@phosphor-icons/react'
 import type {
@@ -183,8 +183,8 @@ export function SettingsModal({
 
   const navItems: { id: SettingsTab; labelKey: MessageKey; Icon: typeof SlidersHorizontal }[] = [
     { id: 'general', labelKey: 'settings.tab.general', Icon: SlidersHorizontal },
-    { id: 'connection', labelKey: 'settings.tab.connection', Icon: PlugsConnected },
-    { id: 'mcp', labelKey: 'settings.tab.mcp', Icon: Sparkle }
+    { id: 'connection', labelKey: 'settings.tab.connection', Icon: HardDrives },
+    { id: 'mcp', labelKey: 'settings.tab.mcp', Icon: PlugsConnected }
   ]
 
   const activeNav = navItems.find((item) => item.id === activeTab) ?? navItems[0]

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  FolderOpen,
+  Folder,
   HardDrives,
   MagnifyingGlass,
   PencilSimple,
@@ -358,7 +358,7 @@ export function WelcomeScreen({
                         }
                       >
                         {p.mode === 'local' ? (
-                          <FolderOpen size={15} />
+                          <Folder size={15} />
                         ) : (
                           <HardDrives size={15} />
                         )}

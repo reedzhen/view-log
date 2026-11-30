@@ -10,12 +10,10 @@ import {
   ClipboardText,
   Code,
   Copy,
+  FileCode,
   GitDiff,
   MagnifyingGlass,
   ShieldCheck,
-  Sparkle,
-  Stack,
-  Tag,
   WarningCircle
 } from '@phosphor-icons/react'
 import type { IssueBaselineDiff } from '../../../shared/issueDiff'
@@ -175,7 +173,6 @@ export function IssueSummaryDrawer({
           <div className="flex items-center gap-2">
             <WarningCircle
               size={16}
-              weight="duotone"
               className="shrink-0"
               style={{ color: 'var(--vl-accent-text)' }}
             />
@@ -396,7 +393,7 @@ export function IssueSummaryDrawer({
                     </>
                   ) : (
                     <>
-                      <ShieldCheck size={13} weight="bold" />
+                      <ShieldCheck size={13} />
                       <span>{t('issues.maskedCopy')}</span>
                     </>
                   )}
@@ -423,8 +420,7 @@ export function IssueSummaryDrawer({
       ) : !data || data.clusters.length === 0 || visibleClusters.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-20 text-center text-xs text-[var(--vl-text-muted)]">
           <CheckCircle
-            size={!data || data.clusters.length === 0 ? 36 : 32}
-            weight="duotone"
+            size={!data || data.clusters.length === 0 ? 34 : 30}
             className="mb-2.5"
             style={{ color: 'var(--vl-ctx)' }}
           />
@@ -613,14 +609,13 @@ export function IssueSummaryDrawer({
                       {cluster.affectedCtx.map((ctx) => (
                         <span
                           key={ctx}
-                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10.5px]"
+                          className="inline-flex items-center rounded px-1.5 py-0.5 font-mono text-[10.5px]"
                           style={{
                             backgroundColor: 'var(--vl-ctx-bg)',
                             color: 'var(--vl-ctx)'
                           }}
                         >
-                          <Tag size={10} />
-                          <span>{ctx}</span>
+                          {ctx}
                         </span>
                       ))}
                     </div>
@@ -668,7 +663,6 @@ export function IssueSummaryDrawer({
                         className="inline-flex items-center gap-1 text-[var(--vl-text-muted)] transition hover:text-[var(--vl-text)]"
                       >
                         {stackOpen ? <CaretDown size={11} /> : <CaretRight size={11} />}
-                        <Stack size={12} />
                         <span>{t('issues.stack', { count: stackLines.length })}</span>
                       </button>
                     )}
@@ -743,7 +737,7 @@ export function IssueSummaryDrawer({
                           </>
                         ) : (
                           <>
-                            <Sparkle size={11} weight="fill" />
+                            <FileCode size={12} />
                             <span>{t('issues.copyForAi')}</span>
                           </>
                         )}
