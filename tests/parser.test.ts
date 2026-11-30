@@ -210,6 +210,56 @@ describe('structured and generic log parser', () => {
     ])
   })
 
+  it('applies the HTTP summary to JSON content carrying the plain-text HTTP body', () => {
+    const httpContent = (status: number, path: string, biz: string, bizMsg: string): string =>
+      `${status} "POST https api.example.com ${path} HTTP/1.1" 742705.145, 198.51.100.40, "https://example.com/", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", ${biz}, "${bizMsg}", ""`
+    const sample = [
+      JSON.stringify({
+        time: '2026-11-30 17:28:40.097',
+        level: 'ERRO',
+        traceId: '11112222333344445555666677770010',
+        content: `${httpContent(200, '/api/auth/mini-phone-login', '1008', '该手机号未开通员工账号')}\nStack:\n1. 该手机号未开通员工账号\n   1).  myapp/internal/logic/auth.(*Auth).Login`
+      }),
+      JSON.stringify({ time: '2026-11-30 17:28:41.000', content: httpContent(200, '/api/project/list', '0', '') }),
+      JSON.stringify({ time: '2026-11-30 17:28:42.000', content: httpContent(404, '/api/missing', '0', '') }),
+      JSON.stringify({ time: '2026-11-30 17:28:43.000', content: httpContent(502, '/open/device/control', '0', '') }),
+      JSON.stringify({
+        time: '2026-11-30 17:28:31.041',
+        level: 'WARN',
+        traceId: '11112222333344445555666677770011',
+        content: 'auth failed: token is empty, url: /api/auth/profile'
+      })
+    ].join('\n')
+
+    const entries = parseRawText(sample, 'service/2026-11-30.log', 1)
+    expect(entries).toHaveLength(5)
+    expect(entries[0]).toMatchObject({
+      isJson: true,
+      level: 'ERRO',
+      traceId: '11112222333344445555666677770010',
+      message: 'POST /api/auth/mini-phone-login -- [1008] 该手机号未开通员工账号',
+      http: {
+        statusCode: 200,
+        method: 'POST',
+        scheme: 'https',
+        host: 'api.example.com',
+        path: '/api/auth/mini-phone-login',
+        clientIp: '198.51.100.40',
+        bizCode: '1008',
+        bizMessage: '该手机号未开通员工账号'
+      }
+    })
+    expect(entries[0].stackLines?.[0]).toBe('Stack:')
+    // Business code `0` is success: no bizCode, level inferred from status when JSON has no `level`
+    expect(entries.slice(1, 4).map((e) => [e.level, e.http?.statusCode, 'bizCode' in e.http!])).toEqual([
+      ['HTTP', 200, false],
+      ['WARN', 404, false],
+      ['ERRO', 502, false]
+    ])
+    expect(entries[4]).toMatchObject({ level: 'WARN', message: 'auth failed: token is empty, url: /api/auth/profile' })
+    expect('http' in entries[4]).toBe(false)
+  })
+
   it('parses Java Log4j/Spring, PHP Laravel, C# Serilog/ASP.NET, Python Traceback, and standalone stack traces', () => {
     const sample = [
       // 1. Java Log4j `[thread]HH:mm:ss  Method: ...` with JSON params (including array `"time":[...]`) + exception + stack
@@ -576,8 +626,7 @@ describe('structured and generic log parser', () => {
       'plain: ',
       'key:queued',
       'dim:=',
-      'num:true',
-      'plain: ',
+      'plain:true ',
       'key:body',
       'dim:={',
       'key:"cmd"',
@@ -586,7 +635,7 @@ describe('structured and generic log parser', () => {
       'dim:,',
       'key:"retryCount"',
       'dim::',
-      'num:0',
+      'plain:0',
       'dim:}'
     ])
 

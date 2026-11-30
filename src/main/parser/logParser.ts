@@ -19,9 +19,14 @@ const STRUCTURED_SERVICE_RE = new RegExp(
   'i'
 )
 
+// HTTP body: `200 "POST https api.example.com /api/v1/upload HTTP/1.1" 4534.385, 198.51.100.22, ...`
+// Shared by the plain-text header below and the JSON `content` field
+const HTTP_BODY_SRC = String.raw`(\d{3})\s+"([^"]+)"\s+(.*)`
+const HTTP_BODY_RE = new RegExp(`^${HTTP_BODY_SRC}$`)
+
 // 2026-11-26T09:29:24.218+08:00 {traceId} 200 "POST https api.example.com /api/v1/upload HTTP/1.1" ...
 const STRUCTURED_HTTP_RE = new RegExp(
-  `^${TS_PREFIX}\\s+(?:\\{([a-fA-F0-9_-]{8,64})\\}\\s+)?(\\d{3})\\s+"([^"]+)"\\s+(.*)$`
+  `^${TS_PREFIX}\\s+(?:\\{([a-fA-F0-9_-]{8,64})\\}\\s+)?${HTTP_BODY_SRC}$`
 )
 
 // Broad ISO / slash / comma-ms / bracketed timestamp (Java Log4j/Logback/Spring, PHP Monolog/Laravel, C# Serilog/NLog, Python, Go, Nginx)
@@ -361,10 +366,36 @@ function parseHttpMeta(statusStr: string, requestPart: string, tailPart: string)
     tailPart.trim()
   )
   if (bizMatch) {
-    if (bizMatch[1]) meta.bizCode = bizMatch[1]
+    // Business code `0` means success: omit it so it is neither badged nor treated as an error
+    if (bizMatch[1] !== '0') meta.bizCode = bizMatch[1]
     if (bizMatch[2]) meta.bizMessage = bizMatch[2]
   }
   return meta
+}
+
+function buildHttpSummary(
+  statusStr: string,
+  requestPart: string,
+  tailPart: string,
+  isErrFile: boolean
+): { level: LogLevel; message: string; http: HttpErrorMeta } {
+  const http = parseHttpMeta(statusStr, requestPart, tailPart)
+  let level: LogLevel = 'HTTP'
+  if (isErrFile || http.statusCode >= 500 || http.bizCode) {
+    level = 'ERRO'
+  } else if (http.statusCode >= 400) {
+    level = 'WARN'
+  }
+  const summaryParts: string[] = []
+  if (http.method || http.path) {
+    summaryParts.push(`${http.method} ${http.path}`.trim())
+  }
+  if (http.bizCode && http.bizMessage) {
+    summaryParts.push(`[${http.bizCode}] ${http.bizMessage}`)
+  } else {
+    summaryParts.push(http.bizMessage || tailPart.trim())
+  }
+  return { level, message: summaryParts.join(' -- '), http }
 }
 
 interface ParsedHeader {
@@ -522,9 +553,16 @@ function parseJsonLogLine(line: string, isErrFile: boolean): ParsedHeader | null
     message = summaryKeys.length > 0 ? summaryKeys.map((k) => `${k}=${JSON.stringify(obj[k])}`).join(' ') : trimmed
   }
 
+  // `content` carrying the plain-text HTTP body gets the same structured summary as the non-JSON format
+  const httpBody = multilineBody ? null : HTTP_BODY_RE.exec(message)
+  const httpSummary = httpBody ? buildHttpSummary(httpBody[1], httpBody[2], httpBody[3], isErrFile) : undefined
+  if (httpSummary) message = httpSummary.message
+
   let level: LogLevel
   if (rawLevel) {
     level = normalizeLevel(rawLevel)
+  } else if (httpSummary) {
+    level = httpSummary.level
   } else if (errVal || embeddedStackLines.length > 0 || isErrFile) {
     level = 'ERRO'
   } else {
@@ -539,6 +577,7 @@ function parseJsonLogLine(line: string, isErrFile: boolean): ParsedHeader | null
     traceId,
     ctx,
     message,
+    http: httpSummary?.http,
     isJson: true,
     multilineBody,
     embeddedStackLines: embeddedStackLines.length > 0 ? embeddedStackLines : undefined
@@ -836,33 +875,15 @@ function parseHeaderLine(line: string, isErrFile: boolean): ParsedHeader | null 
     const http = STRUCTURED_HTTP_RE.exec(line)
     if (http) {
       const [, timestamp, traceId, statusStr, reqPart, tailPart] = http
-      const meta = parseHttpMeta(statusStr, reqPart, tailPart)
-      const statusCode = meta.statusCode
-      let level: LogLevel = 'HTTP'
-      if (isErrFile || statusCode >= 500 || (meta.bizCode && meta.bizCode !== '0')) {
-        level = 'ERRO'
-      } else if (statusCode >= 400) {
-        level = 'WARN'
-      }
-      const summaryParts: string[] = []
-      if (meta.method || meta.path) {
-        summaryParts.push(`${meta.method} ${meta.path}`.trim())
-      }
-      if (meta.bizCode && meta.bizMessage) {
-        summaryParts.push(`[${meta.bizCode}] ${meta.bizMessage}`)
-      } else if (meta.bizMessage) {
-        summaryParts.push(meta.bizMessage)
-      } else {
-        summaryParts.push(tailPart.trim())
-      }
+      const summary = buildHttpSummary(statusStr, reqPart, tailPart, isErrFile)
       return {
         timestamp,
         displayTime: extractDisplayTime(timestamp),
-        level,
-        levelExplicit: level !== 'HTTP',
+        level: summary.level,
+        levelExplicit: summary.level !== 'HTTP',
         traceId: traceId || undefined,
-        message: summaryParts.join(' -- '),
-        http: meta
+        message: summary.message,
+        http: summary.http
       }
     }
 

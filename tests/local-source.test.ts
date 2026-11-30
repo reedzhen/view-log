@@ -4,11 +4,18 @@ import path from 'path'
 import zlib from 'zlib'
 import { afterEach, describe, expect, it } from 'vitest'
 import { LocalLogSource } from '../src/main/logsource/localSource'
-import { runTraceSearch } from '../src/main/logsource/shared'
+import {
+  runGlobalSearch,
+  runTraceSearch,
+  type BudgetedSearchResponse,
+  type RunGlobalSearchOptions
+} from '../src/main/logsource/shared'
 import { ProfileStore } from '../src/main/profileStore'
 import { SessionManager } from '../src/main/sessionManager'
 import { KnownHostsStore } from '../src/main/ssh/knownHosts'
-import type { LogEntry } from '../src/shared/types'
+import { RemoteExecTimeoutError } from '../src/main/ssh/sshManager'
+import type { DateGroup, GlobalSearchProgress, LogEntry, LogFileItem } from '../src/shared/types'
+import { filterDateGroupsByDays, formatLocalYmd } from '../src/shared/utils'
 
 const FIXTURES_DIR = path.resolve(__dirname, './fixtures')
 const tmpDirs: string[] = []
@@ -527,5 +534,333 @@ describe('LocalLogSource end-to-end', () => {
     )
 
     source.close()
+  })
+})
+
+const gsOpts = { shouldAbort: () => false, isUserCancelled: () => false }
+const MB = 1024 * 1024
+
+function ymdOffset(daysAgo: number): string {
+  const now = new Date()
+  return formatLocalYmd(new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo))
+}
+
+function mkFile(relativePath: string, size: number, date = ymdOffset(0)): LogFileItem {
+  return {
+    relativePath,
+    directory: '',
+    name: relativePath,
+    date,
+    dateSource: 'filename',
+    category: 'service',
+    size,
+    mtimeMs: Date.now(),
+    isGzip: relativePath.endsWith('.gz')
+  }
+}
+
+function mkGroups(files: LogFileItem[]): DateGroup[] {
+  return [{ date: files[0].date, totalSize: files.reduce((acc, f) => acc + f.size, 0), files }]
+}
+
+function mkEntry(file: string, message: string, timestamp = `${ymdOffset(0)} 10:00:00`, line = 1): LogEntry {
+  return {
+    id: `${file}:${line}`,
+    sourceFile: file,
+    startLine: line,
+    endLine: line,
+    timestamp,
+    displayTime: '10:00:00',
+    level: 'ERRO',
+    message,
+    rawHeader: `${timestamp} [ERRO] ${message}`
+  }
+}
+
+function mkResult(entries: LogEntry[], truncated = false): BudgetedSearchResponse {
+  return { entries, totalHits: entries.length, truncated, durationMs: 1, engine: 'rg' }
+}
+
+function runFake(
+  files: LogFileItem[],
+  searchFile: RunGlobalSearchOptions['searchFile'],
+  extra?: Partial<RunGlobalSearchOptions>
+): ReturnType<typeof runGlobalSearch> {
+  return runGlobalSearch({ searchId: 'gs', query: 'boom', days: 7 }, mkGroups(files), {
+    ...gsOpts,
+    engine: 'rg',
+    maxFiles: 40,
+    timeBudgetMs: 25_000,
+    searchFile,
+    ...extra
+  })
+}
+
+describe('global search', () => {
+  it('caps the date window to 7 days and filters by directory and .gz', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-global-search-'))
+    tmpDirs.push(dir)
+    fs.mkdirSync(path.join(dir, 'api'))
+    const [d0, d2, d6, d9] = [0, 2, 6, 9].map(ymdOffset)
+    fs.writeFileSync(
+      path.join(dir, `service-${d0}.log`),
+      [
+        `${d0}T10:00:00.000+08:00 [ERRO] db_timeout user=alice`,
+        `${d0}T10:01:00.000+08:00 [WARN] db_timeout healthcheck`,
+        `${d0}T10:02:00.000+08:00 [ERRO] db_timeout user=bob`
+      ].join('\n') + '\n'
+    )
+    fs.writeFileSync(
+      path.join(dir, 'api', `gateway-${d2}.log`),
+      `${d2}T09:15:00.000+08:00 [ERRO] db_timeout upstream=orders\n`
+    )
+    fs.writeFileSync(
+      path.join(dir, `archive-${d6}.log.gz`),
+      zlib.gzipSync(Buffer.from(`${d6}T08:00:00.000+08:00 [ERRO] db_timeout archived_hit\n`))
+    )
+    fs.writeFileSync(
+      path.join(dir, `old-${d9}.log`),
+      `${d9}T08:00:00.000+08:00 [ERRO] db_timeout ancient_should_not_appear\n`
+    )
+
+    const source = new LocalLogSource(dir)
+    const groups = await source.listFiles()
+
+    const withEpoch: DateGroup[] = [...groups, { date: '1970-01-01', totalSize: 10, files: [] }]
+    expect(filterDateGroupsByDays(withEpoch, 7).map((g) => g.date)).toEqual([d0, d2, d6])
+    const fixedNow = new Date(2026, 10, 30, 12, 0, 0)
+    const dayGroup = (date: string): DateGroup => ({ date, totalSize: 10, files: [] })
+    expect(filterDateGroupsByDays([dayGroup('2026-11-29')], 1, fixedNow).map((g) => g.date)).toEqual([
+      '2026-11-29'
+    ])
+    expect(
+      filterDateGroupsByDays(
+        ['2026-11-23', '2026-11-17', '2026-11-16'].map(dayGroup),
+        7,
+        fixedNow
+      ).map((g) => g.date)
+    ).toEqual(['2026-11-23', '2026-11-17'])
+
+    const progressEvents: GlobalSearchProgress[] = []
+    const res = await source.globalSearch(
+      {
+        searchId: 'gs-1',
+        query: 'db_timeout',
+        excludeTerms: ['healthcheck'],
+        levels: ['ERRO'],
+        days: 30,
+        includeGzip: true
+      },
+      groups,
+      { ...gsOpts, onProgress: (p) => progressEvents.push(p) }
+    )
+    expect(res.days).toBe(7)
+    expect(res.totalHits).toBe(4)
+    expect(res.entries.some((e) => /ancient_should_not_appear|healthcheck/.test(e.message))).toBe(false)
+    expect(res.entries[0].sourceFile).toBe(`archive-${d6}.log.gz`)
+    expect(res.entries[res.entries.length - 1].sourceFile).toBe(`service-${d0}.log`)
+    expect(progressEvents.length).toBeGreaterThanOrEqual(3)
+
+    const dirRes = await source.globalSearch(
+      { searchId: 'gs-2', query: 'db_timeout', days: 7, directory: 'api' },
+      groups,
+      gsOpts
+    )
+    expect(dirRes.totalHits).toBe(1)
+    expect(dirRes.entries[0].sourceFile).toBe(`api/gateway-${d2}.log`)
+
+    const noGzipRes = await source.globalSearch(
+      { searchId: 'gs-3', query: 'db_timeout', days: 7 },
+      groups,
+      gsOpts
+    )
+    expect(noGzipRes.entries.some((e) => e.message.includes('archived_hit'))).toBe(false)
+    source.close()
+  })
+
+  it('stops at the total hit cap, per-file cap and scan budget', async () => {
+    const files = [1, 2, 3, 4, 5].map((n) => mkFile(`f${n}.log`, 10 * MB))
+    const capped = await runFake(files, async ({ file, maxMatches }) =>
+      mkResult(Array.from({ length: maxMatches }, (_, i) => mkEntry(file.relativePath, 'boom', undefined, i + 1)), true)
+    )
+    expect(capped.totalHits).toBe(200)
+    expect(capped.scannedFiles).toBe(4)
+    expect(capped.truncatedReason).toBe('max_matches')
+
+    const perFile = await runFake(files.slice(0, 1), async ({ file }) =>
+      mkResult([mkEntry(file.relativePath, 'boom')], true)
+    )
+    expect(perFile.truncatedReason).toBe('per_file')
+
+    // Oversized file is tail-sampled (8 MB counted), next 10 MB file crosses the 15 MB budget
+    const sampled: Record<string, boolean> = {}
+    const budget = await runFake(
+      [mkFile('huge.log', 512 * MB), ...files],
+      async ({ file, sampledTail }) => {
+        sampled[file.relativePath] = sampledTail
+        return mkResult([])
+      },
+      { largeFileThresholdBytes: 256 * MB, cumulativeScanBytesBudget: 15 * MB }
+    )
+    expect(sampled).toEqual({ 'huge.log': true, 'f1.log': false })
+    expect(budget.truncatedReason).toBe('budget')
+    expect(budget.scannedFiles).toBe(2)
+  })
+
+  it('skips per-file timeouts, stops on first timeout when asked, and aborts on other errors', async () => {
+    const files = [mkFile('slow.log', MB), mkFile('normal.log', MB)]
+    const searchFile: RunGlobalSearchOptions['searchFile'] = async ({ file }) => {
+      if (file.relativePath === 'slow.log') throw new RemoteExecTimeoutError(8)
+      return mkResult([mkEntry(file.relativePath, 'boom')])
+    }
+    const skipped = await runFake(files, searchFile)
+    expect(skipped.skippedFiles).toBe(1)
+    expect(skipped.totalHits).toBe(1)
+
+    const stopped = await runFake(files, searchFile, { stopOnFileTimeout: true })
+    expect(stopped.truncatedReason).toBe('budget')
+    expect(stopped.totalHits).toBe(0)
+
+    await expect(
+      runFake(files, async () => {
+        throw new Error('SSH connection unavailable')
+      })
+    ).rejects.toThrow(/SSH connection unavailable/)
+  })
+
+  it('prefilters plain files in one batch and fully searches only hit files', async () => {
+    const files = [1, 2, 3, 4, 5].map((n) => mkFile(`f${n}.log`, 1000))
+    const batches: string[][] = []
+    const searched: string[] = []
+    const res = await runFake(
+      files,
+      async ({ file }) => {
+        searched.push(file.relativePath)
+        return mkResult([mkEntry(file.relativePath, '设备不存在')])
+      },
+      {
+        prefilterBatch: async (batch) => {
+          batches.push(batch.map((f) => f.relativePath))
+          return { matchedPaths: new Set(['f2.log']), skippedPaths: new Set(['f1.log']) }
+        }
+      }
+    )
+    expect(batches).toEqual([files.map((f) => f.relativePath)])
+    expect(searched).toEqual(['f2.log'])
+    expect(res.skippedFiles).toBe(1)
+    expect(res.scannedFiles).toBe(4)
+    expect(res.totalHits).toBe(1)
+  })
+
+  it('keeps partial results on user stop, sorts mixed timestamps, and ignores archives past maxFiles', async () => {
+    let cancelled = false
+    const stopped = await runFake(
+      [mkFile('a.log', MB), mkFile('b.log', MB)],
+      async ({ file }) => {
+        cancelled = true
+        return mkResult([mkEntry(file.relativePath, 'boom')], true)
+      },
+      { isUserCancelled: () => cancelled }
+    )
+    expect(stopped.truncatedReason).toBe('cancelled')
+    expect(stopped.totalHits).toBe(1)
+    expect(stopped.fileSummaries[0]?.truncated).toBe(true)
+
+    // ISO 'T' and space separators sort chronologically instead of by ASCII
+    const d0 = ymdOffset(0)
+    const sorted = await runFake([mkFile('space.log', MB), mkFile('iso.log', MB)], async ({ file }) =>
+      mkResult([
+        file.relativePath === 'space.log'
+          ? mkEntry('space.log', 'later', `${d0} 10:00:00`)
+          : mkEntry('iso.log', 'earlier', `${d0}T08:00:00.000+08:00`)
+      ])
+    )
+    expect(sorted.entries.map((e) => e.message)).toEqual(['earlier', 'later'])
+
+    const archivePastCap = await runGlobalSearch(
+      { searchId: 'gs', query: 'boom', days: 7, includeGzip: true },
+      mkGroups([mkFile('a.log', 256), mkFile('big.log.gz', 80 * MB)]),
+      { ...gsOpts, engine: 'local', maxFiles: 1, timeBudgetMs: 15_000, searchFile: async () => mkResult([]) }
+    )
+    expect(archivePastCap.skippedFiles).toBe(0)
+  })
+
+  it('local search folds Unicode case, caps .gz decompression, and stops mid-file', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-gs-local-'))
+    tmpDirs.push(dir)
+    const d0 = ymdOffset(0)
+    fs.writeFileSync(
+      path.join(dir, `unicode-${d0}.log`),
+      `${d0} 11:00:00 [ERRO] ПРИВЕТ_МИР CAFÉ_AUTH\n${d0} 11:00:01 [ERRO] ПРИВЕТ_МИР second_hit\n`
+    )
+    const filler = `${d0} 12:00:00 [INFO] ${'z'.repeat(512)}\n`.repeat(2000)
+    fs.writeFileSync(path.join(dir, `stream-${d0}.log`), filler + `${d0} 12:59:59 [ERRO] late_eof_needle\n`)
+    // Last match sits right before the 32 MB decompression cap and must still be flushed
+    const padLine = `${d0} 00:00:00 [INFO] ${'x'.repeat(1000)}\n`
+    const padCount = Math.floor((32 * MB - 120) / Buffer.byteLength(padLine))
+    fs.writeFileSync(
+      path.join(dir, `huge-${d0}.log.gz`),
+      zlib.gzipSync(
+        Buffer.from(padLine.repeat(padCount) + `${d0} 00:00:01 [ERRO] gz_tail_boundary_hit\n` + padLine.repeat(200))
+      )
+    )
+
+    const source = new LocalLogSource(dir)
+    try {
+      const file = `unicode-${d0}.log`
+      expect((await source.search({ file, query: 'привет_мир' })).totalHits).toBe(2)
+      expect((await source.search({ file, query: 'привет_мир', caseSensitive: true })).totalHits).toBe(0)
+
+      const streamRes = await source.search(
+        { file: `stream-${d0}.log`, query: 'late_eof_needle' },
+        { shouldStop: () => true, maxDecompressedBytes: 0 }
+      )
+      expect(streamRes.totalHits).toBe(0)
+      expect(streamRes.budgetCapped).toBe(true)
+
+      const gzRes = await source.globalSearch(
+        { searchId: 'gs-gz-cap', query: 'gz_tail_boundary_hit', days: 7, includeGzip: true },
+        await source.listFiles(),
+        gsOpts
+      )
+      expect(gzRes.truncatedReason).toBe('budget')
+      expect(gzRes.totalHits).toBe(1)
+    } finally {
+      source.close()
+    }
+  })
+
+  it('SessionManager reuses the listed files and honors cancel during listing', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-sm-gs-'))
+    tmpDirs.push(dir)
+    const logDir = path.join(dir, 'logs')
+    fs.mkdirSync(logDir)
+    const d0 = ymdOffset(0)
+    fs.writeFileSync(path.join(logDir, `app-${d0}.log`), `${d0} 10:00:00 [ERRO] db_timeout\n`)
+    const sm = new SessionManager(
+      new KnownHostsStore(path.join(dir, 'known_hosts.json')),
+      new ProfileStore(path.join(dir, 'profiles.json'), {
+        isEncryptionAvailable: () => false,
+        encryptString: (s) => Buffer.from(s, 'utf8'),
+        decryptString: (b) => b.toString('utf8')
+      })
+    )
+    try {
+      await sm.connect({ mode: 'local', host: '', port: 22, username: '', logDir })
+      const res = await sm.globalSearch({ searchId: 'sm-1', query: 'db_timeout', days: 99 })
+      expect(res.days).toBe(7)
+      expect(res.totalHits).toBe(1)
+
+      const internals = sm as unknown as { lastListedFiles: unknown; prefetchedFiles: unknown }
+      internals.lastListedFiles = null
+      internals.prefetchedFiles = null
+      const pending = sm.globalSearch({ searchId: 'sm-2', query: 'db_timeout', days: 7 })
+      sm.cancelGlobalSearch()
+      const cancelled = await pending
+      expect(cancelled.truncatedReason).toBe('cancelled')
+      expect(cancelled.scannedFiles).toBe(0)
+    } finally {
+      sm.dispose()
+    }
   })
 })

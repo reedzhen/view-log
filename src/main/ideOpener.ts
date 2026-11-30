@@ -47,14 +47,14 @@ const JETBRAINS_MAC_APPS: Partial<Record<IdeType, string[]>> = {
   goland: ['GoLand'],
   idea: ['IntelliJ IDEA', 'IntelliJ IDEA CE', 'IntelliJ IDEA Ultimate'],
   pycharm: ['PyCharm', 'PyCharm CE', 'PyCharm Professional'],
-  webstorm: ['WebStorm']
+  phpstorm: ['PhpStorm']
 }
 
 const JETBRAINS_WIN_APPS: Partial<Record<IdeType, { dirPrefix: string; exe: string }>> = {
   goland: { dirPrefix: 'GoLand', exe: 'goland64.exe' },
   idea: { dirPrefix: 'IntelliJ IDEA', exe: 'idea64.exe' },
   pycharm: { dirPrefix: 'PyCharm', exe: 'pycharm64.exe' },
-  webstorm: { dirPrefix: 'WebStorm', exe: 'webstorm64.exe' }
+  phpstorm: { dirPrefix: 'PhpStorm', exe: 'phpstorm64.exe' }
 }
 
 const JETBRAINS_LINUX_APPS: Partial<
@@ -71,7 +71,7 @@ const JETBRAINS_LINUX_APPS: Partial<
     dirPrefix: 'pycharm',
     sh: 'pycharm.sh'
   },
-  webstorm: { bins: ['webstorm'], dirPrefix: 'WebStorm', sh: 'webstorm.sh' }
+  phpstorm: { bins: ['phpstorm'], dirPrefix: 'PhpStorm', sh: 'phpstorm.sh' }
 }
 
 /**
@@ -190,7 +190,7 @@ function findFileBySuffixBounded(
 const MAX_RESOLVED_CACHE = 300
 const NEGATIVE_CACHE_TTL_MS = 45_000
 const resolvedFileCache = new Map<string, { filePath: string | null; cachedAt: number }>()
-const installedIdeCache = new Map<string, string | null>()
+const installedIdeCache = new Map<string, string>()
 
 function readResolvedCache(
   root: string,
@@ -306,7 +306,7 @@ export function buildIdeUrl(
     case 'goland':
     case 'idea':
     case 'pycharm':
-    case 'webstorm':
+    case 'phpstorm':
       return `${ide}://open?file=${encodeURIComponent(normalizedRawPath)}&line=${line}`
     case 'system':
       return null
@@ -327,42 +327,30 @@ export function buildIdeUrl(
   }
 }
 
-function findInstalledMacApp(ide: IdeType, appNames: string[]): string | null {
-  if (process.platform !== 'darwin') return null
-  const cacheKey = `mac:${ide}`
-  if (installedIdeCache.has(cacheKey)) {
-    const hit = installedIdeCache.get(cacheKey)!
-    if (!hit || fs.existsSync(hit)) return hit
-  }
-  const roots = ['/Applications', path.join(os.homedir(), 'Applications')]
-  for (const name of appNames) {
-    for (const root of roots) {
-      const bundle = path.join(root, `${name}.app`)
-      if (fs.existsSync(bundle)) {
-        installedIdeCache.set(cacheKey, bundle)
-        return bundle
-      }
-    }
-  }
-  installedIdeCache.set(cacheKey, null)
-  return null
+/**
+ * Cache only successful lookups: a miss is re-checked on the next click so an IDE installed
+ * while the app is running is picked up without a restart.
+ */
+function lookupInstalled(
+  cacheKey: string | null,
+  isValid: (target: string) => boolean,
+  find: () => string | null
+): string | null {
+  const hit = cacheKey ? installedIdeCache.get(cacheKey) : undefined
+  if (hit && isValid(hit)) return hit
+  const found = find()
+  if (cacheKey && found) installedIdeCache.set(cacheKey, found)
+  return found
 }
 
-function findInstalledWinJetBrainsExe(
-  ide: IdeType,
-  spec: { dirPrefix: string; exe: string }
+/** Newest `<root>/<dirPrefix*>/bin/<binName>` across roots, by numeric-aware descending dir name. */
+function findNewestInstallBin(
+  roots: string[],
+  dirPrefix: string,
+  binName: string,
+  isValid: (target: string) => boolean
 ): string | null {
-  if (process.platform !== 'win32') return null
-  const cacheKey = `win:${ide}`
-  if (installedIdeCache.has(cacheKey)) {
-    const hit = installedIdeCache.get(cacheKey)!
-    if (!hit || fs.existsSync(hit)) return hit
-  }
-  const roots = [
-    process.env['LOCALAPPDATA'] ? path.join(process.env['LOCALAPPDATA'], 'Programs') : '',
-    process.env['ProgramFiles'] ? path.join(process.env['ProgramFiles'], 'JetBrains') : ''
-  ].filter(Boolean)
-
+  const prefix = dirPrefix.toLowerCase()
   for (const root of roots) {
     let entries: fs.Dirent[]
     try {
@@ -370,20 +358,44 @@ function findInstalledWinJetBrainsExe(
     } catch {
       continue
     }
-    const matchingDirs = entries
-      .filter((e) => e.isDirectory() && e.name.toLowerCase().startsWith(spec.dirPrefix.toLowerCase()))
+    const dirs = entries
+      .filter((e) => e.isDirectory() && e.name.toLowerCase().startsWith(prefix))
       .map((e) => e.name)
-      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
-    for (const dirName of matchingDirs) {
-      const candidate = path.join(root, dirName, 'bin', spec.exe)
-      if (isReadableFileSync(candidate)) {
-        installedIdeCache.set(cacheKey, candidate)
-        return candidate
-      }
+      .sort((x, y) => y.localeCompare(x, undefined, { numeric: true }))
+    for (const dirName of dirs) {
+      const candidate = path.join(root, dirName, 'bin', binName)
+      if (isValid(candidate)) return candidate
     }
   }
-  installedIdeCache.set(cacheKey, null)
   return null
+}
+
+function findInstalledMacApp(ide: IdeType, appNames: string[]): string | null {
+  if (process.platform !== 'darwin') return null
+  const roots = ['/Applications', path.join(os.homedir(), 'Applications')]
+  return lookupInstalled(`mac:${ide}`, isDirectorySync, () => {
+    for (const name of appNames) {
+      for (const root of roots) {
+        const bundle = path.join(root, `${name}.app`)
+        if (isDirectorySync(bundle)) return bundle
+      }
+    }
+    return null
+  })
+}
+
+function findInstalledWinJetBrainsExe(
+  ide: IdeType,
+  spec: { dirPrefix: string; exe: string }
+): string | null {
+  if (process.platform !== 'win32') return null
+  const roots = [
+    process.env['LOCALAPPDATA'] ? path.join(process.env['LOCALAPPDATA'], 'Programs') : '',
+    process.env['ProgramFiles'] ? path.join(process.env['ProgramFiles'], 'JetBrains') : ''
+  ].filter(Boolean)
+  return lookupInstalled(`win:${ide}`, isReadableFileSync, () =>
+    findNewestInstallBin(roots, spec.dirPrefix, spec.exe, isReadableFileSync)
+  )
 }
 
 function isExecutableFileSync(target: string): boolean {
@@ -410,13 +422,6 @@ export function findInstalledLinuxJetBrainsBin(
   const spec = JETBRAINS_LINUX_APPS[ide]
   if (!spec) return null
 
-  const useCache = !opts
-  const cacheKey = `linux:${ide}`
-  if (useCache && installedIdeCache.has(cacheKey)) {
-    const hit = installedIdeCache.get(cacheKey)!
-    if (!hit || isExecutableFileSync(hit)) return hit
-  }
-
   const homeDir = opts?.homeDir ?? os.homedir()
   const pathDirs = (opts?.pathEnv ?? process.env['PATH'] ?? '')
     .split(':')
@@ -430,43 +435,18 @@ export function findInstalledLinuxJetBrainsBin(
       path.join(homeDir, '.local', 'bin')
     ])
   )
+  const installRoots = opts?.installRoots ?? ['/opt', path.join(homeDir, '.local', 'share', 'JetBrains')]
 
-  for (const dir of binDirs) {
-    for (const bin of spec.bins) {
-      const candidate = path.join(dir, bin)
-      if (isExecutableFileSync(candidate)) {
-        if (useCache) installedIdeCache.set(cacheKey, candidate)
-        return candidate
+  // Tests inject a fake filesystem layout via `opts`, so skip the process-wide cache for them
+  return lookupInstalled(opts ? null : `linux:${ide}`, isExecutableFileSync, () => {
+    for (const dir of binDirs) {
+      for (const bin of spec.bins) {
+        const candidate = path.join(dir, bin)
+        if (isExecutableFileSync(candidate)) return candidate
       }
     }
-  }
-
-  const installRoots = opts?.installRoots ?? [
-    '/opt',
-    path.join(homeDir, '.local', 'share', 'JetBrains')
-  ]
-  for (const root of installRoots) {
-    let entries: fs.Dirent[]
-    try {
-      entries = fs.readdirSync(root, { withFileTypes: true })
-    } catch {
-      continue
-    }
-    const matchingDirs = entries
-      .filter((e) => e.isDirectory() && e.name.toLowerCase().startsWith(spec.dirPrefix.toLowerCase()))
-      .map((e) => e.name)
-      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
-    for (const dirName of matchingDirs) {
-      const candidate = path.join(root, dirName, 'bin', spec.sh)
-      if (isExecutableFileSync(candidate)) {
-        if (useCache) installedIdeCache.set(cacheKey, candidate)
-        return candidate
-      }
-    }
-  }
-
-  if (useCache) installedIdeCache.set(cacheKey, null)
-  return null
+    return findNewestInstallBin(installRoots, spec.dirPrefix, spec.sh, isExecutableFileSync)
+  })
 }
 
 function openWithMacApp(appPath: string, filePath: string, line: number): Promise<void> {

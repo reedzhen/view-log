@@ -58,7 +58,8 @@ export function useLogWorkspace({
   const [caseSensitive, setCaseSensitive] = useState(false)
   const [selectedLevels, setSelectedLevels] = useState<LogLevel[]>([])
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>(defaultSortOrder)
-  const [allStacksExpanded, setAllStacksExpanded] = useState(false)
+  // `null` = auto (only stacks with hits open); the toolbar button sets an explicit expand / collapse
+  const [allStacksExpanded, setAllStacksExpanded] = useState<boolean | null>(null)
   const [searchResult, setSearchResult] = useState<SearchResponse | null>(null)
   const [searching, setSearching] = useState(false)
   const [activeTimeBucket, setActiveTimeBucket] = useState<ActiveTimeBucket | null>(null)
@@ -75,6 +76,7 @@ export function useLogWorkspace({
     caseSensitive,
     sortOrder,
     chunkMeta,
+    browseCount: browseState.entries.length,
     loadingEarlier,
     searchResult
   }
@@ -149,6 +151,16 @@ export function useLogWorkspace({
     [clearSearch, logListRef, setViewError]
   )
 
+  const reloadTailChunkIfEmpty = useCallback(
+    (file: LogFileItem | null) => {
+      const cur = latestRef.current
+      if (!cur.tailMode && file && cur.chunkMeta === null && cur.browseCount === 0) {
+        void loadFileTailChunk(file)
+      }
+    },
+    [loadFileTailChunk]
+  )
+
   const executeRemoteSearch = useCallback(
     async (override?: {
       file?: LogFileItem
@@ -157,10 +169,11 @@ export function useLogWorkspace({
       isRegex?: boolean
       caseSensitive?: boolean
       sortOrder?: 'asc' | 'desc'
-    }) => {
+      targetEntry?: { id: string; startLine: number }
+    }): Promise<string | null> => {
       const cur = latestRef.current
       const targetFile = override?.file ?? cur.selectedFile
-      if (!targetFile) return
+      if (!targetFile) return null
       const rawQ = (override?.query ?? cur.query).trim()
       const lvls = override?.levels ?? cur.selectedLevels
       const rx = override?.isRegex ?? cur.isRegex
@@ -174,11 +187,12 @@ export function useLogWorkspace({
         setSearchResult(null)
         setSubmittedQuery('')
         setSearching(false)
-        return
+        reloadTailChunkIfEmpty(targetFile)
+        return null
       }
       if (q && rx && !isValidRegex(q)) {
         setSearching(false)
-        return
+        return null
       }
 
       setSearching(true)
@@ -195,17 +209,27 @@ export function useLogWorkspace({
           sortOrder: order,
           maxMatches: 300
         })
-        if (reqSeq !== searchReqSeqRef.current) return
+        if (reqSeq !== searchReqSeqRef.current) return null
         setSearchResult(res)
-        logListRef.current?.scrollToTop()
+        // A new search shows its hits again even after "collapse all" on the previous results
+        setAllStacksExpanded((v) => (v === false ? null : v))
+        const target = override?.targetEntry
+        const matched = target
+          ? res.entries.find((e) => e.id === target.id || e.startLine === target.startLine)
+          : undefined
+        if (!matched) {
+          logListRef.current?.scrollToTop()
+        }
+        return matched?.id ?? null
       } catch (err) {
-        if (reqSeq !== searchReqSeqRef.current || isCancelledIpcError(err)) return
+        if (reqSeq !== searchReqSeqRef.current || isCancelledIpcError(err)) return null
         setViewError(cleanIpcError(err))
+        return null
       } finally {
         if (reqSeq === searchReqSeqRef.current) setSearching(false)
       }
     },
-    [logListRef, setViewError]
+    [logListRef, reloadTailChunkIfEmpty, setViewError]
   )
 
   const handleLoadEarlier = useCallback(async (): Promise<void> => {
@@ -264,12 +288,17 @@ export function useLogWorkspace({
         void executeRemoteSearch(override)
       } else if (clearWhenEmpty) {
         clearSearch(false)
+        reloadTailChunkIfEmpty(cur.selectedFile)
       }
     },
-    [clearSearch, executeRemoteSearch]
+    [clearSearch, executeRemoteSearch, reloadTailChunkIfEmpty]
   )
 
-  const handleClearSearch = useCallback(() => clearSearch(true), [clearSearch])
+  const handleClearSearch = useCallback(() => {
+    const cur = latestRef.current
+    clearSearch(true)
+    reloadTailChunkIfEmpty(cur.selectedFile)
+  }, [clearSearch, reloadTailChunkIfEmpty])
 
   const handleToggleLevel = useCallback(
     (level: LogLevel): void => {
@@ -343,6 +372,29 @@ export function useLogWorkspace({
     (keyword: string, level: LogLevel) =>
       applyPresetSearch(keyword, { caseSensitive: false, levels: [level] }),
     [applyPresetSearch]
+  )
+
+  const applySearchForFile = useCallback(
+    async (
+      file: LogFileItem,
+      opts: { query: string; isRegex: boolean; caseSensitive: boolean; levels: LogLevel[] },
+      targetEntry?: { id: string; startLine: number }
+    ): Promise<string | null> => {
+      resetAllWorkspaceLogs()
+      setQuery(opts.query)
+      setIsRegex(opts.isRegex)
+      setCaseSensitive(opts.caseSensitive)
+      setSelectedLevels(opts.levels)
+      return executeRemoteSearch({
+        file,
+        query: opts.query,
+        isRegex: opts.isRegex,
+        caseSensitive: opts.caseSensitive,
+        levels: opts.levels,
+        targetEntry
+      })
+    },
+    [executeRemoteSearch, resetAllWorkspaceLogs]
   )
 
   const handleSelectTimeBucket = useCallback(
@@ -471,6 +523,7 @@ export function useLogWorkspace({
     handleToggleSortOrder,
     handleFilterKeywordInFile,
     handleApplyIssueFilter,
+    applySearchForFile,
     handleSelectTimeBucket
   }
 }

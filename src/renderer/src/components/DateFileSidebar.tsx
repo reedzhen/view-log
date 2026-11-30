@@ -3,17 +3,16 @@ import {
   CalendarBlank,
   CaretDown,
   CaretRight,
-  FileArchive,
-  FileText,
   Folder,
   MagnifyingGlass,
-  WarningCircle,
   X
 } from '@phosphor-icons/react'
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from '../../../shared/layout'
 import type { DateGroup, DefaultDateRange, LogFileItem } from '../../../shared/types'
+import { filterDateGroupsByDays } from '../../../shared/utils'
 import { useI18n } from '../i18n'
 import { formatBytes, formatFriendlyDate } from '../utils/format'
+import { CompactSelect } from './LogToolbar'
 
 type SidebarViewMode = 'date' | 'directory'
 
@@ -33,12 +32,6 @@ interface DateFileSidebarProps {
 interface DirGroup {
   directory: string
   files: { file: LogFileItem; dateGroup: DateGroup }[]
-}
-
-function parseYmdToUtcMs(ymd: string): number {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd)
-  if (!m) return 0
-  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
 }
 
 export const DateFileSidebar = memo(function DateFileSidebar({
@@ -107,18 +100,7 @@ export const DateFileSidebar = memo(function DateFileSidebar({
   // Apply 7d / 30d / all time window relative to the latest date available
   const rangeFilteredGroups = useMemo(() => {
     if (dateRange === 'all' || groups.length === 0) return groups
-    const days = dateRange === '7d' ? 7 : 30
-    const now = new Date()
-    const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
-    const latestFileUtc = parseYmdToUtcMs(groups[0].date)
-    const anchorUtc =
-      latestFileUtc > 0 && todayUtc - latestFileUtc > days * 86400000 ? latestFileUtc : todayUtc
-    const cutoffUtc = anchorUtc - (days - 1) * 86400000
-
-    return groups.filter((g) => {
-      const ts = parseYmdToUtcMs(g.date)
-      return ts === 0 || ts >= cutoffUtc
-    })
+    return filterDateGroupsByDays(groups, dateRange === '7d' ? 7 : 30)
   }, [groups, dateRange])
 
   const filteredDateGroups = useMemo(() => {
@@ -204,21 +186,22 @@ export const DateFileSidebar = memo(function DateFileSidebar({
         }`}
       >
         <div className="flex min-w-0 items-center gap-1.5">
-          {file.category === 'error' ? (
-            <WarningCircle
-              size={13}
-              className="shrink-0"
-              style={{ color: 'var(--vl-erro)' }}
-            />
-          ) : file.isGzip ? (
-            <FileArchive size={13} className="shrink-0 text-[var(--vl-text-dim)]" />
-          ) : (
-            <FileText
-              size={13}
-              className="shrink-0"
-              style={{ color: active ? 'var(--vl-accent-text)' : 'var(--vl-text-muted)' }}
-            />
-          )}
+          <span
+            aria-hidden="true"
+            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+              file.category !== 'error' && file.isGzip ? 'border-[1.5px]' : ''
+            }`}
+            style={
+              file.category === 'error'
+                ? { backgroundColor: 'var(--vl-erro)' }
+                : file.isGzip
+                  ? { borderColor: active ? 'var(--vl-accent)' : 'var(--vl-text-dim)' }
+                  : {
+                      backgroundColor: active ? 'var(--vl-accent)' : 'var(--vl-text-dim)',
+                      opacity: active ? 1 : 0.45
+                    }
+            }
+          />
           {showDirBadge && file.directory && (
             <span
               className={`shrink-0 font-mono text-[10px] ${
@@ -304,22 +287,16 @@ export const DateFileSidebar = memo(function DateFileSidebar({
           )}
 
           {/* Time range dropdown: 7d / 30d / all */}
-          <div className="relative flex h-7 shrink-0 items-center">
-            <select
-              aria-label={t('sidebar.timeRangeLabel')}
-              value={dateRange}
-              onChange={(e) => setDateRange(e.target.value as DefaultDateRange)}
-              className="h-full cursor-pointer appearance-none rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] pr-5 pl-2 text-[11px] text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] focus:border-[var(--vl-accent)] focus:outline-none"
-            >
-              <option value="7d">{t('sidebar.range.7d')}</option>
-              <option value="30d">{t('sidebar.range.30d')}</option>
-              <option value="all">{t('sidebar.range.all')}</option>
-            </select>
-            <CaretDown
-              size={10}
-              className="pointer-events-none absolute right-1.5 text-[var(--vl-text-dim)]"
-            />
-          </div>
+          <CompactSelect
+            ariaLabel={t('sidebar.timeRangeLabel')}
+            value={dateRange}
+            wrapperClassName="h-7 shrink-0"
+            onChange={(val) => setDateRange(val as DefaultDateRange)}
+          >
+            <option value="7d">{t('sidebar.range.7d')}</option>
+            <option value="30d">{t('sidebar.range.30d')}</option>
+            <option value="all">{t('sidebar.range.all')}</option>
+          </CompactSelect>
         </div>
       </div>
 

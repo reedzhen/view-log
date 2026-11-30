@@ -25,6 +25,10 @@ import {
   summarizeReleaseNotes
 } from '../src/main/updateChecker'
 import { getThemeOption, normalizeThemeMode } from '../src/renderer/src/utils/themes'
+import {
+  clampFloatingDialogOffset
+} from '../src/shared/layout'
+import { hasCaseFoldableChars } from '../src/shared/utils'
 
 const tmpDirs: string[] = []
 const cleanupCallbacks: Array<() => Promise<void> | void> = []
@@ -468,6 +472,19 @@ describe('version bumping and release artifact organization', () => {
         installRoots: [optDir]
       })
     ).toBe(toolboxGoland)
+
+    // 4. PhpStorm Linux binary discovery
+    const phpstormSh = path.join(optDir, 'PhpStorm-2025.1', 'bin', 'phpstorm.sh')
+    fs.mkdirSync(path.dirname(phpstormSh), { recursive: true })
+    fs.writeFileSync(phpstormSh, '#!/bin/sh\n', { mode: 0o755 })
+    expect(
+      findInstalledLinuxJetBrainsBin('phpstorm', {
+        platform: 'linux',
+        homeDir,
+        pathEnv: binDir,
+        installRoots: [optDir]
+      })
+    ).toBe(phpstormSh)
   })
 
   it('defaults to Linear theme in dark mode while preserving explicit and legacy choices', () => {
@@ -678,5 +695,52 @@ describe('version bumping and release artifact organization', () => {
     expect(upgraded.getState().status).toBe('idle')
     expect(upgraded.getState().latestVersion).toBeUndefined()
     expect(upgraded.getState().dismissedVersion).toBeUndefined()
+  })
+
+  it('detects case-foldable characters for fast fixed-string matching', () => {
+    expect(hasCaseFoldableChars('设备不存在 1234 !@#')).toBe(false)
+    expect(hasCaseFoldableChars('Error')).toBe(true)
+    expect(hasCaseFoldableChars('привет')).toBe(true)
+    expect(hasCaseFoldableChars('café')).toBe(true)
+  })
+
+  it('clamps floating dialog drag offsets within reachable viewport bounds', () => {
+    const dialog = { width: 704, height: 624 }
+    const viewport = { width: 1280, height: 800 }
+
+    // Centered and normal in-bounds offsets stay untouched
+    expect(clampFloatingDialogOffset({ x: 0, y: 0 }, dialog, viewport)).toEqual({ x: 0, y: 0 })
+    expect(clampFloatingDialogOffset({ x: 180, y: 40 }, dialog, viewport)).toEqual({
+      x: 180,
+      y: 40
+    })
+
+    // Cannot drag top edge past topInset (8px) -> baseTop = 88, minY = -80
+    expect(clampFloatingDialogOffset({ x: 0, y: -500 }, dialog, viewport)).toEqual({
+      x: 0,
+      y: -80
+    })
+
+    // Cannot drag bottom past keeping 48px drag header visible -> maxY = 800 - 48 - 88 = 664
+    expect(clampFloatingDialogOffset({ x: 0, y: 2000 }, dialog, viewport)).toEqual({
+      x: 0,
+      y: 664
+    })
+
+    // Keeps at least 120px width reachable on both left and right edges
+    expect(clampFloatingDialogOffset({ x: -2000, y: 0 }, dialog, viewport)).toEqual({
+      x: -872,
+      y: 0
+    })
+    expect(clampFloatingDialogOffset({ x: 2000, y: 0 }, dialog, viewport)).toEqual({
+      x: 872,
+      y: 0
+    })
+
+    // Zero-size viewport (window minimized) resets to center
+    expect(clampFloatingDialogOffset({ x: 100, y: 100 }, dialog, { width: 0, height: 0 })).toEqual({
+      x: 0,
+      y: 0
+    })
   })
 })

@@ -10,17 +10,18 @@ import type {
   ContextResponse,
   DateGroup,
   FileIssueReport,
+  GlobalSearchRequest,
+  GlobalSearchResponse,
   LogEntry,
   LogLevel,
   SearchRequest,
-  SearchResponse,
   TraceSearchRequest,
   TraceSearchResponse
 } from '../../shared/types'
 import { pickLocaleText } from '../../shared/locale'
 import { getEntryRawText } from '../../shared/logEntry'
 import { matchesExcludeTerms } from '../../shared/searchQuery'
-import { clampInt } from '../../shared/utils'
+import { clampInt, hasCaseFoldableChars } from '../../shared/utils'
 import { groupFilesByDate, isSupportedLogName, type RawFileEntry } from '../parser/files'
 import {
   isLogHeaderStart,
@@ -35,11 +36,15 @@ import {
   DEFAULT_CHUNK_BYTES,
   DEFAULT_MAX_MATCHES,
   emptyChunk,
+  GLOBAL_SEARCH_GZIP_DECOMPRESS_LIMIT_BYTES,
   MAX_TAIL_PENDING_BYTES,
   runAnalyzeFile,
+  runGlobalSearch,
   runTraceSearch,
   trimLeadingHeadlessEntries,
   trimLeadingPartialLineFromBuffer,
+  type BudgetedSearchResponse,
+  type GlobalSearchRuntimeOptions,
   type LogSource,
   type TailHandle
 } from './shared'
@@ -48,6 +53,8 @@ const SCAN_BUF_SIZE = 512 * 1024
 const MAX_CONTEXT_BYTES = 2 * 1024 * 1024
 const MAX_TAIL_POLL_BYTES = 512 * 1024
 const MAX_BLOCK_LINES = 250
+const LOCAL_GLOBAL_MAX_FILES = 80
+const LOCAL_GLOBAL_TIME_BUDGET_MS = 15_000
 const BINARY_PROBE_BYTES = 4096
 const EXPLICIT_INFO_DEBU_HEAD_RE =
   /^.{0,45}?(?:\[(?:INFO|INF|DEBU|DEBUG|DBG|TRACE|TRC)\]|\b(?:level|lvl)="?(?:info|inf|debug|debu|dbg|trace|trc)"?\b|"(?:level|lvl|severity|@l)"\s*:\s*"(?:INFO|INF|DEBUG|DEBU|DBG|TRACE|TRC)")/i
@@ -197,18 +204,24 @@ async function readLineWindowByByteScan(
 /**
  * Fast streaming UTF-8 line reader for plain & `.gz` files without `readline` async-iterator overhead.
  * Returning `true` from `onLine` stops reading and closes underlying streams immediately.
+ * `stopped` reports an early stop from `shouldStop` or the `.gz` decompression cap.
  */
 function forEachFileLine(
   fullPath: string,
-  onLine: (line: string, lineNo: number) => boolean | void
-): Promise<number> {
+  onLine: (line: string, lineNo: number) => boolean | void,
+  options?: { shouldStop?: () => boolean; maxDecompressedBytes?: number }
+): Promise<{ lineNo: number; stopped: boolean }> {
   return new Promise((resolve, reject) => {
     const fileStream = fs.createReadStream(fullPath, { highWaterMark: 256 * 1024 })
-    const gunzip = fullPath.toLowerCase().endsWith('.gz') ? zlib.createGunzip() : null
+    const isGzip = fullPath.toLowerCase().endsWith('.gz')
+    const gunzip = isGzip ? zlib.createGunzip() : null
     const source = gunzip ? fileStream.pipe(gunzip) : fileStream
     const decoder = new StringDecoder('utf8')
+    const maxBytes = (isGzip && options?.maxDecompressedBytes) || Infinity
     let carry = ''
     let lineNo = 0
+    let totalBytes = 0
+    let stopped = false
     let settled = false
 
     const closeAll = (): void => {
@@ -219,7 +232,7 @@ function forEachFileLine(
       if (settled) return
       settled = true
       closeAll()
-      resolve(lineNo)
+      resolve({ lineNo, stopped })
     }
     const finishErr = (err: Error): void => {
       if (settled) return
@@ -232,7 +245,18 @@ function forEachFileLine(
     gunzip?.on('error', finishErr)
     source.on('data', (chunk: Buffer) => {
       if (settled) return
-      const data = carry + decoder.write(chunk)
+      if (options?.shouldStop?.()) {
+        stopped = true
+        finishOk()
+        return
+      }
+      let buf = chunk
+      if (totalBytes + buf.length > maxBytes) {
+        buf = buf.subarray(0, maxBytes - totalBytes)
+        stopped = true
+      }
+      totalBytes += buf.length
+      const data = carry + decoder.write(buf)
       let start = 0
       let nl: number
       while ((nl = data.indexOf('\n', start)) !== -1) {
@@ -246,6 +270,7 @@ function forEachFileLine(
         }
       }
       carry = start === 0 ? data : data.slice(start)
+      if (stopped) finishOk()
     })
     source.on('end', () => {
       if (settled) return
@@ -514,10 +539,11 @@ export class LocalLogSource implements LogSource {
       totalSeen = totalLinesSeen
     } else {
       const slice: NumberedLine[] = []
-      totalSeen = await forEachFileLine(fullPath, (line, lineNo) => {
+      const res = await forEachFileLine(fullPath, (line, lineNo) => {
         if (lineNo >= startLine && lineNo <= endLine) slice.push({ lineNo, text: line })
         return lineNo > endLine
       })
+      totalSeen = res.lineNo
       entries = parseNumberedLines(slice, req.file)
     }
 
@@ -531,7 +557,11 @@ export class LocalLogSource implements LogSource {
     }
   }
 
-  async search(req: SearchRequest): Promise<SearchResponse> {
+  /** `scanOpts` is only passed by global search to bound each file scan. */
+  async search(
+    req: SearchRequest,
+    scanOpts?: { shouldStop: () => boolean; maxDecompressedBytes: number }
+  ): Promise<BudgetedSearchResponse> {
     const startedAt = Date.now()
     const fullPath = this.resolveSafeFilePath(req.file)
     const maxMatches = clampInt(req.maxMatches, DEFAULT_MAX_MATCHES, 1, 1000)
@@ -554,7 +584,7 @@ export class LocalLogSource implements LogSource {
       if (req.isRegex) {
         const regex = new RegExp(query, req.caseSensitive ? '' : 'i')
         matcher = (line) => regex.test(line)
-      } else if (req.caseSensitive) {
+      } else if (req.caseSensitive || !hasCaseFoldableChars(query)) {
         matcher = (line) => line.includes(query)
       } else {
         const lowerQ = query.toLowerCase()
@@ -615,15 +645,22 @@ export class LocalLogSource implements LogSource {
       return false
     }
 
-    await forEachFileLine(fullPath, (line, lineNo) => {
-      if (blockBuffer.length > 0 && isLogHeaderStart(line) && flushBlock()) return true
-      const isMatch = matcher ? matcher(line) : false
-      if (isMatch) blockHasMatch = true
-      blockBuffer.push({ lineNo, text: line, isMatch })
-      return blockBuffer.length > MAX_BLOCK_LINES && flushBlock()
-    })
+    const scanRes = await forEachFileLine(
+      fullPath,
+      (line, lineNo) => {
+        if (blockBuffer.length > 0 && isLogHeaderStart(line) && flushBlock()) return true
+        const isMatch = matcher ? matcher(line) : false
+        if (isMatch) blockHasMatch = true
+        blockBuffer.push({ lineNo, text: line, isMatch })
+        return blockBuffer.length > MAX_BLOCK_LINES && flushBlock()
+      },
+      scanOpts
+    )
     if (!truncated || isTailSample) {
       flushBlock()
+    }
+    if (scanRes.stopped) {
+      truncated = true
     }
 
     const orderedEntries =
@@ -635,13 +672,45 @@ export class LocalLogSource implements LogSource {
       orderedEntries.reverse()
     }
 
-    return {
+    const result: BudgetedSearchResponse = {
       entries: orderedEntries,
       totalHits: orderedEntries.length,
       truncated,
       durationMs: Date.now() - startedAt,
       engine: 'local'
     }
+    if (scanRes.stopped) {
+      result.budgetCapped = true
+    }
+    return result
+  }
+
+  async globalSearch(
+    req: GlobalSearchRequest,
+    groups: DateGroup[],
+    options: GlobalSearchRuntimeOptions
+  ): Promise<GlobalSearchResponse> {
+    return runGlobalSearch(req, groups, {
+      ...options,
+      engine: 'local',
+      maxFiles: LOCAL_GLOBAL_MAX_FILES,
+      timeBudgetMs: LOCAL_GLOBAL_TIME_BUDGET_MS,
+      // `shouldStop` is polled per read chunk so a single huge file honors cancel and the time budget
+      searchFile: ({ file, maxMatches, shouldStop }) =>
+        this.search(
+          {
+            file: file.relativePath,
+            query: req.query,
+            excludeTerms: req.excludeTerms,
+            isRegex: req.isRegex,
+            caseSensitive: req.caseSensitive,
+            levels: req.levels,
+            sortOrder: 'asc',
+            maxMatches
+          },
+          { shouldStop, maxDecompressedBytes: GLOBAL_SEARCH_GZIP_DECOMPRESS_LIMIT_BYTES }
+        )
+    })
   }
 
   async traceSearch(req: TraceSearchRequest): Promise<TraceSearchResponse> {

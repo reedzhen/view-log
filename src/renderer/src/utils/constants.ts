@@ -28,7 +28,7 @@ export const IDE_DESCRIPTORS: readonly IdeDescriptor[] = [
   { value: 'goland', shortLabel: 'GoLand', displayLabel: 'GoLand' },
   { value: 'idea', shortLabel: 'IDEA', displayLabel: 'IntelliJ IDEA' },
   { value: 'pycharm', shortLabel: 'PyCharm', displayLabel: 'PyCharm' },
-  { value: 'webstorm', shortLabel: 'WebStorm', displayLabel: 'WebStorm' },
+  { value: 'phpstorm', shortLabel: 'PhpStorm', displayLabel: 'PhpStorm' },
   { value: 'zed', shortLabel: 'Zed', displayLabel: 'Zed' },
   { value: 'system' },
   { value: 'custom' }

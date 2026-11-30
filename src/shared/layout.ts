@@ -46,3 +46,44 @@ export function saveSidebarWidth(width: number): void {
     // ignore storage failures
   }
 }
+
+export interface DialogOffset {
+  x: number
+  y: number
+}
+
+/**
+ * Clamp a centered floating dialog's (x, y) translation offset so its top drag handle
+ * always stays reachable inside the viewport.
+ */
+export function clampFloatingDialogOffset(
+  offset: DialogOffset,
+  dialogSize: { width: number; height: number },
+  viewportSize: { width: number; height: number },
+  topInset = 8
+): DialogOffset {
+  const { width: dw, height: dh } = dialogSize
+  const { width: vw, height: vh } = viewportSize
+  if (dw <= 0 || dh <= 0 || vw <= 0 || vh <= 0) {
+    return { x: 0, y: 0 }
+  }
+
+  const baseLeft = (vw - dw) / 2
+  const baseTop = (vh - dh) / 2
+  const minVisibleX = Math.min(120, dw, vw)
+  const minVisibleHeader = Math.min(48, dh, vh)
+
+  const minX = minVisibleX - baseLeft - dw
+  const maxX = vw - minVisibleX - baseLeft
+  const clampedX = minX <= maxX ? Math.min(maxX, Math.max(minX, offset.x)) : 0
+
+  const effectiveTopInset = Math.max(0, Math.min(topInset, Math.max(0, vh - minVisibleHeader)))
+  const minY = effectiveTopInset - baseTop
+  const maxY = Math.max(minY, vh - minVisibleHeader - baseTop)
+  const clampedY = Math.min(maxY, Math.max(minY, offset.y))
+
+  return {
+    x: Math.round(clampedX),
+    y: Math.round(clampedY)
+  }
+}

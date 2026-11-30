@@ -22,19 +22,24 @@ import { useCopyFeedback } from '../hooks/useCopyFeedback'
 import { useI18n } from '../i18n'
 
 const EMPTY_STRINGS: readonly string[] = []
+const SOURCE_BADGE_CLASS =
+  'shrink-0 rounded bg-[var(--vl-surface-2)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--vl-text-secondary)]'
 
 interface LogEntryRowProps {
   entry: LogEntry
   highlightRegex?: RegExp | null
-  globalExpandStacks: boolean
+  /** `true` / `false`: expand / collapse every stack; `null`: expand only stacks containing a search hit. */
+  globalExpandStacks: boolean | null
+  syntaxHighlight: boolean
   showSourceBadge?: boolean
   isFocused?: boolean
   canOpenInIde?: boolean
   preferredIdeLabel?: string
   onOpenCodeLocation?: (codeLocation: string) => void
   onFilterKeywordInFile?: (keyword: string) => void
-  onCrossFileTrace?: (traceId: string) => void
+  onCrossFileTrace?: (traceId: string, sourceFile: string) => void
   onViewContext?: (entry: LogEntry) => void
+  onOpenSourceFile?: (entry: LogEntry) => void
 }
 
 function levelBadgeStyle(level: LogLevel): { color: string; backgroundColor: string } {
@@ -58,8 +63,6 @@ function tokenColor(kind: MessageTokenKind): string | undefined {
       return 'var(--vl-tok-key)'
     case 'val':
       return 'var(--vl-tok-val)'
-    case 'num':
-      return 'var(--vl-tok-num)'
     case 'dim':
       return 'var(--vl-text-dim)'
     case 'erro':
@@ -82,29 +85,33 @@ const SyntaxHighlightedMessage = memo(function SyntaxHighlightedMessage({
   if (runs.length === 0) {
     return <></>
   }
-  if (runs.length === 1 && !runs[0].highlighted && runs[0].kind === 'plain') {
+  if (runs.length === 1 && !runs[0].highlighted && !tokenColor(runs[0].kind)) {
     return <>{runs[0].text}</>
   }
 
   return (
     <>
-      {runs.map((run, i) =>
-        run.highlighted ? (
-          <mark
-            key={i}
-            className="rounded-xs px-0.5"
-            style={{ backgroundColor: 'var(--vl-mark-bg)', color: 'var(--vl-mark-fg)' }}
-          >
-            {run.text}
-          </mark>
-        ) : run.kind === 'plain' ? (
-          <span key={i}>{run.text}</span>
-        ) : (
-          <span key={i} style={{ color: tokenColor(run.kind) }}>
+      {runs.map((run, i) => {
+        if (run.highlighted) {
+          return (
+            <mark
+              key={i}
+              className="rounded-xs px-0.5"
+              style={{ backgroundColor: 'var(--vl-mark-bg)', color: 'var(--vl-mark-fg)' }}
+            >
+              {run.text}
+            </mark>
+          )
+        }
+        const color = tokenColor(run.kind)
+        return color ? (
+          <span key={i} style={{ color }}>
             {run.text}
           </span>
+        ) : (
+          <span key={i}>{run.text}</span>
         )
-      )}
+      })}
     </>
   )
 })
@@ -175,6 +182,7 @@ export const LogEntryRow = memo(function LogEntryRow({
   entry,
   highlightRegex = null,
   globalExpandStacks,
+  syntaxHighlight,
   showSourceBadge = false,
   isFocused = false,
   canOpenInIde = false,
@@ -182,7 +190,8 @@ export const LogEntryRow = memo(function LogEntryRow({
   onOpenCodeLocation,
   onFilterKeywordInFile,
   onCrossFileTrace,
-  onViewContext
+  onViewContext,
+  onOpenSourceFile
 }: LogEntryRowProps): React.JSX.Element {
   const { t } = useI18n()
   const stackLines = entry.stackLines ?? EMPTY_STRINGS
@@ -214,8 +223,7 @@ export const LogEntryRow = memo(function LogEntryRow({
     setLocalStackOpen(null)
   }, [globalExpandStacks])
 
-  const stackExpanded =
-    localStackOpen !== null ? localStackOpen : globalExpandStacks || matchedInsideStack
+  const stackExpanded = localStackOpen ?? globalExpandStacks ?? matchedInsideStack
 
   const parsedStackMeta = useMemo(() => {
     if (!stackExpanded || stackLines.length === 0) return null
@@ -237,6 +245,7 @@ export const LogEntryRow = memo(function LogEntryRow({
     void copy('row', getEntryRawText(entry))
   }
 
+  // Thin level bar keeps ERRO/WARN rows easy to spot while scrolling, without tinting the whole row
   const borderLeftColor = isFocused
     ? 'var(--vl-accent)'
     : entry.level === 'ERRO'
@@ -245,13 +254,7 @@ export const LogEntryRow = memo(function LogEntryRow({
         ? 'color-mix(in srgb, var(--vl-warn) 65%, transparent)'
         : 'transparent'
 
-  const rowBgClass = isFocused
-    ? 'bg-[var(--vl-accent-soft)]'
-    : entry.level === 'ERRO'
-      ? 'bg-[var(--vl-erro-row-bg)] hover:bg-[var(--vl-hover)]'
-      : entry.level === 'WARN'
-        ? 'bg-[var(--vl-warn-row-bg)] hover:bg-[var(--vl-hover)]'
-        : 'hover:bg-[var(--vl-hover)]'
+  const rowBgClass = isFocused ? 'bg-[var(--vl-accent-soft)]' : 'hover:bg-[var(--vl-hover)]'
 
   return (
     <div
@@ -279,12 +282,20 @@ export const LogEntryRow = memo(function LogEntryRow({
           {entry.startLine}
         </span>
 
-        {/* Source file badge (cross-file TraceDrawer) */}
-        {showSourceBadge && (
-          <span className="shrink-0 rounded bg-[var(--vl-surface-2)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--vl-text-secondary)]">
-            {entry.sourceFile}
-          </span>
-        )}
+        {/* Source file badge (cross-file TraceDrawer / GlobalSearchDrawer) */}
+        {showSourceBadge &&
+          (onOpenSourceFile ? (
+            <button
+              type="button"
+              onClick={() => onOpenSourceFile(entry)}
+              title={t('row.openSourceFileTitle', { file: entry.sourceFile })}
+              className={`${SOURCE_BADGE_CLASS} transition hover:bg-[var(--vl-accent-soft)] hover:text-[var(--vl-accent-text)]`}
+            >
+              {entry.sourceFile}
+            </button>
+          ) : (
+            <span className={SOURCE_BADGE_CLASS}>{entry.sourceFile}</span>
+          ))}
 
         {/* Time */}
         {entry.displayTime && (
@@ -309,7 +320,7 @@ export const LogEntryRow = memo(function LogEntryRow({
           (onCrossFileTrace ? (
             <button
               type="button"
-              onClick={() => onCrossFileTrace(entry.traceId!)}
+              onClick={() => onCrossFileTrace(entry.traceId!, entry.sourceFile)}
               title={t('row.traceTitle', { id: entry.traceId })}
               className="inline-flex shrink-0 items-center rounded px-1 -mx-0.5 text-[11px] transition hover:bg-[var(--vl-trace-bg)]"
               style={{ color: 'var(--vl-trace)' }}
@@ -401,8 +412,10 @@ export const LogEntryRow = memo(function LogEntryRow({
                 <span className="text-[11px] text-[var(--vl-text-dim)]">{entry.http.clientIp}</span>
               )}
             </div>
-          ) : (
+          ) : syntaxHighlight ? (
             <SyntaxHighlightedMessage text={entry.message} regex={resolvedRegex} />
+          ) : (
+            <HighlightedText text={entry.message} regex={resolvedRegex} />
           )}
         </div>
 
@@ -419,7 +432,7 @@ export const LogEntryRow = memo(function LogEntryRow({
                 hasMultilineBody || hasJsonDetail || hasStack ? 'right-full mr-1.5' : 'right-0'
               }`}
             >
-              {entry.http && (
+              {entry.http && !entry.isJson && (
                 <button
                   type="button"
                   onClick={() => setShowRaw((v) => !v)}

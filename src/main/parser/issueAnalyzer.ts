@@ -207,7 +207,7 @@ function buildDisplayFields(
     if (stackHeadline) {
       return splitDisplayTitleAndDetail(stackHeadline)
     }
-    if (entry.http.bizCode && entry.http.bizCode !== '0') {
+    if (entry.http.bizCode) {
       return {
         title: pickLocaleText(
           `接口返回业务错误码 ${entry.http.bizCode}`,

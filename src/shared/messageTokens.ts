@@ -1,4 +1,4 @@
-export type MessageTokenKind = 'plain' | 'key' | 'val' | 'num' | 'dim' | 'erro'
+export type MessageTokenKind = 'plain' | 'key' | 'val' | 'dim' | 'erro'
 
 interface MessageToken {
   kind: MessageTokenKind
@@ -120,17 +120,17 @@ function scanInlineJson(text: string, start: number, limit: number, out: Message
     if (ch === '-' || (ch >= '0' && ch <= '9')) {
       let end = i + 1
       while (end < limit && /[0-9.eE+-]/.test(text[end])) end++
-      pushToken(local, 'num', text.slice(i, end))
+      pushToken(local, 'plain', text.slice(i, end))
       i = end
       continue
     }
     if (text.startsWith('true', i)) {
-      pushToken(local, 'num', 'true')
+      pushToken(local, 'plain', 'true')
       i += 4
       continue
     }
     if (text.startsWith('false', i)) {
-      pushToken(local, 'num', 'false')
+      pushToken(local, 'plain', 'false')
       i += 5
       continue
     }
@@ -148,13 +148,13 @@ function scanInlineJson(text: string, start: number, limit: number, out: Message
 function classifyKvValue(key: string, value: string): MessageTokenKind {
   if (!value || DIM_VAL_RE.test(value)) return 'dim'
   if (ERR_KEY_RE.test(key) && !SAFE_ERR_VAL_RE.test(value)) return 'erro'
-  if (NUM_OR_BOOL_RE.test(value)) return 'num'
+  if (NUM_OR_BOOL_RE.test(value)) return 'plain'
   return 'val'
 }
 
 /**
  * Lightweight single-pass O(N) semantic tokenizer for log messages.
- * Highlights `key=value` pairs, inline JSON objects, URLs, IPv4s, UUIDs, POSIX paths, numbers, and booleans
+ * Highlights `key=value` pairs, inline JSON objects, URLs, IPv4s, UUIDs and POSIX paths
  * while keeping narrative prose clean and readable.
  */
 export function tokenizeLogMessage(text: string): MessageToken[] {

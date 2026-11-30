@@ -202,7 +202,7 @@ describe('Feature 1: Local IDE code jump resolver', () => {
     expect(buildIdeUrl('vscode', '/tmp/a.go', 42, 7)).toBe('vscode://file/tmp/a.go:42:7')
     expect(buildIdeUrl('goland', '/tmp/a.go', 42)).toContain('goland://open?')
     expect(buildIdeUrl('pycharm', '/tmp/a.py', 18)).toContain('pycharm://open?')
-    expect(buildIdeUrl('webstorm', '/tmp/a.ts', 9)).toContain('webstorm://open?')
+    expect(buildIdeUrl('phpstorm', '/tmp/a.php', 9)).toContain('phpstorm://open?')
     expect(buildIdeUrl('system', '/tmp/a.rs', 5)).toBeNull()
     expect(
       buildIdeUrl('custom', '/tmp/a.rs', 12, 3, 'windsurf://file{file}:{line}:{col}')

@@ -17,7 +17,7 @@ export type IdeType =
   | 'goland'
   | 'idea'
   | 'pycharm'
-  | 'webstorm'
+  | 'phpstorm'
   | 'zed'
   | 'system'
   | 'custom'
@@ -323,6 +323,59 @@ export interface TraceSearchResponse {
   durationMs: number
 }
 
+export type GlobalSearchDays = 1 | 3 | 7
+
+export type GlobalSearchTruncatedReason =
+  | 'max_matches'
+  | 'max_files'
+  | 'per_file'
+  | 'budget'
+  | 'cancelled'
+
+export interface GlobalSearchRequest {
+  searchId: string
+  query: string
+  excludeTerms?: string[]
+  isRegex?: boolean
+  caseSensitive?: boolean
+  levels?: LogLevel[]
+  /** Values other than 1 / 3 fall back to 7 in the main process. */
+  days?: number
+  directory?: string
+  includeGzip?: boolean
+}
+
+export interface GlobalSearchFileSummary {
+  file: string
+  hits: number
+  truncated: boolean
+  sampledTail?: boolean
+}
+
+export interface GlobalSearchProgress {
+  searchId: string
+  scannedFiles: number
+  totalFiles: number
+  currentFile: string
+  totalHits: number
+}
+
+export interface GlobalSearchResponse {
+  searchId: string
+  entries: LogEntry[]
+  fileSummaries: GlobalSearchFileSummary[]
+  days: GlobalSearchDays
+  dateFrom?: string
+  dateTo?: string
+  candidateFiles: number
+  scannedFiles: number
+  skippedFiles: number
+  totalHits: number
+  truncatedReason?: GlobalSearchTruncatedReason
+  durationMs: number
+  engine: 'rg' | 'grep' | 'local'
+}
+
 export interface ContextRequest {
   file: string
   line: number
@@ -531,6 +584,9 @@ export const IPC_CHANNELS = {
   FILES_LIST: 'files:list',
   LOGS_CHUNK: 'logs:chunk',
   LOGS_SEARCH: 'logs:search',
+  LOGS_GLOBAL_SEARCH: 'logs:globalSearch',
+  LOGS_GLOBAL_SEARCH_CANCEL: 'logs:globalSearchCancel',
+  LOGS_GLOBAL_SEARCH_PROGRESS: 'logs:globalSearchProgress',
   LOGS_TRACE: 'logs:trace',
   LOGS_CONTEXT: 'logs:context',
   LOGS_ANALYZE: 'logs:analyze',

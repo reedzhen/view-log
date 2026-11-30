@@ -10,6 +10,7 @@ export const zhCN = {
   'titlebar.switchConnection': '（点击切换）',
   'titlebar.connectHint': '连接服务器或本地目录',
   'titlebar.selectOrNewConnection': '选择或新建连接...',
+  'titlebar.globalSearch': '全局搜索 ({shortcut})',
   'titlebar.refresh': '刷新 ({shortcut})',
   'titlebar.mode': '外观模式',
   'titlebar.mode.system': '跟随系统',
@@ -101,6 +102,8 @@ export const zhCN = {
   'settings.reading.sortDescOpt': '最新优先',
   'settings.reading.sortAscOpt': '时间正序',
   'settings.reading.rangeTitle': '文件列表默认范围',
+  'settings.reading.syntaxTitle': '正文语法高亮',
+  'settings.reading.syntaxDesc': '按当前主题色柔和区分键值与错误字段',
 
   // WelcomeScreen
   'welcome.tagline': 'SSH 与本地日志查看器',
@@ -270,6 +273,7 @@ export const zhCN = {
   'row.copyTitle': '复制整条日志',
   'row.openInIde': '在 {ide} 中打开 {loc}',
   'row.bindIdeFirst': '点击关联本地源码目录后跳转 IDE（{loc}）',
+  'row.openSourceFileTitle': '在主视图打开 {file} 并定位到此行',
 
   // ContextDrawer
   'context.title': '上下文',
@@ -288,6 +292,36 @@ export const zhCN = {
   'trace.copyForAi': '复制给 AI',
   'trace.copyForAiTitle': '复制脱敏后的跨文件链路与本地源码片段，直接发给 AI',
   'trace.copiedForAi': '已复制',
+
+  // GlobalSearchDrawer
+  'globalSearch.title': '全局搜索',
+  'globalSearch.scopeFiles': '{count} 个文件',
+  'globalSearch.placeholder': '跨文件搜索日志，支持 -排除词，按回车开始...',
+  'globalSearch.stop': '停止',
+  'globalSearch.rangeLabel': '全局搜索时间范围',
+  'globalSearch.range.7d': '近 7 天',
+  'globalSearch.range.3d': '近 3 天',
+  'globalSearch.range.1d': '今天',
+  'globalSearch.dirLabel': '目录范围',
+  'globalSearch.allDirs': '全部目录',
+  'globalSearch.includeGzip': '含 .gz',
+  'globalSearch.includeGzipTitle': '包含压缩归档（解压量和归档数量有上限，过大的归档会跳过）',
+  'globalSearch.preparing': '准备扫描...',
+  'globalSearch.scanningFile': '正在扫描 {scanned}/{total}：{file}',
+  'globalSearch.progressHits': '已命中 {count} 条',
+  'globalSearch.summary': '命中 {hits} 条 · {duration}',
+  'globalSearch.summaryDetail': '已扫 {scanned}/{total} 个文件 · {engine}',
+  'globalSearch.fileFilterLabel': '按命中文件筛选',
+  'globalSearch.allMatchedFiles': '全部命中 ({hits} 条 · {files} 文件)',
+  'globalSearch.idleHint': '输入关键词或选择级别，按回车开始跨文件搜索',
+  'globalSearch.empty': '{range}内未检索到匹配的日志条目',
+  'globalSearch.notice.stopped': '已手动停止，保留当前已命中结果',
+  'globalSearch.notice.maxMatches': '已达 {count} 条上限提前停止，可缩小关键词或时间范围',
+  'globalSearch.notice.capped': '已达扫描保护上限（已扫 {scanned}/{total} 个文件），仅展示部分结果',
+  'globalSearch.notice.partialBudget': '部分大文件或归档已达单文件扫描上限，仅展示部分结果',
+  'globalSearch.notice.perFileCap': '单个文件命中较多，仅展示部分，可在主视图打开对应文件查看全部',
+  'globalSearch.notice.sampledTail': '{count} 个超大文件只扫描了末尾部分',
+  'globalSearch.notice.skipped': '已跳过 {count} 个超时、无权限或超限归档文件',
 
   // IssueSummaryDrawer
   'issues.title': '异常汇总',

@@ -51,6 +51,9 @@ export function useAppLayout(syncOverlayDeps: { connected: boolean; homeOpen: bo
   const [defaultDateRange, setDefaultDateRangeState] = useState<DefaultDateRange>(
     loadSavedDefaultDateRange
   )
+  const [logSyntaxHighlight, setLogSyntaxHighlightState] = useState<boolean>(
+    () => localStorage.getItem('viewlog-log-syntax-highlight') !== 'false'
+  )
   const [systemDark, setSystemDark] = useState<boolean>(() =>
     window.matchMedia('(prefers-color-scheme: dark)').matches
   )
@@ -81,6 +84,11 @@ export function useAppLayout(syncOverlayDeps: { connected: boolean; homeOpen: bo
   const setDefaultDateRange = useCallback((range: DefaultDateRange) => {
     setDefaultDateRangeState(range)
     localStorage.setItem('viewlog-default-date-range', range)
+  }, [])
+
+  const setLogSyntaxHighlight = useCallback((enabled: boolean) => {
+    setLogSyntaxHighlightState(enabled)
+    localStorage.setItem('viewlog-log-syntax-highlight', String(enabled))
   }, [])
 
   const preferredSidebarWidthRef = useRef(preferredSidebarWidth)
@@ -194,6 +202,8 @@ export function useAppLayout(syncOverlayDeps: { connected: boolean; homeOpen: bo
     setDefaultSortOrder,
     defaultDateRange,
     setDefaultDateRange,
+    logSyntaxHighlight,
+    setLogSyntaxHighlight,
     isFullScreen,
     sidebarOpen,
     toggleSidebar,

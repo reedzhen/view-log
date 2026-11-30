@@ -4,6 +4,7 @@ import {
   ArrowsClockwise,
   ArrowSquareOut,
   GearSix,
+  MagnifyingGlass,
   SidebarSimple
 } from '@phosphor-icons/react'
 import type {
@@ -39,6 +40,7 @@ interface TitleBarProps {
   onEditProfile: (profile: ServerProfile) => void
   onManageConnections: () => void
   onDisconnect: () => void
+  onOpenGlobalSearch: () => void
   onRefresh: () => void
   onOpenSettings: () => void
   onOpenMcpSettings?: () => void
@@ -66,6 +68,7 @@ export function TitleBar({
   onEditProfile,
   onManageConnections,
   onDisconnect,
+  onOpenGlobalSearch,
   onRefresh,
   onOpenSettings,
   onOpenMcpSettings,
@@ -77,6 +80,7 @@ export function TitleBar({
   const isMac = platform === 'darwin'
   const isWin = platform === 'win32'
   const refreshShortcut = isMac ? 'Cmd+R' : 'Ctrl+R'
+  const globalSearchShortcut = isMac ? 'Cmd+Shift+F' : 'Ctrl+Shift+F'
 
   const [updatePopoverOpen, setUpdatePopoverOpen] = useState(false)
   const updateMenuRef = useRef<HTMLDivElement | null>(null)
@@ -269,17 +273,30 @@ export function TitleBar({
         )}
 
         {!showingHome && status.connected && !status.idleDisconnected && (
-          <button
-            type="button"
-            data-testid="refresh-btn"
-            aria-busy={refreshing}
-            onClick={onRefresh}
-            disabled={refreshing}
-            title={t('titlebar.refresh', { shortcut: refreshShortcut })}
-            className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)] disabled:opacity-45"
-          >
-            <ArrowsClockwise size={15} className={refreshing ? 'animate-spin' : ''} />
-          </button>
+          <>
+            <button
+              type="button"
+              data-testid="global-search-btn"
+              onClick={onOpenGlobalSearch}
+              title={t('titlebar.globalSearch', { shortcut: globalSearchShortcut })}
+              aria-label={t('titlebar.globalSearch', { shortcut: globalSearchShortcut })}
+              className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+            >
+              <MagnifyingGlass size={15} />
+            </button>
+
+            <button
+              type="button"
+              data-testid="refresh-btn"
+              aria-busy={refreshing}
+              onClick={onRefresh}
+              disabled={refreshing}
+              title={t('titlebar.refresh', { shortcut: refreshShortcut })}
+              className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)] disabled:opacity-45"
+            >
+              <ArrowsClockwise size={15} className={refreshing ? 'animate-spin' : ''} />
+            </button>
+          </>
         )}
 
         <button

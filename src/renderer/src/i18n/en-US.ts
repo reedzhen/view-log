@@ -12,6 +12,7 @@ export const enUS: Record<MessageKey, string> = {
   'titlebar.switchConnection': ' (Click to switch)',
   'titlebar.connectHint': 'Connect to SSH server or local directory',
   'titlebar.selectOrNewConnection': 'Select or create connection...',
+  'titlebar.globalSearch': 'Global Search ({shortcut})',
   'titlebar.refresh': 'Refresh ({shortcut})',
   'titlebar.mode': 'Appearance',
   'titlebar.mode.system': 'System',
@@ -103,6 +104,8 @@ export const enUS: Record<MessageKey, string> = {
   'settings.reading.sortDescOpt': 'Newest first',
   'settings.reading.sortAscOpt': 'Oldest first',
   'settings.reading.rangeTitle': 'Default File Time Range',
+  'settings.reading.syntaxTitle': 'Message Syntax Highlight',
+  'settings.reading.syntaxDesc': 'Subtly tint key-value pairs and error fields with the active theme',
 
   // WelcomeScreen
   'welcome.tagline': 'SSH & local log viewer',
@@ -272,6 +275,7 @@ export const enUS: Record<MessageKey, string> = {
   'row.copyTitle': 'Copy full log entry',
   'row.openInIde': 'Open {loc} in {ide}',
   'row.bindIdeFirst': 'Click to configure local source directory for IDE jump ({loc})',
+  'row.openSourceFileTitle': 'Open {file} at this line',
 
   // ContextDrawer
   'context.title': 'Context',
@@ -290,6 +294,36 @@ export const enUS: Record<MessageKey, string> = {
   'trace.copyForAi': 'Copy for AI',
   'trace.copyForAiTitle': 'Copy redacted cross-file trace with mapped local source snippets for AI',
   'trace.copiedForAi': 'Copied',
+
+  // GlobalSearchDrawer
+  'globalSearch.title': 'Global Search',
+  'globalSearch.scopeFiles': '{count} files',
+  'globalSearch.placeholder': 'Search across log files, supports -exclude, press Enter...',
+  'globalSearch.stop': 'Stop',
+  'globalSearch.rangeLabel': 'Global search time window',
+  'globalSearch.range.7d': 'Last 7d',
+  'globalSearch.range.3d': 'Last 3d',
+  'globalSearch.range.1d': 'Today',
+  'globalSearch.dirLabel': 'Directory scope',
+  'globalSearch.allDirs': 'All dirs',
+  'globalSearch.includeGzip': 'Include .gz',
+  'globalSearch.includeGzipTitle': 'Include .gz archives (decompressed size and archive count are capped; oversized archives are skipped)',
+  'globalSearch.preparing': 'Preparing scan...',
+  'globalSearch.scanningFile': 'Scanning {scanned}/{total}: {file}',
+  'globalSearch.progressHits': '{count} hits',
+  'globalSearch.summary': '{hits} hits · {duration}',
+  'globalSearch.summaryDetail': 'Scanned {scanned}/{total} files · {engine}',
+  'globalSearch.fileFilterLabel': 'Filter by matched file',
+  'globalSearch.allMatchedFiles': 'All hits ({hits} · {files} files)',
+  'globalSearch.idleHint': 'Enter keywords or select levels, then press Enter to search across files',
+  'globalSearch.empty': 'No matching log entries found within {range}',
+  'globalSearch.notice.stopped': 'Stopped by user; keeping hits found so far',
+  'globalSearch.notice.maxMatches': 'Stopped early at {count}-hit limit; narrow your query or time window',
+  'globalSearch.notice.capped': 'Scan guardrail cap reached (scanned {scanned}/{total} files); showing partial results',
+  'globalSearch.notice.partialBudget': 'Some large files or archives hit per-file scan limits; showing partial results',
+  'globalSearch.notice.perFileCap': 'Some files have more hits than shown; open a file in the main view to see all',
+  'globalSearch.notice.sampledTail': '{count} large file(s) scanned from the end only',
+  'globalSearch.notice.skipped': '{count} timed-out, unreadable, or oversized archive file(s) skipped',
 
   // IssueSummaryDrawer
   'issues.title': 'Issues',

@@ -7,19 +7,53 @@ import type {
   ContextResponse,
   DateGroup,
   FileIssueReport,
+  GlobalSearchDays,
+  GlobalSearchFileSummary,
+  GlobalSearchProgress,
+  GlobalSearchRequest,
+  GlobalSearchResponse,
+  GlobalSearchTruncatedReason,
   LogEntry,
+  LogFileItem,
   LogLevel,
   SearchRequest,
   SearchResponse,
   TraceSearchRequest,
   TraceSearchResponse
 } from '../../shared/types'
+import {
+  CANCELLED_SUPERSEDED_MSG,
+  filterDateGroupsByDays,
+  matchesGlobalSearchDir
+} from '../../shared/utils'
 import { analyzeLogEntries } from '../parser/issueAnalyzer'
 import { isLogHeaderStart } from '../parser/logParser'
+import { LogFileAccessError } from '../ssh/shell'
+import { RemoteExecTimeoutError } from '../ssh/sshManager'
 
 export const DEFAULT_CHUNK_BYTES = 256 * 1024
 export const DEFAULT_MAX_MATCHES = 200
 export const MAX_TAIL_PENDING_BYTES = 2 * 1024 * 1024
+
+/** Tail window when sampling oversized files; bounds remote IO on multi-GB logs. */
+export const TAIL_SAMPLE_WINDOW_BYTES = 8 * 1024 * 1024
+export const GLOBAL_SEARCH_GZIP_DECOMPRESS_LIMIT_BYTES = 32 * 1024 * 1024
+const GLOBAL_SEARCH_MAX_TOTAL = 200
+const GLOBAL_SEARCH_MAX_PER_FILE = 50
+const GLOBAL_SEARCH_MAX_GZIP_FILES = 10
+const GLOBAL_SEARCH_MAX_GZIP_COMPRESSED_BYTES = 50 * 1024 * 1024
+const PREFILTER_BATCH_FILES = 8
+const PREFILTER_BATCH_BYTES = 64 * 1024 * 1024
+
+export type BudgetedSearchResponse = SearchResponse & { budgetCapped?: boolean }
+
+export interface GlobalSearchRuntimeOptions {
+  onProgress?: (progress: GlobalSearchProgress) => void
+  /** Superseded by a newer search or the session closed: abort with a cancellation error. */
+  shouldAbort: () => boolean
+  /** User pressed stop: return the partial results collected so far. */
+  isUserCancelled: () => boolean
+}
 
 export interface TailHandle {
   stop: () => void
@@ -31,6 +65,12 @@ export interface LogSource {
   readChunk(req: ChunkRequest): Promise<ChunkResponse>
   readContext(req: ContextRequest): Promise<ContextResponse>
   search(req: SearchRequest): Promise<SearchResponse>
+  globalSearch(
+    req: GlobalSearchRequest,
+    groups: DateGroup[],
+    options: GlobalSearchRuntimeOptions
+  ): Promise<GlobalSearchResponse>
+  cancelGlobalSearch?(): void
   traceSearch(req: TraceSearchRequest): Promise<TraceSearchResponse>
   analyzeFile(req: AnalyzeFileRequest): Promise<FileIssueReport>
   startTail(
@@ -265,4 +305,344 @@ export async function runAnalyzeFile(
     durationMs: Date.now() - startedAt,
     locale: req.locale
   })
+}
+
+export interface RunGlobalSearchOptions extends GlobalSearchRuntimeOptions {
+  engine: 'rg' | 'grep' | 'local'
+  maxFiles: number
+  timeBudgetMs: number
+  /** Files above this size are only sampled from the tail window (0 = never). */
+  largeFileThresholdBytes?: number
+  cumulativeScanBytesBudget?: number
+  /** Stop the whole search on the first per-file timeout (remote has no `timeout` to reap stragglers). */
+  stopOnFileTimeout?: boolean
+  canPrefilterFile?: (file: LogFileItem) => boolean
+  prefilterBatch?: (files: LogFileItem[]) => Promise<{
+    matchedPaths: Set<string>
+    skippedPaths: Set<string>
+  }>
+  searchFile: (params: {
+    file: LogFileItem
+    maxMatches: number
+    sampledTail: boolean
+    /** Cancel or time budget reached; sources that stream a file locally poll it mid-scan. */
+    shouldStop: () => boolean
+  }) => Promise<BudgetedSearchResponse>
+}
+
+const FULL_DATE_PREFIX_RE = /^(\d{4})[-/](\d{2})[-/](\d{2})(?:[T ](.*))?$/
+
+function buildGlobalSortKey(entry: LogEntry, fileDate: string): string {
+  const ts = entry.timestamp.trim()
+  if (ts) {
+    const match = FULL_DATE_PREFIX_RE.exec(ts)
+    if (match) {
+      const datePart = `${match[1]}-${match[2]}-${match[3]}`
+      return match[4] ? `${datePart} ${match[4]}` : datePart
+    }
+  }
+  const timePart = entry.displayTime || ts || ''
+  return timePart ? `${fileDate} ${timePart}` : fileDate
+}
+
+const SKIPPABLE_ERR_CODES = new Set([
+  'ENOENT',
+  'EACCES',
+  'EPERM',
+  'EISDIR',
+  'ENOTDIR',
+  'ELOOP',
+  'Z_DATA_ERROR',
+  'Z_BUF_ERROR',
+  'Z_STREAM_ERROR'
+])
+
+function isSkippableFileError(err: unknown): boolean {
+  if (err instanceof LogFileAccessError) return true
+  const code = (err as NodeJS.ErrnoException | null)?.code
+  return typeof code === 'string' && SKIPPABLE_ERR_CODES.has(code)
+}
+
+class StopSearch {
+  constructor(readonly reason: GlobalSearchTruncatedReason) {}
+}
+
+/**
+ * Serial cross-file search shared by local and SSH sources. Files are scanned newest-first one at a
+ * time under file-count, time, scan-volume and hit caps; results are returned in ascending time order.
+ */
+export async function runGlobalSearch(
+  req: GlobalSearchRequest,
+  groups: readonly DateGroup[],
+  options: RunGlobalSearchOptions
+): Promise<GlobalSearchResponse> {
+  const startedAt = Date.now()
+  const days: GlobalSearchDays = req.days === 1 || req.days === 3 ? req.days : 7
+  const query = req.query.trim()
+  const levels = req.levels ?? []
+  const hasExcludeTerms = (req.excludeTerms ?? []).some((t) => t.trim())
+  const windowGroups = filterDateGroupsByDays(groups, days)
+  const base = {
+    searchId: req.searchId,
+    days,
+    dateFrom: windowGroups[windowGroups.length - 1]?.date,
+    dateTo: windowGroups[0]?.date,
+    engine: options.engine
+  }
+
+  if (!query && levels.length === 0 && !hasExcludeTerms) {
+    return {
+      ...base,
+      entries: [],
+      fileSummaries: [],
+      candidateFiles: 0,
+      scannedFiles: 0,
+      skippedFiles: 0,
+      totalHits: 0,
+      durationMs: Date.now() - startedAt
+    }
+  }
+
+  if (query && req.isRegex) {
+    try {
+      // Validate regex syntax upfront before issuing any remote commands
+      new RegExp(query, req.caseSensitive ? '' : 'i')
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      throw new Error(pickLocaleText(`正则表达式语法有误：${msg}`, `Invalid regular expression: ${msg}`))
+    }
+  }
+
+  const { largeFileThresholdBytes = 0, cumulativeScanBytesBudget = 0 } = options
+  const isSampled = (file: LogFileItem): boolean =>
+    !file.isGzip && largeFileThresholdBytes > 0 && file.size > largeFileThresholdBytes
+
+  type PlanItem = { kind: 'scan'; file: LogFileItem } | { kind: 'skip_archive' }
+  const planQueue: PlanItem[] = []
+  const dirFilter = req.directory?.trim() || ''
+  let candidateFiles = 0
+  let totalFilesToScan = 0
+  let selectedGzipCount = 0
+
+  for (const g of windowGroups) {
+    for (const file of g.files) {
+      if (!matchesGlobalSearchDir(file.directory, dirFilter)) continue
+      if (file.size <= 0) continue
+      if (file.isGzip) {
+        if (!req.includeGzip) continue
+        if (
+          file.size > GLOBAL_SEARCH_MAX_GZIP_COMPRESSED_BYTES ||
+          selectedGzipCount >= GLOBAL_SEARCH_MAX_GZIP_FILES
+        ) {
+          if (totalFilesToScan < options.maxFiles) planQueue.push({ kind: 'skip_archive' })
+          continue
+        }
+        selectedGzipCount++
+      }
+      candidateFiles++
+      if (totalFilesToScan < options.maxFiles) {
+        planQueue.push({ kind: 'scan', file })
+        totalFilesToScan++
+      }
+    }
+  }
+
+  let scannedFiles = 0
+  let failedFiles = 0
+  let skippedArchives = 0
+  let anyBudgetCapped = false
+  let anyPerFileCapped = false
+  let totalHits = 0
+  let cumulativeScanBytes = 0
+  let truncatedReason: GlobalSearchTruncatedReason | undefined
+  const collected: { entry: LogEntry; key: string }[] = []
+  const fileSummaries: GlobalSearchFileSummary[] = []
+
+  const emitProgress = (currentFile: string): void => {
+    options.onProgress?.({
+      searchId: req.searchId,
+      scannedFiles: scannedFiles + failedFiles,
+      totalFiles: totalFilesToScan,
+      currentFile,
+      totalHits
+    })
+  }
+
+  const checkCancel = (): void => {
+    if (options.shouldAbort()) throw new Error(CANCELLED_SUPERSEDED_MSG)
+    if (options.isUserCancelled()) throw new StopSearch('cancelled')
+  }
+
+  const isOverTimeBudget = (): boolean => Date.now() - startedAt >= options.timeBudgetMs
+  const shouldStopFile = (): boolean =>
+    options.shouldAbort() || options.isUserCancelled() || isOverTimeBudget()
+
+  const checkStop = (): void => {
+    checkCancel()
+    if (totalHits >= GLOBAL_SEARCH_MAX_TOTAL) throw new StopSearch('max_matches')
+    if (
+      scannedFiles + failedFiles > 0 &&
+      (isOverTimeBudget() ||
+        (cumulativeScanBytesBudget > 0 && cumulativeScanBytes >= cumulativeScanBytesBudget))
+    ) {
+      throw new StopSearch('budget')
+    }
+  }
+
+  // Per-file failures (missing, unreadable, timed out) are skipped; anything else aborts the search
+  const onFileError = (err: unknown, fileCount: number): void => {
+    checkCancel()
+    const isTimeout = err instanceof RemoteExecTimeoutError
+    if (!isTimeout && !isSkippableFileError(err)) throw err
+    failedFiles += fileCount
+    if (isTimeout && options.stopOnFileTimeout) throw new StopSearch('budget')
+  }
+
+  const scanFile = async (file: LogFileItem, sampledTail: boolean): Promise<void> => {
+    checkStop()
+    const perFileCap = Math.min(GLOBAL_SEARCH_MAX_PER_FILE, GLOBAL_SEARCH_MAX_TOTAL - totalHits)
+    emitProgress(file.relativePath)
+    let res: BudgetedSearchResponse
+    try {
+      res = await options.searchFile({
+        file,
+        maxMatches: perFileCap,
+        sampledTail,
+        shouldStop: shouldStopFile
+      })
+    } catch (err) {
+      onFileError(err, 1)
+      emitProgress(file.relativePath)
+      return
+    }
+    scannedFiles++
+    if (sampledTail || res.budgetCapped) {
+      anyBudgetCapped = true
+    } else if (res.truncated) {
+      anyPerFileCapped = true
+    }
+    cumulativeScanBytes += sampledTail
+      ? TAIL_SAMPLE_WINDOW_BYTES
+      : file.isGzip
+        ? Math.min(file.size * 4, GLOBAL_SEARCH_GZIP_DECOMPRESS_LIMIT_BYTES)
+        : res.entries.length >= perFileCap
+          ? Math.min(file.size, 32 * 1024 * 1024)
+          : file.size
+    if (res.entries.length > 0) {
+      for (const entry of res.entries) {
+        collected.push({ entry, key: buildGlobalSortKey(entry, file.date) })
+      }
+      totalHits += res.entries.length
+      const summary: GlobalSearchFileSummary = {
+        file: file.relativePath,
+        hits: res.entries.length,
+        truncated: res.truncated
+      }
+      if (sampledTail) summary.sampledTail = true
+      fileSummaries.push(summary)
+    }
+    emitProgress(file.relativePath)
+    checkCancel()
+  }
+
+  const canPrefilter = (file: LogFileItem): boolean =>
+    Boolean(options.prefilterBatch) &&
+    !file.isGzip &&
+    !isSampled(file) &&
+    !/[\r\n]/.test(file.relativePath) &&
+    (options.canPrefilterFile?.(file) ?? true)
+
+  try {
+    for (let i = 0; i < planQueue.length; ) {
+      checkStop()
+      const current = planQueue[i]
+      if (current.kind === 'skip_archive') {
+        skippedArchives++
+        i++
+        continue
+      }
+
+      // Batch consecutive plain files into one `grep -l` round trip, then fully search only hit files
+      const batch: LogFileItem[] = []
+      let batchBytes = 0
+      while (batch.length < PREFILTER_BATCH_FILES) {
+        const next = planQueue[i + batch.length]
+        if (next?.kind !== 'scan' || !canPrefilter(next.file)) break
+        if (batch.length > 0 && batchBytes + next.file.size > PREFILTER_BATCH_BYTES) break
+        batch.push(next.file)
+        batchBytes += next.file.size
+      }
+      if (batch.length < 2) {
+        await scanFile(current.file, isSampled(current.file))
+        i++
+        continue
+      }
+
+      i += batch.length
+      const lastPath = batch[batch.length - 1].relativePath
+      emitProgress(batch[0].relativePath)
+      let prefiltered: Awaited<ReturnType<NonNullable<RunGlobalSearchOptions['prefilterBatch']>>>
+      try {
+        prefiltered = await options.prefilterBatch!(batch)
+      } catch (err) {
+        onFileError(err, batch.length)
+        emitProgress(lastPath)
+        continue
+      }
+      checkCancel()
+      const hitFiles: LogFileItem[] = []
+      for (const f of batch) {
+        if (prefiltered.skippedPaths.has(f.relativePath)) {
+          failedFiles++
+        } else if (prefiltered.matchedPaths.has(f.relativePath)) {
+          hitFiles.push(f)
+        } else {
+          scannedFiles++
+          cumulativeScanBytes += f.size
+        }
+      }
+      emitProgress(lastPath)
+      for (const f of hitFiles) {
+        await scanFile(f, false)
+      }
+    }
+  } catch (err) {
+    if (!(err instanceof StopSearch)) throw err
+    truncatedReason = err.reason
+  }
+
+  const skippedFiles = skippedArchives + failedFiles
+  if (!truncatedReason) {
+    if (
+      totalHits >= GLOBAL_SEARCH_MAX_TOTAL &&
+      (scannedFiles + failedFiles < totalFilesToScan || anyPerFileCapped || anyBudgetCapped)
+    ) {
+      truncatedReason = 'max_matches'
+    } else if (candidateFiles > totalFilesToScan) {
+      truncatedReason = 'max_files'
+    } else if (anyBudgetCapped) {
+      truncatedReason = 'budget'
+    } else if (anyPerFileCapped) {
+      truncatedReason = 'per_file'
+    }
+  }
+
+  collected.sort(
+    (a, b) =>
+      a.key.localeCompare(b.key) ||
+      a.entry.sourceFile.localeCompare(b.entry.sourceFile) ||
+      a.entry.startLine - b.entry.startLine
+  )
+
+  return {
+    ...base,
+    entries: collected.map((c) => c.entry),
+    fileSummaries,
+    candidateFiles,
+    scannedFiles,
+    skippedFiles,
+    totalHits,
+    ...(truncatedReason ? { truncatedReason } : {}),
+    durationMs: Date.now() - startedAt
+  }
 }

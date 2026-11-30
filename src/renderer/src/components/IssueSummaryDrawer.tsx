@@ -10,10 +10,10 @@ import {
   ClipboardText,
   Code,
   Copy,
+  Eraser,
   FileCode,
   GitDiff,
   MagnifyingGlass,
-  ShieldCheck,
   WarningCircle
 } from '@phosphor-icons/react'
 import type { IssueBaselineDiff } from '../../../shared/issueDiff'
@@ -393,7 +393,7 @@ export function IssueSummaryDrawer({
                     </>
                   ) : (
                     <>
-                      <ShieldCheck size={13} />
+                      <Eraser size={13} />
                       <span>{t('issues.maskedCopy')}</span>
                     </>
                   )}
@@ -705,7 +705,7 @@ export function IssueSummaryDrawer({
                         </>
                       ) : (
                         <>
-                          <ShieldCheck size={11} />
+                          <Eraser size={11} />
                           <span>
                             {onCopyForAi ? t('issues.maskedShort') : t('issues.maskedCopy')}
                           </span>

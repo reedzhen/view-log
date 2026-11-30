@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Check, FileCode, GitBranch, ShieldCheck } from '@phosphor-icons/react'
+import { Check, Eraser, FileCode, GitBranch } from '@phosphor-icons/react'
 import { compileHighlightRegex, desensitizeText, getEntryRawText } from '../../../shared/logEntry'
 import type { LogEntry, TraceSearchResponse } from '../../../shared/types'
 import { useCopyFeedback } from '../hooks/useCopyFeedback'
@@ -15,6 +15,7 @@ interface TraceDrawerProps {
   loading: boolean
   data: TraceSearchResponse | null
   error: string | null
+  syntaxHighlight: boolean
   canOpenInIde?: boolean
   preferredIdeLabel?: string
   onOpenCodeLocation?: (codeLocation: string) => void
@@ -43,6 +44,7 @@ export function TraceDrawer({
   loading,
   data,
   error,
+  syntaxHighlight,
   canOpenInIde = false,
   preferredIdeLabel = 'IDE',
   onOpenCodeLocation,
@@ -132,13 +134,14 @@ export function TraceDrawer({
         entry={entry}
         highlightRegex={traceRegex}
         globalExpandStacks={true}
+        syntaxHighlight={syntaxHighlight}
         showSourceBadge={true}
         canOpenInIde={canOpenInIde}
         preferredIdeLabel={preferredIdeLabel}
         onOpenCodeLocation={onOpenCodeLocation}
       />
     ),
-    [traceRegex, canOpenInIde, preferredIdeLabel, onOpenCodeLocation]
+    [traceRegex, syntaxHighlight, canOpenInIde, preferredIdeLabel, onOpenCodeLocation]
   )
 
   return (
@@ -232,7 +235,7 @@ export function TraceDrawer({
                 </>
               ) : (
                 <>
-                  <ShieldCheck size={13} />
+                  <Eraser size={13} />
                   <span>{t('trace.maskedCopy')}</span>
                 </>
               )}

@@ -49,6 +49,13 @@ export class RemoteExecCancelledError extends Error {
   }
 }
 
+export class RemoteExecTimeoutError extends Error {
+  constructor(sec: number) {
+    super(pickLocaleText(`远端命令执行超时（${sec}s）`, `Remote command timed out (${sec}s)`))
+    this.name = 'RemoteExecTimeoutError'
+  }
+}
+
 function readPrivateKeyBuffer(keyPath: string, isJump = false): Buffer {
   const label = isJump ? pickLocaleText('跳板机', 'Jump host') : 'SSH'
   const resolved = expandTilde(keyPath)
@@ -523,12 +530,7 @@ export class SSHConnection {
           finished = true
           cleanup()
           terminateStream()
-          const sec = Math.round(timeoutMs / 1000)
-          reject(
-            new Error(
-              pickLocaleText(`远端命令执行超时（${sec}s）`, `Remote command timed out (${sec}s)`)
-            )
-          )
+          reject(new RemoteExecTimeoutError(Math.round(timeoutMs / 1000)))
         }, timeoutMs)
         timer.unref?.()
 

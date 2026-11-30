@@ -16,6 +16,7 @@ import {
   type ChunkRequest,
   type ConnectInput,
   type ContextRequest,
+  type GlobalSearchRequest,
   type IdleDisconnectPolicy,
   type McpConfigPatch,
   type OpenInIdeRequest,
@@ -175,6 +176,12 @@ export function registerIpcHandlers(
   ipcMain.handle(IPC_CHANNELS.FILES_LIST, () => sessionManager.listFiles())
   ipcMain.handle(IPC_CHANNELS.LOGS_CHUNK, (_evt, req: ChunkRequest) => sessionManager.readChunk(req))
   ipcMain.handle(IPC_CHANNELS.LOGS_SEARCH, (_evt, req: SearchRequest) => sessionManager.search(req))
+  ipcMain.handle(IPC_CHANNELS.LOGS_GLOBAL_SEARCH, (_evt, req: GlobalSearchRequest) =>
+    sessionManager.globalSearch(req, (progress) => {
+      sendToMainWindow(IPC_CHANNELS.LOGS_GLOBAL_SEARCH_PROGRESS, progress)
+    })
+  )
+  ipcMain.handle(IPC_CHANNELS.LOGS_GLOBAL_SEARCH_CANCEL, () => sessionManager.cancelGlobalSearch())
   ipcMain.handle(IPC_CHANNELS.LOGS_TRACE, (_evt, req: TraceSearchRequest) =>
     sessionManager.traceSearch(req)
   )

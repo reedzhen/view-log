@@ -3,6 +3,17 @@ import path from 'path'
 import { pickLocaleText } from '../../shared/locale'
 
 /**
+ * A single log file is missing, unreadable, or blocked by the path / symlink guards.
+ * Cross-file search skips such files instead of aborting.
+ */
+export class LogFileAccessError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'LogFileAccessError'
+  }
+}
+
+/**
  * Strictly quote any string for safe interpolation in a POSIX sh command.
  * Wraps in single quotes and replaces embedded single quotes with '\''.
  */
@@ -48,23 +59,23 @@ export function resolveSafeRemotePath(baseDir: string, relativePath: string): st
   const cleanBase = normalizeRemoteBaseDir(baseDir)
   const rel = relativePath.trim()
   if (!rel || rel.includes('\0')) {
-    throw new Error(pickLocaleText('文件路径非法', 'Invalid file path'))
+    throw new LogFileAccessError(pickLocaleText('文件路径非法', 'Invalid file path'))
   }
   if (rel.startsWith('/') || rel.startsWith('~')) {
-    throw new Error(
+    throw new LogFileAccessError(
       pickLocaleText('不允许绝对路径或主目录路径', 'Absolute or home paths are not allowed')
     )
   }
   const normalizedRel = path.posix.normalize(rel)
   if (normalizedRel === '.' || normalizedRel === '..' || normalizedRel.startsWith('../')) {
-    throw new Error(
+    throw new LogFileAccessError(
       pickLocaleText('检测到越界路径访问，已拦截', 'Path traversal attempt blocked')
     )
   }
   const resolved = path.posix.join(cleanBase, normalizedRel)
   const prefix = cleanBase === '/' ? '/' : `${cleanBase}/`
   if (!resolved.startsWith(prefix)) {
-    throw new Error(
+    throw new LogFileAccessError(
       pickLocaleText(
         '目标文件超出授权日志目录范围',
         'Target file is outside the configured log directory'
@@ -99,12 +110,12 @@ export function resolveSafeLocalPath(baseDir: string, relativePath: string): str
   const cleanBase = path.resolve(baseDir)
   const rel = relativePath.trim()
   if (!rel || rel.includes('\0') || path.isAbsolute(rel)) {
-    throw new Error(pickLocaleText('文件路径非法', 'Invalid file path'))
+    throw new LogFileAccessError(pickLocaleText('文件路径非法', 'Invalid file path'))
   }
   const resolved = path.resolve(cleanBase, rel)
   const relCheck = path.relative(cleanBase, resolved)
   if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
-    throw new Error(
+    throw new LogFileAccessError(
       pickLocaleText(
         '目标文件超出授权日志目录范围',
         'Target file is outside the configured log directory'
@@ -123,7 +134,7 @@ export function resolveSafeLocalPath(baseDir: string, relativePath: string): str
       const realCur = tryRealpathSync(cur)
       const realRel = realCur ? path.relative(realBase, realCur) : '..'
       if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
-        throw new Error(
+        throw new LogFileAccessError(
           pickLocaleText(
             '检测到软链越界访问，已拦截',
             'Symlink escape outside configured log directory blocked'

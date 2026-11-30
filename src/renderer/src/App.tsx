@@ -34,6 +34,10 @@ import {
 } from '../../shared/types'
 import type { ConnectionModalIntent } from './components/ConnectionModal'
 import { DateFileSidebar } from './components/DateFileSidebar'
+import type {
+  GlobalSearchOpenFileOptions,
+  GlobalSearchSessionSnapshot
+} from './components/GlobalSearchDrawer'
 import { LogEntryRow } from './components/LogEntryRow'
 import { LogToolbar } from './components/LogToolbar'
 import { QuickDecodePopover } from './components/QuickDecodePopover'
@@ -67,9 +71,23 @@ const LazyContextDrawer = lazy(() =>
 const LazyIssueSummaryDrawer = lazy(() =>
   import('./components/IssueSummaryDrawer').then((m) => ({ default: m.IssueSummaryDrawer }))
 )
+const LazyGlobalSearchDrawer = lazy(() =>
+  import('./components/GlobalSearchDrawer').then((m) => ({ default: m.GlobalSearchDrawer }))
+)
 
 const MIN_REFRESH_SPIN_MS = 500
 const LAZY_UNMOUNT_DELAY_MS = 300
+
+function findFileInGroups(
+  groups: readonly DateGroup[],
+  relativePath: string
+): { file: LogFileItem; group: DateGroup } | null {
+  for (const group of groups) {
+    const file = group.files.find((f) => f.relativePath === relativePath)
+    if (file) return { file, group }
+  }
+  return null
+}
 
 /**
  * Mounts lazy modals/drawers on demand and fully unmounts their Fiber subtree after close
@@ -136,7 +154,19 @@ export default function App(): React.JSX.Element {
 
   const traceDrawer = useAsyncDrawer<TraceSearchResponse>()
   const [traceId, setTraceId] = useState('')
+  const [traceDate, setTraceDate] = useState('')
   const contextDrawer = useAsyncDrawer<ContextResponse>()
+  const [contextHighlightOverride, setContextHighlightOverride] = useState<
+    RegExp | null | undefined
+  >(undefined)
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false)
+  const [globalSearchFocusTick, setGlobalSearchFocusTick] = useState(0)
+  const globalSearchSessionRef = useRef<GlobalSearchSessionSnapshot | null>(null)
+  // Set when a trace/context drawer opened from global search; closing that drawer reopens it
+  const reopenGlobalSearchRef = useRef(false)
+  const globalSearchOpenRef = useRef(false)
+  globalSearchOpenRef.current = globalSearchOpen
+  const [pendingFocusEntryId, setPendingFocusEntryId] = useState<string | null>(null)
 
   const [dragOverlayActive, setDragOverlayActive] = useState(false)
   const dragDepthRef = useRef(0)
@@ -169,8 +199,10 @@ export default function App(): React.JSX.Element {
   }, [])
 
   const closeTraceAndContextDrawers = useCallback(() => {
+    reopenGlobalSearchRef.current = false
     traceDrawer.close()
     contextDrawer.close()
+    setGlobalSearchOpen(false)
   }, [traceDrawer.close, contextDrawer.close])
 
   const issue = useIssueAnalysis({
@@ -221,8 +253,13 @@ export default function App(): React.JSX.Element {
     }
   }, [])
 
-  const handleOpenSettings = useCallback((tab: SettingsTab = 'general') => {
-    setSettingsModal({ open: true, tab })
+  const handleOpenSettings = useCallback((tab?: SettingsTab) => {
+    setSettingsModal((prev) => {
+      if (!tab) {
+        return { open: !prev.open, tab: prev.open ? prev.tab : 'general' }
+      }
+      return prev.open && prev.tab === tab ? { ...prev, open: false } : { open: true, tab }
+    })
   }, [])
 
   const handleCheckForUpdates = useCallback(async (): Promise<void> => {
@@ -333,12 +370,12 @@ export default function App(): React.JSX.Element {
     return copyDebugBrief({
       kind: 'trace',
       traceId,
-      date: selectedDateGroup?.date ?? '',
+      date: traceDate,
       entries: traceDrawer.data.entries,
       maskSensitive: true,
       locale
     })
-  }, [traceDrawer.data, traceId, selectedDateGroup?.date, locale, copyDebugBrief])
+  }, [traceDrawer.data, traceId, traceDate, locale, copyDebugBrief])
 
   const loadProfiles = useCallback(async () => {
     setProfiles(await window.viewLog.listProfiles())
@@ -359,6 +396,10 @@ export default function App(): React.JSX.Element {
     traceDrawer.reset()
     contextDrawer.reset()
     issue.reset()
+    reopenGlobalSearchRef.current = false
+    globalSearchSessionRef.current = null
+    setPendingFocusEntryId(null)
+    setGlobalSearchOpen(false)
   }, [workspace.resetAllWorkspaceLogs, tail.resetTail, traceDrawer.reset, contextDrawer.reset, issue.reset])
 
   const loadFilesAndMaybeSelectFirst = useCallback(
@@ -466,6 +507,7 @@ export default function App(): React.JSX.Element {
 
   const handleOpenConnectModal = useCallback(
     (opts?: { profileId?: string | null; intent?: ConnectionModalIntent; focusSection?: 'ide' | null }) => {
+      setSettingsModal((prev) => (prev.open ? { ...prev, open: false } : prev))
       setConnectModal({
         open: true,
         profileId: opts?.profileId ?? null,
@@ -583,6 +625,8 @@ export default function App(): React.JSX.Element {
       setStatus(nextStatus)
       if (becameIdle) {
         workspace.cancelPendingRequests()
+        reopenGlobalSearchRef.current = false
+        setGlobalSearchOpen(false)
         const tailSnapshot = tail.exitTailModeKeepingSnapshot()
         if (tailSnapshot.length > 0) workspace.setBrowseEntries(tailSnapshot)
         showToast('info', t('app.idleDisconnectedToast', { minutes: idleTimeoutMinutesRef.current }))
@@ -623,25 +667,52 @@ export default function App(): React.JSX.Element {
     }
   }, [status.connected, status.idleDisconnected, status.mode, layout.idlePolicy.timeoutMinutes])
 
-  const handleSelectFile = useCallback(
-    (file: LogFileItem, group: DateGroup): void => {
-      refreshReqSeqRef.current++
+  useEffect(() => {
+    if (!pendingFocusEntryId) return
+    if (!workspace.displayedEntries.some((e) => e.id === pendingFocusEntryId)) return
+    const targetId = pendingFocusEntryId
+    setPendingFocusEntryId(null)
+    const raf = requestAnimationFrame(() => {
+      tail.focusLogEntryById(targetId)
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [pendingFocusEntryId, workspace.displayedEntries, tail.focusLogEntryById])
+
+  const switchToFile = useCallback(
+    (
+      file: LogFileItem,
+      group: DateGroup,
+      searchOpts?: GlobalSearchOpenFileOptions,
+      targetEntry?: { id: string; startLine: number }
+    ): void => {
+      const reqSeq = ++refreshReqSeqRef.current
+      reopenGlobalSearchRef.current = false
+      setPendingFocusEntryId(null)
       void (async () => {
         if (tail.tailMode) await tail.stopTailIfRunning()
+        if (reqSeq !== refreshReqSeqRef.current) return
         setSelectedFile(file)
         setSelectedDateGroup(group)
-        workspace.clearSearch(true)
         tail.clearTailBuffer()
         traceDrawer.reset()
         contextDrawer.reset()
         issue.reset()
-        await workspace.loadFileTailChunk(file)
+        if (searchOpts) {
+          const matchedId = await workspace.applySearchForFile(file, searchOpts, targetEntry)
+          if (reqSeq === refreshReqSeqRef.current && matchedId) {
+            setPendingFocusEntryId(matchedId)
+          }
+        } else {
+          workspace.clearSearch(true)
+          await workspace.loadFileTailChunk(file)
+        }
       })()
     },
     [
       tail.tailMode,
       tail.stopTailIfRunning,
       tail.clearTailBuffer,
+      workspace.applySearchForFile,
       workspace.clearSearch,
       workspace.loadFileTailChunk,
       traceDrawer.reset,
@@ -751,29 +822,83 @@ export default function App(): React.JSX.Element {
     workspace.setBrowseEntries
   ])
 
+  const stashGlobalSearch = useCallback(() => {
+    if (!globalSearchOpenRef.current) return
+    reopenGlobalSearchRef.current = true
+    setGlobalSearchOpen(false)
+  }, [])
+
+  const restoreGlobalSearch = useCallback(() => {
+    if (!reopenGlobalSearchRef.current) return
+    reopenGlobalSearchRef.current = false
+    setGlobalSearchOpen(true)
+  }, [])
+
   const handleCrossFileTrace = useCallback(
-    async (tid: string): Promise<void> => {
-      if (!selectedDateGroup) return
+    async (tid: string, sourceFile: string): Promise<void> => {
+      const targetGroup = findFileInGroups(dateGroups, sourceFile)?.group ?? selectedDateGroup
+      if (!targetGroup) return
+      stashGlobalSearch()
       contextDrawer.close()
       setTraceId(tid)
-      const files = selectedDateGroup.files.map((f) => f.relativePath)
+      setTraceDate(targetGroup.date)
+      const files = targetGroup.files.map((f) => f.relativePath)
       await traceDrawer.run(() =>
-        window.viewLog.traceSearch({ traceId: tid, date: selectedDateGroup.date, files })
+        window.viewLog.traceSearch({ traceId: tid, date: targetGroup.date, files })
       )
     },
-    [selectedDateGroup, contextDrawer.close, traceDrawer.run]
+    [dateGroups, selectedDateGroup, stashGlobalSearch, contextDrawer.close, traceDrawer.run]
+  )
+
+  const handleCloseTraceDrawer = useCallback(() => {
+    traceDrawer.close()
+    restoreGlobalSearch()
+  }, [traceDrawer.close, restoreGlobalSearch])
+
+  const handleOpenGlobalSearch = useCallback(() => {
+    if (!status.connected || status.idleDisconnected) return
+    reopenGlobalSearchRef.current = false
+    setSettingsModal((prev) => (prev.open ? { ...prev, open: false } : prev))
+    traceDrawer.close()
+    contextDrawer.close()
+    issue.drawer.close()
+    setGlobalSearchOpen(true)
+    setGlobalSearchFocusTick((v) => v + 1)
+  }, [
+    status.connected,
+    status.idleDisconnected,
+    traceDrawer.close,
+    contextDrawer.close,
+    issue.drawer.close
+  ])
+
+  const handleOpenSourceFileFromGlobalSearch = useCallback(
+    (sourceFile: string, search: GlobalSearchOpenFileOptions, targetEntry?: LogEntry): void => {
+      const found = findFileInGroups(dateGroups, sourceFile)
+      if (!found) return
+      setGlobalSearchOpen(false)
+      switchToFile(found.file, found.group, search, targetEntry)
+    },
+    [dateGroups, switchToFile]
   )
 
   const handleViewContext = useCallback(
-    async (entry: LogEntry): Promise<void> => {
+    async (entry: LogEntry, highlightOverride?: RegExp | null): Promise<void> => {
+      stashGlobalSearch()
+      setContextHighlightOverride(highlightOverride)
       traceDrawer.close()
       issue.drawer.close()
       await contextDrawer.run(() =>
         window.viewLog.readContext({ file: entry.sourceFile, line: entry.startLine, radius: 30 })
       )
     },
-    [traceDrawer.close, issue.drawer.close, contextDrawer.run]
+    [stashGlobalSearch, traceDrawer.close, issue.drawer.close, contextDrawer.run]
   )
+
+  const handleCloseContextDrawer = useCallback(() => {
+    contextDrawer.close()
+    restoreGlobalSearch()
+  }, [contextDrawer.close, restoreGlobalSearch])
 
   const handleWatchIssueRegression = useCallback(
     async (cluster: IssueCluster): Promise<void> => {
@@ -817,34 +942,44 @@ export default function App(): React.JSX.Element {
   onGlobalKeyDownRef.current = (e: KeyboardEvent): void => {
     const activeTag = (document.activeElement?.tagName ?? '').toLowerCase()
     const typingInInput = activeTag === 'input' || activeTag === 'textarea'
-    const anyModalOpen = connectModal.open || settingsModal.open
+    const workspaceKeysEnabled =
+      !showingHome &&
+      !connectModal.open &&
+      !settingsModal.open &&
+      !globalSearchOpen &&
+      !traceDrawer.open &&
+      !contextDrawer.open &&
+      !issue.drawer.open
 
     if ((e.metaKey || e.ctrlKey) && e.key === ',') {
       e.preventDefault()
-      setSettingsModal((prev) => ({
-        open: !prev.open,
-        tab: prev.open ? prev.tab : 'general'
-      }))
+      handleOpenSettings()
+    } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+      if (!showingHome && !connectModal.open) {
+        e.preventDefault()
+        handleOpenGlobalSearch()
+      }
     } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
-      if (!showingHome && selectedFile && !anyModalOpen) {
+      if (workspaceKeysEnabled && selectedFile) {
         e.preventDefault()
         searchInputRef.current?.focus()
         searchInputRef.current?.select()
       }
-    } else if (e.key === '/' && !typingInInput && !showingHome && selectedFile && !anyModalOpen) {
+    } else if (e.key === '/' && !typingInInput && workspaceKeysEnabled && selectedFile) {
       e.preventDefault()
       searchInputRef.current?.focus()
     } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'r') {
-      if (!showingHome && status.connected && !status.idleDisconnected && !anyModalOpen) {
+      if (workspaceKeysEnabled && status.connected && !status.idleDisconnected) {
         e.preventDefault()
         void handleManualRefresh()
       }
     } else if (e.key === 'Escape' && !e.defaultPrevented) {
-      if (settingsModal.open) setSettingsModal((prev) => ({ ...prev, open: false }))
+      if (connectModal.open) setConnectModal({ open: false })
+      else if (settingsModal.open) setSettingsModal((prev) => ({ ...prev, open: false }))
+      else if (contextDrawer.open) handleCloseContextDrawer()
+      else if (traceDrawer.open) handleCloseTraceDrawer()
       else if (issue.drawer.open) issue.drawer.close()
-      else if (traceDrawer.open) traceDrawer.close()
-      else if (contextDrawer.open) contextDrawer.close()
-      else if (connectModal.open) setConnectModal({ open: false })
+      else if (globalSearchOpen) setGlobalSearchOpen(false)
       else if (
         !showingHome &&
         (workspace.searchResult ||
@@ -869,6 +1004,7 @@ export default function App(): React.JSX.Element {
         issue.drawer.close()
         traceDrawer.close()
         contextDrawer.close()
+        setGlobalSearchOpen(false)
         handleOpenConnectModal({ focusSection: 'ide' })
         showToast('info', t('app.configureIdeToast'))
         return
@@ -934,6 +1070,7 @@ export default function App(): React.JSX.Element {
         entry={entry}
         highlightRegex={activeHighlightRegex}
         globalExpandStacks={workspace.allStacksExpanded}
+        syntaxHighlight={layout.logSyntaxHighlight}
         isFocused={tail.focusedEntryId === entry.id}
         canOpenInIde={canOpenInIde}
         preferredIdeLabel={preferredIdeLabel}
@@ -946,6 +1083,7 @@ export default function App(): React.JSX.Element {
     [
       activeHighlightRegex,
       workspace.allStacksExpanded,
+      layout.logSyntaxHighlight,
       tail.focusedEntryId,
       canOpenInIde,
       preferredIdeLabel,
@@ -1079,8 +1217,9 @@ export default function App(): React.JSX.Element {
         onEditProfile={(p) => handleOpenConnectModal({ profileId: p.id })}
         onManageConnections={() => handleOpenConnectModal({ intent: 'new' })}
         onDisconnect={() => void handleDisconnect()}
+        onOpenGlobalSearch={handleOpenGlobalSearch}
         onRefresh={() => void handleManualRefresh()}
-        onOpenSettings={() => handleOpenSettings('general')}
+        onOpenSettings={() => handleOpenSettings()}
         onOpenMcpSettings={() => handleOpenSettings('mcp')}
         onOpenUpdateDownload={() => void handleOpenUpdateDownload()}
         onDismissUpdate={(version) => void handleDismissUpdate(version)}
@@ -1113,7 +1252,7 @@ export default function App(): React.JSX.Element {
               onResize={layout.handleResizeSidebar}
               onCommitResize={layout.handleCommitSidebarWidth}
               onResetWidth={layout.handleResetSidebarWidth}
-              onSelectFile={handleSelectFile}
+              onSelectFile={switchToFile}
             />
           )}
 
@@ -1242,13 +1381,14 @@ export default function App(): React.JSX.Element {
       <LazyMount active={settingsModal.open}>
         <LazySettingsModal
           open={settingsModal.open}
-          initialTab={settingsModal.tab}
+          activeTab={settingsModal.tab}
           theme={layout.theme}
           themeMode={layout.themeMode}
           resolvedMode={layout.resolvedMode}
           idlePolicy={layout.idlePolicy}
           defaultSortOrder={layout.defaultSortOrder}
           defaultDateRange={layout.defaultDateRange}
+          logSyntaxHighlight={layout.logSyntaxHighlight}
           mcpState={mcpState}
           updateState={updateState}
           onChangeTheme={layout.setTheme}
@@ -1256,12 +1396,32 @@ export default function App(): React.JSX.Element {
           onUpdateIdlePolicy={layout.updateIdlePolicy}
           onChangeDefaultSortOrder={handleChangeDefaultSortOrder}
           onChangeDefaultDateRange={layout.setDefaultDateRange}
+          onChangeLogSyntaxHighlight={layout.setLogSyntaxHighlight}
           onUpdateMcpConfig={handleUpdateMcpConfig}
           onRegenerateMcpToken={handleRegenerateMcpToken}
           onCheckForUpdates={handleCheckForUpdates}
           onSetUpdateAutoCheck={handleSetUpdateAutoCheck}
           onOpenUpdateDownload={handleOpenUpdateDownload}
+          onSelectTab={(tab) => setSettingsModal((prev) => ({ ...prev, tab }))}
           onClose={() => setSettingsModal((prev) => ({ ...prev, open: false }))}
+        />
+      </LazyMount>
+
+      <LazyMount active={globalSearchOpen}>
+        <LazyGlobalSearchDrawer
+          open={globalSearchOpen}
+          focusTick={globalSearchFocusTick}
+          sessionRef={globalSearchSessionRef}
+          dateGroups={dateGroups}
+          defaultSortOrder={layout.defaultSortOrder}
+          syntaxHighlight={layout.logSyntaxHighlight}
+          canOpenInIde={canOpenInIde}
+          preferredIdeLabel={preferredIdeLabel}
+          onOpenCodeLocation={handleOpenCodeLocation}
+          onCrossFileTrace={handleCrossFileTrace}
+          onViewContext={handleViewContext}
+          onOpenSourceFile={handleOpenSourceFileFromGlobalSearch}
+          onClose={() => setGlobalSearchOpen(false)}
         />
       </LazyMount>
 
@@ -1269,15 +1429,16 @@ export default function App(): React.JSX.Element {
         <LazyTraceDrawer
           open={traceDrawer.open}
           traceId={traceId}
-          date={selectedDateGroup?.date ?? ''}
+          date={traceDate}
           loading={traceDrawer.loading}
           data={traceDrawer.data}
           error={traceDrawer.error}
+          syntaxHighlight={layout.logSyntaxHighlight}
           canOpenInIde={canOpenInIde}
           preferredIdeLabel={preferredIdeLabel}
           onOpenCodeLocation={handleOpenCodeLocation}
           onCopyForAi={handleCopyTraceForAi}
-          onClose={traceDrawer.close}
+          onClose={handleCloseTraceDrawer}
         />
       </LazyMount>
 
@@ -1287,11 +1448,14 @@ export default function App(): React.JSX.Element {
           loading={contextDrawer.loading}
           data={contextDrawer.data}
           error={contextDrawer.error}
-          highlightRegex={activeHighlightRegex}
+          highlightRegex={
+            contextHighlightOverride !== undefined ? contextHighlightOverride : activeHighlightRegex
+          }
+          syntaxHighlight={layout.logSyntaxHighlight}
           canOpenInIde={canOpenInIde}
           preferredIdeLabel={preferredIdeLabel}
           onOpenCodeLocation={handleOpenCodeLocation}
-          onClose={contextDrawer.close}
+          onClose={handleCloseContextDrawer}
           onCrossFileTrace={handleCrossFileTrace}
         />
       </LazyMount>

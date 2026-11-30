@@ -13,6 +13,9 @@ import {
   type ContextResponse,
   type DateGroup,
   type FileIssueReport,
+  type GlobalSearchProgress,
+  type GlobalSearchRequest,
+  type GlobalSearchResponse,
   type IdleDisconnectPolicy,
   type Locale,
   type McpConfigPatch,
@@ -54,6 +57,9 @@ export interface ViewLogApi {
   listFiles: () => Promise<DateGroup[]>
   readChunk: (req: ChunkRequest) => Promise<ChunkResponse>
   searchLogs: (req: SearchRequest) => Promise<SearchResponse>
+  globalSearch: (req: GlobalSearchRequest) => Promise<GlobalSearchResponse>
+  cancelGlobalSearch: () => Promise<void>
+  onGlobalSearchProgress: (listener: (progress: GlobalSearchProgress) => void) => () => void
   traceSearch: (req: TraceSearchRequest) => Promise<TraceSearchResponse>
   readContext: (req: ContextRequest) => Promise<ContextResponse>
   analyzeFile: (req: AnalyzeFileRequest) => Promise<FileIssueReport>
@@ -111,6 +117,10 @@ const api: ViewLogApi = {
   listFiles: () => ipcRenderer.invoke(IPC_CHANNELS.FILES_LIST),
   readChunk: (req) => ipcRenderer.invoke(IPC_CHANNELS.LOGS_CHUNK, req),
   searchLogs: (req) => ipcRenderer.invoke(IPC_CHANNELS.LOGS_SEARCH, req),
+  globalSearch: (req) => ipcRenderer.invoke(IPC_CHANNELS.LOGS_GLOBAL_SEARCH, req),
+  cancelGlobalSearch: () => ipcRenderer.invoke(IPC_CHANNELS.LOGS_GLOBAL_SEARCH_CANCEL),
+  onGlobalSearchProgress: (listener) =>
+    subscribeChannel(IPC_CHANNELS.LOGS_GLOBAL_SEARCH_PROGRESS, listener),
   traceSearch: (req) => ipcRenderer.invoke(IPC_CHANNELS.LOGS_TRACE, req),
   readContext: (req) => ipcRenderer.invoke(IPC_CHANNELS.LOGS_CONTEXT, req),
   analyzeFile: (req) => ipcRenderer.invoke(IPC_CHANNELS.LOGS_ANALYZE, req),

@@ -6,7 +6,10 @@ import type {
   ContextResponse,
   DateGroup,
   FileIssueReport,
+  GlobalSearchRequest,
+  GlobalSearchResponse,
   LogEntry,
+  LogFileItem,
   LogLevel,
   SearchRequest,
   SearchResponse,
@@ -16,11 +19,16 @@ import type {
 import { pickLocaleText } from '../../shared/locale'
 import { getEntryRawText, isErrorFileName } from '../../shared/logEntry'
 import { matchesExcludeTerms } from '../../shared/searchQuery'
-import { clampInt } from '../../shared/utils'
+import { clampInt, hasCaseFoldableChars } from '../../shared/utils'
 import { groupFilesByDate, isSupportedLogName, type RawFileEntry } from '../parser/files'
 import { parseGrepContextOutput, parseRawText } from '../parser/logParser'
-import { normalizeRemoteBaseDir, resolveSafeRemotePath, shellQuote } from '../ssh/shell'
-import type { SSHConnection } from '../ssh/sshManager'
+import {
+  LogFileAccessError,
+  normalizeRemoteBaseDir,
+  resolveSafeRemotePath,
+  shellQuote
+} from '../ssh/shell'
+import { RemoteExecTimeoutError, type SSHConnection } from '../ssh/sshManager'
 import {
   assertTailNotGzip,
   buildLevelPattern,
@@ -28,25 +36,40 @@ import {
   DEFAULT_CHUNK_BYTES,
   DEFAULT_MAX_MATCHES,
   emptyChunk,
+  GLOBAL_SEARCH_GZIP_DECOMPRESS_LIMIT_BYTES,
   MAX_TAIL_PENDING_BYTES,
   runAnalyzeFile,
+  runGlobalSearch,
   runTraceSearch,
+  TAIL_SAMPLE_WINDOW_BYTES,
   trimLeadingHeadlessEntries,
   trimLeadingPartialLineFromBuffer,
+  type BudgetedSearchResponse,
+  type GlobalSearchRuntimeOptions,
   type LogSource,
   type TailHandle
 } from './shared'
 
 const MAX_TAIL_FLUSH_BYTES = 256 * 1024
 // Bounded remote windows to protect small (e.g. 4 GB RAM) production servers from CPU/IO spikes
-const REMOTE_TAIL_SAMPLE_WINDOW_BYTES = 8 * 1024 * 1024
 const REMOTE_GZIP_DECOMPRESS_LIMIT_BYTES = 64 * 1024 * 1024
 const REMOTE_GZIP_TAIL_LIMIT_BYTES = 32 * 1024 * 1024
 const META_PREFIX = '__VIEWLOG_META__\t'
 const TAIL_META_PREFIX = '__VIEWLOG_TAIL_META__:'
+// Global search runs serially in its own exec slot under per-file and total caps
+const GLOBAL_SLOT = 'globalSearch'
+const GLOBAL_MAX_FILES = 40
+const GLOBAL_TIME_BUDGET_MS = 25_000
+const GLOBAL_PER_FILE_TIMEOUT_SEC = 8
+const GLOBAL_LARGE_FILE_BYTES = 256 * 1024 * 1024
+// Without remote `timeout`, a grep may outlive its closed channel, so sample big files sooner
+const GLOBAL_LARGE_FILE_BYTES_NO_TIMEOUT = 32 * 1024 * 1024
+const GLOBAL_CUMULATIVE_SCAN_BYTES = 512 * 1024 * 1024
+const GLOBAL_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 
 interface RemoteCapabilities {
   hasRg: boolean
+  hasTimeout: boolean
   lowPrioPrefix: string
 }
 
@@ -55,6 +78,29 @@ function isAsciiPattern(text: string): boolean {
     if (text.charCodeAt(i) > 0x7f) return false
   }
   return true
+}
+
+/**
+ * Compute grep/rg mode flags and whether LC_ALL=C byte-level fast matching is sound.
+ * UTF-8 is self-synchronizing, so fixed-string matching without case-foldable characters (e.g. CJK/digits)
+ * or with explicit case-sensitivity is byte-for-byte identical under LC_ALL=C and avoids
+ * GNU grep's 5-20x slower multibyte mbrtowc/towlower fallback.
+ */
+function buildRemotePatternFlags(
+  pattern: string,
+  opts: { isRegex: boolean; caseSensitive: boolean; useRg: boolean }
+): { flags: string[]; useCLocale: boolean } {
+  const effectiveCaseSensitive =
+    opts.caseSensitive || (!opts.isRegex && !hasCaseFoldableChars(pattern))
+  const flags: string[] = []
+  if (opts.useRg) {
+    if (!opts.isRegex) flags.push('-F')
+  } else {
+    flags.push(opts.isRegex ? '-E' : '-F')
+  }
+  if (!effectiveCaseSensitive) flags.push('-i')
+  const useCLocale = !opts.useRg && (isAsciiPattern(pattern) || (!opts.isRegex && effectiveCaseSensitive))
+  return { flags, useCLocale }
 }
 
 function buildRemoteFileGuard(quotedBase: string, quotedFile: string): string {
@@ -75,21 +121,21 @@ function assertRemoteFileExecOk(
   remotePath: string,
   options?: { allowExit1?: boolean; hasValidHeader?: boolean }
 ): void {
-  if (res.exitCode === 2 || res.stderr.includes('__VIEWLOG_NO_FILE__')) {
-    throw new Error(
+  if (res.stderr.includes('__VIEWLOG_NO_FILE__')) {
+    throw new LogFileAccessError(
       pickLocaleText(`日志文件不存在：${remotePath}`, `Log file not found: ${remotePath}`)
     )
   }
-  if (res.exitCode === 3 || res.stderr.includes('__VIEWLOG_NO_PERM__')) {
-    throw new Error(
+  if (res.stderr.includes('__VIEWLOG_NO_PERM__')) {
+    throw new LogFileAccessError(
       pickLocaleText(
         `无权限读取远端日志文件：${remotePath}`,
         `Permission denied reading remote log file: ${remotePath}`
       )
     )
   }
-  if (res.exitCode === 4 || res.stderr.includes('__VIEWLOG_SYMLINK__')) {
-    throw new Error(
+  if (res.stderr.includes('__VIEWLOG_SYMLINK__')) {
+    throw new LogFileAccessError(
       pickLocaleText(
         '检测到远端软链越界访问，已拦截',
         'Remote symlink escape outside configured log directory blocked'
@@ -98,12 +144,13 @@ function assertRemoteFileExecOk(
   }
   const minErrCode = options?.allowExit1 ? 2 : 1
   if (res.exitCode >= minErrCode && !options?.hasValidHeader) {
-    throw new Error(
-      pickLocaleText(
-        `读取远端日志失败：${res.stderr.trim() || `exit ${res.exitCode}`}`,
-        `Remote log operation failed: ${res.stderr.trim() || `exit ${res.exitCode}`}`
-      )
+    const detail = res.stderr.trim() || `exit ${res.exitCode}`
+    const message = pickLocaleText(
+      `读取远端日志失败：${detail}`,
+      `Remote log operation failed: ${detail}`
     )
+    // grep/rg prefix read errors with the file path (e.g. rotated away mid-scan), unlike pattern errors
+    throw res.stderr.includes(remotePath) ? new LogFileAccessError(message) : new Error(message)
   }
 }
 
@@ -120,9 +167,9 @@ export class SSHLogSource implements LogSource {
   }
 
   /**
-   * Probe remote `rg`, `nice`, and `ionice` availability once per connection.
-   * `ionice` is tested with `true` because restricted containers may have the binary
-   * installed while blocking `ioprio_set`.
+   * Probe remote `rg`, `nice`, `ionice`, and `timeout` availability once per connection.
+   * `ionice` and `timeout` are tested with `true` because restricted containers or legacy
+   * BusyBox builds may expose binaries with incompatible flags or blocked syscalls.
    */
   private async getRemoteCapabilities(): Promise<RemoteCapabilities> {
     if (this.capsCache) return this.capsCache
@@ -131,10 +178,11 @@ export class SSHLogSource implements LogSource {
         'RG=$(command -v rg >/dev/null 2>&1 && echo 1 || echo 0)',
         'NICE=$(nice -n 19 true >/dev/null 2>&1 && echo 1 || echo 0)',
         'IONICE=$(ionice -c 2 -n 7 true >/dev/null 2>&1 && echo 1 || echo 0)',
-        `printf '%s %s %s\\n' "$RG" "$NICE" "$IONICE"`
+        'TIMEOUT=$(timeout 1 true >/dev/null 2>&1 && echo 1 || echo 0)',
+        `printf '%s %s %s %s\\n' "$RG" "$NICE" "$IONICE" "$TIMEOUT"`
       ].join('\n')
       const res = await this.conn.exec(cmd, 5000)
-      const [rgFlag, niceFlag, ioniceFlag] = res.stdout.trim().split(/\s+/)
+      const [rgFlag, niceFlag, ioniceFlag, timeoutFlag] = res.stdout.trim().split(/\s+/)
       const lowPrioPrefix =
         ioniceFlag === '1' && niceFlag === '1'
           ? 'ionice -c 2 -n 7 nice -n 19 '
@@ -143,10 +191,11 @@ export class SSHLogSource implements LogSource {
             : ''
       this.capsCache = {
         hasRg: rgFlag === '1',
+        hasTimeout: timeoutFlag === '1',
         lowPrioPrefix
       }
     } catch {
-      this.capsCache = { hasRg: false, lowPrioPrefix: '' }
+      this.capsCache = { hasRg: false, hasTimeout: false, lowPrioPrefix: '' }
     }
     return this.capsCache
   }
@@ -396,7 +445,7 @@ export class SSHLogSource implements LogSource {
     return this.searchWithSlot(req, 'search')
   }
 
-  private async searchWithSlot(req: SearchRequest, slot: string): Promise<SearchResponse> {
+  private async searchWithSlot(req: SearchRequest, slot: string): Promise<BudgetedSearchResponse> {
     const startedAt = Date.now()
     const remotePath = resolveSafeRemotePath(this.baseDir, req.file)
     const fileGuard = buildRemoteFileGuard(shellQuote(this.baseDir), shellQuote(remotePath))
@@ -406,6 +455,13 @@ export class SSHLogSource implements LogSource {
     const excludeTerms = (req.excludeTerms ?? []).map((t) => t.trim()).filter(Boolean)
     const hasExcludeTerms = excludeTerms.length > 0
     const isTailSample = req.sampleFrom === 'tail'
+    const isGlobal = slot === GLOBAL_SLOT
+    const gzipLimitBytes = isGlobal
+      ? GLOBAL_SEARCH_GZIP_DECOMPRESS_LIMIT_BYTES
+      : REMOTE_GZIP_DECOMPRESS_LIMIT_BYTES
+    // Global tail samples skip the full-file line count so multi-GB files are never read end to end;
+    // their line numbers are relative to the tail window
+    const skipTailLineCount = isGlobal && isTailSample
 
     if (!query && levels.length === 0 && !hasExcludeTerms) {
       return {
@@ -480,16 +536,22 @@ export class SSHLogSource implements LogSource {
       ? Math.min(Math.max(maxMatches * 20, 4000), 10000)
       : maxMatches + 1
 
-    if (useRg) {
-      if (!isRegex) baseFlags.push('-F')
-    } else {
-      baseFlags.push(isRegex ? '-E' : '-F')
-    }
-    if (!caseSensitive) baseFlags.push('-i')
+    const { flags: patternFlags, useCLocale } = buildRemotePatternFlags(pattern, {
+      isRegex,
+      caseSensitive,
+      useRg
+    })
+    baseFlags.push(...patternFlags)
 
     const cappedFlags = !isTailSample ? [...baseFlags, '-m', String(remoteMatchCap)] : baseFlags
-    const envPrefix = !useRg && isAsciiPattern(pattern) ? 'LC_ALL=C ' : ''
+    const envPrefix = useCLocale ? 'LC_ALL=C ' : ''
     const runPrefix = `${envPrefix}${caps.lowPrioPrefix}`
+    const useOuterTimeout = isGlobal && caps.hasTimeout
+    const fileRef = useOuterTimeout ? '"$1"' : '"$F"'
+    const wrapTimeout = (pipeline: string): string =>
+      useOuterTimeout
+        ? `timeout ${GLOBAL_PER_FILE_TIMEOUT_SEC} sh -c ${shellQuote(pipeline)} _ "$F"`
+        : pipeline
     // Level-only hits always land on entry headers, so skip unnecessary `-B 20` leading context
     const contextFlags = isExcludeOnly ? '' : isLevelOnly ? '-A 40' : '-B 20 -A 40'
     const contextPart = contextFlags ? ` ${contextFlags}` : ''
@@ -519,55 +581,75 @@ export class SSHLogSource implements LogSource {
     let cmd: string
     if (isGzip) {
       const gzipBody = isTailSample
-        ? `${caps.lowPrioPrefix}gzip -dc "$F" | head -c ${REMOTE_GZIP_TAIL_LIMIT_BYTES} | ${runPrefix}grep ${flagsStr}${contextPart} -e ${quotedPattern} | tail -n 25000`
-        : `${caps.lowPrioPrefix}gzip -dc "$F" | head -c ${REMOTE_GZIP_DECOMPRESS_LIMIT_BYTES} | ${runPrefix}grep ${flagsStr}${contextPart} -e ${quotedPattern}`
-      cmd = `${fileGuard}\n${gzipBody}`
+        ? `LC_ALL=C ${caps.lowPrioPrefix}gzip -dc ${fileRef} | head -c ${Math.min(gzipLimitBytes, REMOTE_GZIP_TAIL_LIMIT_BYTES)} | ${runPrefix}grep ${flagsStr}${contextPart} -e ${quotedPattern} | tail -n 25000`
+        : `LC_ALL=C ${caps.lowPrioPrefix}gzip -dc ${fileRef} | head -c ${gzipLimitBytes} | ${runPrefix}grep ${flagsStr}${contextPart} -e ${quotedPattern}`
+      cmd = `${fileGuard}\n${wrapTimeout(gzipBody)}`
     } else {
       const bin = useRg ? 'rg' : 'grep'
       if (isTailSample) {
-        // Bounded 8 MB tail window protects low-RAM servers on multi-GB logs,
-        // while LINES_BEFORE keeps parsed line numbers exact relative to file start.
+        const jsonlTailCmd = wrapTimeout(
+          `${caps.lowPrioPrefix}tail -c ${TAIL_SAMPLE_WINDOW_BYTES} ${fileRef} | ${runPrefix}${bin} ${flagsStr} -e ${quotedPattern} | tail -n 12000`
+        )
+        const normalTailCmd = wrapTimeout(
+          `${caps.lowPrioPrefix}tail -c ${TAIL_SAMPLE_WINDOW_BYTES} ${fileRef} | ${runPrefix}${bin} ${flagsStr}${contextPart} -e ${quotedPattern} | tail -n 25000`
+        )
+        const metaLines = skipTailLineCount
+          ? []
+          : [
+              // Bounded 8 MB tail window protects low-RAM servers on multi-GB logs,
+              // while LINES_BEFORE keeps parsed line numbers exact relative to file start.
+              `SIZE=$(wc -c < "$F" | tr -d ' \\t\\n')`,
+              `if [ "$SIZE" -gt ${TAIL_SAMPLE_WINDOW_BYTES} ]; then`,
+              `  SKIP=$((SIZE - ${TAIL_SAMPLE_WINDOW_BYTES}))`,
+              `  LINES_BEFORE=$(LC_ALL=C ${caps.lowPrioPrefix}head -c "$SKIP" "$F" | LC_ALL=C wc -l | tr -d ' \\t\\n')`,
+              `else`,
+              `  LINES_BEFORE=0`,
+              `fi`,
+              `printf '${TAIL_META_PREFIX}%s\\t%s\\n' "$SIZE" "$LINES_BEFORE"`
+            ]
         cmd = [
           fileGuard,
-          `SIZE=$(wc -c < "$F" | tr -d ' \\t\\n')`,
-          `if [ "$SIZE" -gt ${REMOTE_TAIL_SAMPLE_WINDOW_BYTES} ]; then`,
-          `  SKIP=$((SIZE - ${REMOTE_TAIL_SAMPLE_WINDOW_BYTES}))`,
-          `  LINES_BEFORE=$(LC_ALL=C ${caps.lowPrioPrefix}head -c "$SKIP" "$F" | LC_ALL=C wc -l | tr -d ' \\t\\n')`,
+          ...metaLines,
+          `if [ "$(head -c 1 "$F" 2>/dev/null)" = "{" ] && [ "$(tail -n 1 "$F" 2>/dev/null | head -c 1)" = "{" ]; then`,
+          `  ${jsonlTailCmd}`,
           `else`,
-          `  LINES_BEFORE=0`,
-          `fi`,
-          `printf '${TAIL_META_PREFIX}%s\\t%s\\n' "$SIZE" "$LINES_BEFORE"`,
-          `H=$(head -n 1 "$F" 2>/dev/null | cut -c1)`,
-          `T=$(tail -n 1 "$F" 2>/dev/null | cut -c1)`,
-          `if [ "$H" = "{" ] && [ "$T" = "{" ]; then`,
-          `  ${caps.lowPrioPrefix}tail -c ${REMOTE_TAIL_SAMPLE_WINDOW_BYTES} "$F" | ${runPrefix}${bin} ${flagsStr} -e ${quotedPattern} | tail -n 12000`,
-          `else`,
-          `  ${caps.lowPrioPrefix}tail -c ${REMOTE_TAIL_SAMPLE_WINDOW_BYTES} "$F" | ${runPrefix}${bin} ${flagsStr}${contextPart} -e ${quotedPattern} | tail -n 25000`,
+          `  ${normalTailCmd}`,
           `fi`
         ].join('\n')
       } else {
-        // Single-RTT check: if first and last lines both start with '{', treat as JSONL (0 context needed)
-        const jsonlSearchCmd = jsonlPipe
-          ? `  ${runPrefix}${bin} ${uncappedFlagsStr} -e ${quotedPattern} -- "$F"${jsonlPipe}`
-          : `  ${runPrefix}${bin} ${flagsStr} -e ${quotedPattern} -- "$F"`
+        // Single-RTT check: short-circuit on first byte to avoid tail/cut forks on non-JSONL files
+        const jsonlSearchCmd = wrapTimeout(
+          jsonlPipe
+            ? `${runPrefix}${bin} ${uncappedFlagsStr} -e ${quotedPattern} -- ${fileRef}${jsonlPipe}`
+            : `${runPrefix}${bin} ${flagsStr} -e ${quotedPattern} -- ${fileRef}`
+        )
+        const normalSearchCmd = wrapTimeout(
+          `${runPrefix}${bin} ${flagsStr}${contextPart} -e ${quotedPattern} -- ${fileRef}`
+        )
         cmd = [
           fileGuard,
-          `H=$(head -n 1 "$F" 2>/dev/null | cut -c1)`,
-          `T=$(tail -n 1 "$F" 2>/dev/null | cut -c1)`,
-          `if [ "$H" = "{" ] && [ "$T" = "{" ]; then`,
-          jsonlSearchCmd,
+          `if [ "$(head -c 1 "$F" 2>/dev/null)" = "{" ] && [ "$(tail -n 1 "$F" 2>/dev/null | head -c 1)" = "{" ]; then`,
+          `  ${jsonlSearchCmd}`,
           `else`,
-          `  ${runPrefix}${bin} ${flagsStr}${contextPart} -e ${quotedPattern} -- "$F"`,
+          `  ${normalSearchCmd}`,
           `fi`
         ].join('\n')
       }
     }
 
-    const res = await this.conn.exec(cmd, 30000, undefined, { slot })
+    const res = await this.conn.exec(
+      cmd,
+      isGlobal ? GLOBAL_PER_FILE_TIMEOUT_SEC * 1000 + 1000 : 30000,
+      isGlobal ? GLOBAL_MAX_OUTPUT_BYTES : undefined,
+      { slot }
+    )
+    if (useOuterTimeout && (res.exitCode === 124 || res.exitCode === 143)) {
+      throw new RemoteExecTimeoutError(GLOBAL_PER_FILE_TIMEOUT_SEC)
+    }
     assertRemoteFileExecOk(res, remotePath, { allowExit1: true })
 
     let rawOutput = res.stdout
-    let tailWindowClipped = false
+    let tailWindowClipped = skipTailLineCount
     let tailLineOffset = 0
     if (isTailSample && !isGzip && rawOutput.startsWith(TAIL_META_PREFIX)) {
       const nlIdx = rawOutput.indexOf('\n')
@@ -575,7 +657,7 @@ export class SSHLogSource implements LogSource {
         const metaParts = rawOutput.slice(TAIL_META_PREFIX.length, nlIdx).trim().split('\t')
         const sizeVal = Number(metaParts[0]) || 0
         tailLineOffset = Number(metaParts[1]) || 0
-        tailWindowClipped = sizeVal > REMOTE_TAIL_SAMPLE_WINDOW_BYTES
+        tailWindowClipped = sizeVal > TAIL_SAMPLE_WINDOW_BYTES
         rawOutput = rawOutput.slice(nlIdx + 1)
       }
     }
@@ -607,11 +689,11 @@ export class SSHLogSource implements LogSource {
       )
     }
 
+    const budgetCapped = Boolean(res.truncated) || (isTailSample && tailWindowClipped)
     const truncated =
       entries.length > maxMatches ||
-      Boolean(res.truncated) ||
-      (needsPostFilter && !isTailSample && rawMatchedLineCount >= remoteMatchCap) ||
-      (isTailSample && tailWindowClipped)
+      budgetCapped ||
+      (needsPostFilter && !isTailSample && rawMatchedLineCount >= remoteMatchCap)
     if (entries.length > maxMatches) {
       entries = isTailSample ? entries.slice(entries.length - maxMatches) : entries.slice(0, maxMatches)
     }
@@ -620,13 +702,164 @@ export class SSHLogSource implements LogSource {
       entries.reverse()
     }
 
-    return {
+    const response: BudgetedSearchResponse = {
       entries,
       totalHits: entries.length,
       truncated,
       durationMs: Date.now() - startedAt,
       engine
     }
+    if (isGlobal && budgetCapped) {
+      response.budgetCapped = true
+    }
+    return response
+  }
+
+  private async prefilterRemoteBatch(
+    files: LogFileItem[],
+    spec: { pattern: string; isRegex: boolean; caseSensitive: boolean },
+    caps: RemoteCapabilities
+  ): Promise<{ matchedPaths: Set<string>; skippedPaths: Set<string> }> {
+    const pathMap = new Map<string, string>()
+    const quotedFiles: string[] = []
+    for (const file of files) {
+      const remotePath = resolveSafeRemotePath(this.baseDir, file.relativePath)
+      pathMap.set(remotePath, file.relativePath)
+      quotedFiles.push(shellQuote(remotePath))
+    }
+
+    const useRg = caps.hasRg
+    const { flags, useCLocale } = buildRemotePatternFlags(spec.pattern, {
+      isRegex: spec.isRegex,
+      caseSensitive: spec.caseSensitive,
+      useRg
+    })
+    const bin = useRg ? 'rg' : 'grep'
+    const baseFlags = useRg
+      ? ['--color=never', '-j', '1', '--no-mmap', '-a', '-l', ...flags]
+      : ['-a', '-l', ...flags]
+    const envPrefix = useCLocale ? 'LC_ALL=C ' : ''
+    const timeoutPrefix = caps.hasTimeout ? `timeout ${GLOBAL_PER_FILE_TIMEOUT_SEC} ` : ''
+    const searchCmd = `${envPrefix}${timeoutPrefix}${caps.lowPrioPrefix}${bin} ${baseFlags.join(' ')} -e ${shellQuote(spec.pattern)} -- "$@"`
+
+    const cmd = [
+      `BASE=${shellQuote(this.baseDir)}`,
+      `BASE_P=$(cd -P -- "$BASE" 2>/dev/null && pwd -P)`,
+      `[ -n "$BASE_P" ] || { echo "__VIEWLOG_NO_PERM__" >&2; exit 3; }`,
+      `LAST_DIR=""`,
+      `set --`,
+      `for F in ${quotedFiles.join(' ')}; do`,
+      `  if [ -L "$F" ] || [ ! -f "$F" ] || [ ! -r "$F" ]; then`,
+      `    printf '__VIEWLOG_SKIP__:%s\\n' "$F" >&2`,
+      `    continue`,
+      `  fi`,
+      `  D=\${F%/*}; [ -n "$D" ] || D=/`,
+      `  if [ "$D" != "$LAST_DIR" ]; then`,
+      `    DIR_P=$(cd -P -- "$D" 2>/dev/null && pwd -P)`,
+      `    if [ -z "$DIR_P" ]; then`,
+      `      printf '__VIEWLOG_SKIP__:%s\\n' "$F" >&2`,
+      `      continue`,
+      `    fi`,
+      `    if [ "$BASE_P" != "/" ]; then`,
+      `      case "$DIR_P/" in`,
+      `        "$BASE_P/"*) ;;`,
+      `        *) printf '__VIEWLOG_SKIP__:%s\\n' "$F" >&2; continue ;;`,
+      `      esac`,
+      `    fi`,
+      `    LAST_DIR="$D"`,
+      `  fi`,
+      `  set -- "$@" "$F"`,
+      `done`,
+      `[ "$#" -gt 0 ] || exit 0`,
+      searchCmd
+    ].join('\n')
+
+    const res = await this.conn.exec(cmd, GLOBAL_PER_FILE_TIMEOUT_SEC * 1000 + 1000, 512 * 1024, {
+      slot: GLOBAL_SLOT
+    })
+    if (caps.hasTimeout && (res.exitCode === 124 || res.exitCode === 143)) {
+      throw new RemoteExecTimeoutError(GLOBAL_PER_FILE_TIMEOUT_SEC)
+    }
+
+    const skippedPaths = new Set<string>()
+    const errLines: string[] = []
+    for (const rawLine of res.stderr.split('\n')) {
+      const line = rawLine.replace(/\r$/, '')
+      if (line.startsWith('__VIEWLOG_SKIP__:')) {
+        const rel = pathMap.get(line.slice('__VIEWLOG_SKIP__:'.length))
+        if (rel) skippedPaths.add(rel)
+      } else if (line) {
+        errLines.push(line)
+      }
+    }
+
+    assertRemoteFileExecOk(
+      { exitCode: res.exitCode, stderr: errLines.join('\n') },
+      this.baseDir,
+      { allowExit1: true }
+    )
+
+    const matchedPaths = new Set<string>()
+    for (const rawLine of res.stdout.split('\n')) {
+      const line = rawLine.replace(/\r$/, '')
+      if (!line) continue
+      const rel = pathMap.get(line)
+      if (rel) matchedPaths.add(rel)
+    }
+    return { matchedPaths, skippedPaths }
+  }
+
+  async globalSearch(
+    req: GlobalSearchRequest,
+    groups: DateGroup[],
+    options: GlobalSearchRuntimeOptions
+  ): Promise<GlobalSearchResponse> {
+    const caps = await this.getRemoteCapabilities()
+    const query = req.query.trim()
+    const levels = req.levels ?? []
+    const prefilter = query
+      ? { pattern: query, isRegex: Boolean(req.isRegex), caseSensitive: Boolean(req.caseSensitive) }
+      : levels.length > 0
+        ? { pattern: buildLevelPattern(levels), isRegex: true, caseSensitive: false }
+        : null
+
+    return runGlobalSearch(req, groups, {
+      ...options,
+      engine: caps.hasRg ? 'rg' : 'grep',
+      maxFiles: GLOBAL_MAX_FILES,
+      timeBudgetMs: GLOBAL_TIME_BUDGET_MS,
+      largeFileThresholdBytes: caps.hasTimeout
+        ? GLOBAL_LARGE_FILE_BYTES
+        : GLOBAL_LARGE_FILE_BYTES_NO_TIMEOUT,
+      cumulativeScanBytesBudget: GLOBAL_CUMULATIVE_SCAN_BYTES,
+      stopOnFileTimeout: !caps.hasTimeout,
+      // Level-only ERRO search on error files matches headers instead of level tokens (see searchWithSlot),
+      // so the level-pattern prefilter would wrongly drop them
+      canPrefilterFile:
+        !query && levels.includes('ERRO') ? (file) => !isErrorFileName(file.relativePath) : undefined,
+      prefilterBatch: prefilter
+        ? (batch) => this.prefilterRemoteBatch(batch, prefilter, caps)
+        : undefined,
+      searchFile: ({ file, maxMatches, sampledTail }) =>
+        this.searchWithSlot(
+          {
+            file: file.relativePath,
+            query: req.query,
+            excludeTerms: req.excludeTerms,
+            isRegex: req.isRegex,
+            caseSensitive: req.caseSensitive,
+            levels: req.levels,
+            sortOrder: 'asc',
+            maxMatches,
+            sampleFrom: sampledTail ? 'tail' : 'head'
+          },
+          GLOBAL_SLOT
+        )
+    })
+  }
+
+  cancelGlobalSearch(): void {
+    this.conn.cancelSlot(GLOBAL_SLOT)
   }
 
   async traceSearch(req: TraceSearchRequest): Promise<TraceSearchResponse> {
@@ -795,6 +1028,7 @@ export class SSHLogSource implements LogSource {
   }
 
   close(): void {
+    this.traceSeq++
     for (const tail of this.activeTails) {
       tail.stop()
     }

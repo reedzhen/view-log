@@ -10,7 +10,7 @@ import { SSHLogSource } from '../src/main/logsource/sshSource'
 import { ProfileStore } from '../src/main/profileStore'
 import { SessionManager } from '../src/main/sessionManager'
 import { HostKeyMismatchError, KnownHostsStore } from '../src/main/ssh/knownHosts'
-import { SSHConnection } from '../src/main/ssh/sshManager'
+import { RemoteExecTimeoutError, SSHConnection } from '../src/main/ssh/sshManager'
 import type { ConnectionStatus, LogEntry, TailEvent } from '../src/shared/types'
 
 interface TestSSHServerHandle {
@@ -158,6 +158,7 @@ async function startEmbeddedSSHServer(options: {
 }
 
 const cleanups: Array<() => Promise<void> | void> = []
+const gsOpts = { shouldAbort: () => false, isUserCancelled: () => false }
 
 afterEach(async () => {
   while (cleanups.length > 0) {
@@ -853,5 +854,332 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
         /权限|Permission/i
       )
     }
+
+    // 6. SSH globalSearch enforces hard 7-day cap, runs serially across plain + .gz files,
+    // skips unreadable files without aborting, and leaves zero leaked child processes.
+    // Uses an isolated historical archive directory (2020-11) so date-window anchoring is invariant across system dates.
+    const gsDir = path.join(logDir, 'gs-archive')
+    fs.mkdirSync(gsDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(gsDir, 'old-2020-11-10.log'),
+      '2020-11-10 10:00:00 [ERRO] remote_gs_needle ancient_excluded\n',
+      'utf8'
+    )
+    fs.writeFileSync(
+      path.join(gsDir, 'app-2020-11-27.log'),
+      '2020-11-27 12:05:00 [ERRO] remote_gs_needle active_hit\n',
+      'utf8'
+    )
+    fs.writeFileSync(
+      path.join(gsDir, 'app-2020-11-25.log.gz'),
+      zlib.gzipSync(Buffer.from('2020-11-25 08:30:00 [ERRO] remote_gs_needle gzip_hit\n', 'utf8'))
+    )
+    if (process.getuid?.() !== 0) {
+      const gsNoRead = path.join(gsDir, 'unreadable-2020-11-26.log')
+      fs.writeFileSync(gsNoRead, '2020-11-26 09:00:00 [ERRO] remote_gs_needle locked\n', {
+        mode: 0o000
+      })
+      cleanups.push(() => {
+        try {
+          fs.chmodSync(gsNoRead, 0o644)
+        } catch {
+          // ignore
+        }
+      })
+    }
+
+    const gsSource = new SSHLogSource(conn, gsDir)
+    cleanups.push(() => gsSource.close())
+    const sshGroups = await gsSource.listFiles()
+    const sshProgress: number[] = []
+    const sshGs = await gsSource.globalSearch(
+      { searchId: 'ssh-gs-1', query: 'remote_gs_needle', days: 30, includeGzip: true },
+      sshGroups,
+      { ...gsOpts, onProgress: (p) => sshProgress.push(p.scannedFiles) }
+    )
+    expect(sshGs.days).toBe(7)
+    expect(sshGs.totalHits).toBe(2)
+    expect(sshGs.entries.map((e) => e.sourceFile)).toEqual([
+      'app-2020-11-25.log.gz',
+      'app-2020-11-27.log'
+    ])
+    expect(sshGs.entries.some((e) => e.message.includes('ancient_excluded'))).toBe(false)
+    expect(sshProgress.length).toBeGreaterThan(0)
+    if (process.getuid?.() !== 0) {
+      expect(sshGs.skippedFiles).toBe(1)
+    }
+
+    // 6b. Batch prefilter over real SSH: 6 plain files (2 CJK hits, 4 misses) + 2 symlink escapes (file + dir),
+    // verifies single-batch prefilter skips misses, blocks symlinks inside prefilterRemoteBatch, and uses LC_ALL=C without -i for pure CJK
+    const batchDir = path.join(logDir, 'gs-batch')
+    fs.mkdirSync(batchDir, { recursive: true })
+    const batchOutsideDir = path.join(logDir, 'outside-secret-dir')
+    fs.mkdirSync(batchOutsideDir, { recursive: true })
+    const outsideLog = path.join(batchOutsideDir, 'outside-secret-2020-11-27.log')
+    fs.writeFileSync(outsideLog, '2020-11-27 12:00:00 [ERRO] 设备不存在 secret_leak\n', 'utf8')
+    fs.symlinkSync(outsideLog, path.join(batchDir, 'link-2020-11-27.log'))
+    fs.symlinkSync(batchOutsideDir, path.join(batchDir, 'escape-sub'))
+    for (let k = 1; k <= 4; k++) {
+      fs.writeFileSync(
+        path.join(batchDir, `miss-${k}-2020-11-2${k}.log`),
+        `2020-11-2${k} 10:00:00 [INFO] normal heartbeat ${k}\n`,
+        'utf8'
+      )
+    }
+    fs.writeFileSync(
+      path.join(batchDir, 'hit-a-2020-11-27.log'),
+      '2020-11-27 15:20:33 [ERRO] POST /open/device/control 1401 设备不存在\n',
+      'utf8'
+    )
+    fs.writeFileSync(
+      path.join(batchDir, 'hit-b-2020-11-26.log'),
+      '2020-11-26 14:10:00 [ERRO] POST /open/device/control 1401 设备不存在\n',
+      'utf8'
+    )
+    let batchExecCount = 0
+    const origExec = conn.exec.bind(conn)
+    const countingConn = Object.create(conn) as SSHConnection
+    countingConn.exec = (async (...args: Parameters<SSHConnection['exec']>) => {
+      batchExecCount++
+      return origExec(...args)
+    }) as SSHConnection['exec']
+    const batchSource = new SSHLogSource(countingConn, batchDir)
+    cleanups.push(() => batchSource.close())
+    const listedBatchGroups = await batchSource.listFiles()
+    // Inject symlinked file & symlinked-subdir file (created after listFiles or forged) so prefilterRemoteBatch guards are directly exercised
+    const batchGroups = listedBatchGroups.map((g, idx) =>
+      idx === 0
+        ? {
+            ...g,
+            files: [
+              ...g.files,
+              {
+                relativePath: 'link-2020-11-27.log',
+                directory: '',
+                name: 'link-2020-11-27.log',
+                date: g.date,
+                dateSource: 'filename' as const,
+                category: 'service' as const,
+                size: 128,
+                mtimeMs: g.files[0].mtimeMs,
+                isGzip: false
+              },
+              {
+                relativePath: 'escape-sub/outside-secret-2020-11-27.log',
+                directory: 'escape-sub',
+                name: 'outside-secret-2020-11-27.log',
+                date: g.date,
+                dateSource: 'filename' as const,
+                category: 'service' as const,
+                size: 128,
+                mtimeMs: g.files[0].mtimeMs,
+                isGzip: false
+              }
+            ]
+          }
+        : g
+    )
+    batchExecCount = 0
+    const batchRes = await batchSource.globalSearch(
+      { searchId: 'ssh-gs-batch-cjk', query: '设备不存在', days: 7, includeGzip: false },
+      batchGroups,
+      gsOpts
+    )
+    expect(batchRes.totalHits).toBe(2)
+    expect(batchRes.entries.some((e) => e.message.includes('secret_leak'))).toBe(false)
+    expect(batchRes.entries.map((e) => e.sourceFile)).toEqual([
+      'hit-b-2020-11-26.log',
+      'hit-a-2020-11-27.log'
+    ])
+    // 1 caps probe + 1 batch prefilter (8 files) + 2 hit extractions = 4 execs
+    expect(batchExecCount).toBeLessThanOrEqual(4)
+    expect(batchRes.scannedFiles).toBe(6)
+    expect(batchRes.skippedFiles).toBe(2)
+
+    // 7. SSH globalSearch wraps full pipelines in a single outer `timeout ... sh -c` so exit 124/143
+    // is never masked by downstream `tail -n` or `grep` pipes, and fails fast on grep/rg exit 2 errors
+    const observedCmds: string[] = []
+    const stubConn = {
+      cancelSlot: () => {},
+      exec: async (cmd: string) => {
+        observedCmds.push(cmd)
+        if (cmd.includes('command -v rg')) {
+          return { stdout: '1 0 0 1\n', stderr: '', exitCode: 0 }
+        }
+        if (cmd.includes('huge-2020-11-27.log')) {
+          return { stdout: '', stderr: '', exitCode: 124 }
+        }
+        return {
+          stdout: '1:2020-11-27 12:10:00 [ERRO] timeout_follow_hit\n',
+          stderr: '',
+          exitCode: 0
+        }
+      }
+    } as unknown as SSHConnection
+    const stubGroups = [
+      {
+        date: '2020-11-27',
+        totalSize: 300 * 1024 * 1024,
+        files: [
+          {
+            relativePath: 'huge-2020-11-27.log',
+            directory: '',
+            name: 'huge-2020-11-27.log',
+            date: '2020-11-27',
+            dateSource: 'filename' as const,
+            category: 'service' as const,
+            size: 300 * 1024 * 1024,
+            mtimeMs: 1606435200000,
+            isGzip: false
+          },
+          {
+            relativePath: 'ok-2020-11-27.log.gz',
+            directory: '',
+            name: 'ok-2020-11-27.log.gz',
+            date: '2020-11-27',
+            dateSource: 'filename' as const,
+            category: 'service' as const,
+            size: 1024,
+            mtimeMs: 1606435200000,
+            isGzip: true
+          }
+        ]
+      }
+    ]
+    const timeoutSource = new SSHLogSource(stubConn, '/var/log')
+    const timeoutRes = await timeoutSource.globalSearch(
+      { searchId: 'ssh-timeout-wrap', query: 'timeout_follow_hit', days: 7, includeGzip: true },
+      stubGroups,
+      gsOpts
+    )
+    expect(timeoutRes.skippedFiles).toBe(1)
+    expect(timeoutRes.scannedFiles).toBe(1)
+    expect(timeoutRes.totalHits).toBe(1)
+    expect(timeoutRes.entries[0]?.sourceFile).toBe('ok-2020-11-27.log.gz')
+    const hugeCmd = observedCmds.find((c) => c.includes('huge-2020-11-27.log')) ?? ''
+    const gzCmd = observedCmds.find((c) => c.includes('ok-2020-11-27.log.gz')) ?? ''
+    expect(hugeCmd).toContain('timeout 8 sh -c ')
+    expect(hugeCmd).toContain('_ "$F"')
+    expect(gzCmd).toContain('timeout 8 sh -c ')
+    expect(gzCmd).toContain('_ "$F"')
+
+    // 8. Remote rg/grep exit 2 without __VIEWLOG_NO_FILE__ sentinel aborts immediately instead of skipping all files
+    let badRegexExecCount = 0
+    const badRegexConn = {
+      cancelSlot: () => {},
+      exec: async (cmd: string) => {
+        if (cmd.includes('command -v rg')) {
+          return { stdout: '1 0 0 1\n', stderr: '', exitCode: 0 }
+        }
+        badRegexExecCount++
+        return {
+          stdout: '',
+          stderr: 'rg: regex parse error: look-around is not supported',
+          exitCode: 2
+        }
+      }
+    } as unknown as SSHConnection
+    const badRegexSource = new SSHLogSource(badRegexConn, '/var/log')
+    await expect(
+      badRegexSource.globalSearch(
+        { searchId: 'ssh-bad-regex', query: '(?=unsupported)', isRegex: true, days: 7 },
+        stubGroups,
+        gsOpts
+      )
+    ).rejects.toThrow(/regex parse error/)
+    expect(badRegexExecCount).toBe(1)
+
+    // 9. Pure CJK fixed-string uses LC_ALL=C without -i under grep; batch prefilter timeout skips batch without retry
+    const cjkCmds: string[] = []
+    const grepStubConn = {
+      cancelSlot: () => {},
+      exec: async (cmd: string) => {
+        cjkCmds.push(cmd)
+        if (cmd.includes('command -v rg')) {
+          return { stdout: '0 1 0 1\n', stderr: '', exitCode: 0 }
+        }
+        return { stdout: '', stderr: '', exitCode: 124 }
+      }
+    } as unknown as SSHConnection
+    const plainBatchGroups = [
+      {
+        date: '2020-11-27',
+        totalSize: 2048,
+        files: [
+          {
+            relativePath: 'a-2020-11-27.log',
+            directory: '',
+            name: 'a-2020-11-27.log',
+            date: '2020-11-27',
+            dateSource: 'filename' as const,
+            category: 'service' as const,
+            size: 1024,
+            mtimeMs: 1606435200000,
+            isGzip: false
+          },
+          {
+            relativePath: 'b-2020-11-27.log',
+            directory: '',
+            name: 'b-2020-11-27.log',
+            date: '2020-11-27',
+            dateSource: 'filename' as const,
+            category: 'service' as const,
+            size: 1024,
+            mtimeMs: 1606435200000,
+            isGzip: false
+          }
+        ]
+      }
+    ]
+    const grepBatchSource = new SSHLogSource(grepStubConn, '/var/log')
+    const grepTimeoutRes = await grepBatchSource.globalSearch(
+      { searchId: 'ssh-cjk-prefilter-timeout', query: '设备不存在', days: 7 },
+      plainBatchGroups,
+      gsOpts
+    )
+    expect(grepTimeoutRes.skippedFiles).toBe(2)
+    expect(grepTimeoutRes.scannedFiles).toBe(0)
+    expect(cjkCmds.length).toBe(2) // 1 caps + 1 timed-out prefilter batch (no retry)
+    expect(cjkCmds[1]).toContain('LC_ALL=C timeout 8 ')
+    expect(cjkCmds[1]).toContain('grep -a -l -F -e ')
+    expect(cjkCmds[1]).not.toContain(' -i ')
+
+    // Non-ASCII case-foldable query (Cyrillic / accented Latin) keeps -i and avoids LC_ALL=C byte folding
+    cjkCmds.length = 0
+    await grepBatchSource.globalSearch(
+      { searchId: 'ssh-cyrillic-case-fold', query: 'привет', caseSensitive: false, days: 7 },
+      plainBatchGroups,
+      gsOpts
+    )
+    expect(cjkCmds[0]).toContain('grep -a -l -F -i -e ')
+    expect(cjkCmds[0]).not.toContain('LC_ALL=C ')
+
+    // 10. Without remote `timeout`, large files are tail-sampled sooner and the first timeout ends the search
+    const noTimeoutCmds: string[] = []
+    const noTimeoutConn = {
+      cancelSlot: () => {},
+      exec: async (cmd: string) => {
+        noTimeoutCmds.push(cmd)
+        if (cmd.includes('command -v rg')) {
+          return { stdout: '0 1 0 0\n', stderr: '', exitCode: 0 }
+        }
+        throw new RemoteExecTimeoutError(9)
+      }
+    } as unknown as SSHConnection
+    const bigFile = {
+      ...plainBatchGroups[0].files[0],
+      relativePath: 'big-2020-11-27.log',
+      name: 'big-2020-11-27.log',
+      size: 100 * 1024 * 1024
+    }
+    const noTimeoutRes = await new SSHLogSource(noTimeoutConn, '/var/log').globalSearch(
+      { searchId: 'ssh-no-timeout', query: 'boom', days: 7 },
+      [{ ...plainBatchGroups[0], files: [bigFile, ...plainBatchGroups[0].files] }],
+      gsOpts
+    )
+    expect(noTimeoutCmds).toHaveLength(2)
+    expect(noTimeoutCmds[1]).toContain('tail -c ')
+    expect(noTimeoutCmds[1]).not.toContain('timeout ')
+    expect(noTimeoutRes.truncatedReason).toBe('budget')
   })
 })

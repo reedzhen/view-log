@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import {
   ArrowSquareOut,
   Check,
@@ -7,6 +7,7 @@ import {
   SlidersHorizontal,
   X
 } from '@phosphor-icons/react'
+import { clampFloatingDialogOffset, type DialogOffset } from '../../../shared/layout'
 import type {
   AppUpdateState,
   DefaultDateRange,
@@ -28,13 +29,14 @@ export type SettingsTab = 'general' | 'connection' | 'mcp'
 
 interface SettingsModalProps {
   open: boolean
-  initialTab?: SettingsTab
+  activeTab?: SettingsTab
   theme: ThemeId
   themeMode: ThemeMode
   resolvedMode: 'light' | 'dark'
   idlePolicy: IdleDisconnectPolicy
   defaultSortOrder: 'asc' | 'desc'
   defaultDateRange: DefaultDateRange
+  logSyntaxHighlight: boolean
   mcpState: McpRuntimeState | null
   updateState: AppUpdateState | null
   onChangeTheme: (theme: ThemeId) => void
@@ -42,11 +44,13 @@ interface SettingsModalProps {
   onUpdateIdlePolicy: (patch: Partial<IdleDisconnectPolicy>) => void
   onChangeDefaultSortOrder: (order: 'asc' | 'desc') => void
   onChangeDefaultDateRange: (range: DefaultDateRange) => void
+  onChangeLogSyntaxHighlight: (enabled: boolean) => void
   onUpdateMcpConfig: (patch: McpConfigPatch) => Promise<void>
   onRegenerateMcpToken: () => Promise<void>
   onCheckForUpdates: () => Promise<void>
   onSetUpdateAutoCheck: (enabled: boolean) => Promise<void>
   onOpenUpdateDownload: () => Promise<void>
+  onSelectTab: (tab: SettingsTab) => void
   onClose: () => void
 }
 
@@ -150,13 +154,14 @@ function SegmentedPicker<T extends string | number>({
 
 export function SettingsModal({
   open,
-  initialTab = 'general',
+  activeTab = 'general',
   theme,
   themeMode,
   resolvedMode,
   idlePolicy,
   defaultSortOrder,
   defaultDateRange,
+  logSyntaxHighlight,
   mcpState,
   updateState,
   onChangeTheme,
@@ -164,20 +169,84 @@ export function SettingsModal({
   onUpdateIdlePolicy,
   onChangeDefaultSortOrder,
   onChangeDefaultDateRange,
+  onChangeLogSyntaxHighlight,
   onUpdateMcpConfig,
   onRegenerateMcpToken,
   onCheckForUpdates,
   onSetUpdateAutoCheck,
   onOpenUpdateDownload,
+  onSelectTab,
   onClose
 }: SettingsModalProps): React.JSX.Element | null {
   const { locale, setLocale, t } = useI18n()
   const { mounted, visible } = useAnimatedPresence(open, 180)
-  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab)
+  const [offset, setOffset] = useState<DialogOffset>({ x: 0, y: 0 })
+  const [dragging, setDragging] = useState(false)
+  const dialogRef = useRef<HTMLDivElement | null>(null)
+  const dragRef = useRef<{
+    startX: number
+    startY: number
+    origin: DialogOffset
+    size: { width: number; height: number }
+  } | null>(null)
 
   useEffect(() => {
-    if (open) setActiveTab(initialTab)
-  }, [open, initialTab])
+    if (open) return
+    dragRef.current = null
+    setDragging(false)
+  }, [open])
+
+  useEffect(() => {
+    if (!mounted) return
+    const handleWindowResize = (): void => {
+      const rect = dialogRef.current?.getBoundingClientRect()
+      if (!rect) return
+      setOffset((prev) =>
+        clampFloatingDialogOffset(
+          prev,
+          { width: rect.width, height: rect.height },
+          { width: window.innerWidth, height: window.innerHeight }
+        )
+      )
+    }
+    window.addEventListener('resize', handleWindowResize)
+    return () => window.removeEventListener('resize', handleWindowResize)
+  }, [mounted])
+
+  // Pointer capture keeps move/up events on the handle, so no window listeners are needed
+  const dragHandleProps = {
+    onPointerDown: (e: ReactPointerEvent<HTMLElement>) => {
+      if (e.button !== 0) return
+      if ((e.target as HTMLElement).closest('button, a, input, select, textarea')) return
+      const rect = dialogRef.current?.getBoundingClientRect()
+      if (!rect) return
+      e.preventDefault()
+      e.currentTarget.setPointerCapture(e.pointerId)
+      dragRef.current = {
+        startX: e.clientX,
+        startY: e.clientY,
+        origin: offset,
+        size: { width: rect.width, height: rect.height }
+      }
+      setDragging(true)
+    },
+    onPointerMove: (e: ReactPointerEvent<HTMLElement>) => {
+      const drag = dragRef.current
+      if (!drag) return
+      setOffset(
+        clampFloatingDialogOffset(
+          { x: drag.origin.x + e.clientX - drag.startX, y: drag.origin.y + e.clientY - drag.startY },
+          drag.size,
+          { width: window.innerWidth, height: window.innerHeight }
+        )
+      )
+    },
+    onLostPointerCapture: () => {
+      dragRef.current = null
+      setDragging(false)
+    },
+    onDoubleClick: () => setOffset({ x: 0, y: 0 })
+  }
 
   if (!mounted) return null
 
@@ -194,26 +263,34 @@ export function SettingsModal({
   const updateAvailable = Boolean(updateState?.status === 'available' && updateState.latestVersion)
   const checkingUpdate = updateState?.status === 'checking'
 
+  const translateY = offset.y + (visible ? 0 : 8)
+
   return (
     <div
       data-testid="settings-modal"
-      className={`app-no-drag fixed inset-0 z-50 flex items-center justify-center p-4 transition-opacity duration-180 ${
-        visible ? 'bg-black/45 opacity-100' : 'pointer-events-none bg-black/0 opacity-0'
-      }`}
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose()
-      }}
+      className="app-no-drag pointer-events-none fixed inset-0 z-[45] flex items-center justify-center p-4"
     >
       <div
+        ref={dialogRef}
         role="dialog"
-        aria-modal="true"
+        aria-modal="false"
         aria-label={t('settings.title')}
-        className={`vl-ease-spring flex h-[584px] max-h-[90vh] w-full max-w-[704px] overflow-hidden rounded-2xl border border-[var(--vl-border)] bg-[var(--vl-bg)] shadow-2xl transition-all duration-180 ${
-          visible ? 'translate-y-0 scale-100 opacity-100' : 'translate-y-2 scale-[0.98] opacity-0'
-        }`}
+        className={`vl-ease-spring flex h-[624px] max-h-[90vh] w-full max-w-[704px] overflow-hidden rounded-2xl border border-[var(--vl-border)] bg-[var(--vl-bg)] ${
+          dragging ? 'transition-opacity duration-180' : 'transition-[opacity,transform] duration-180'
+        } ${visible ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'}`}
+        style={{
+          transform: `translate3d(${offset.x}px, ${translateY}px, 0) scale(${visible ? 1 : 0.98})`,
+          boxShadow: 'var(--vl-dialog-shadow)'
+        }}
       >
         <aside className="flex w-[168px] shrink-0 flex-col border-r border-[var(--vl-border)] bg-[var(--vl-surface)] p-3">
-          <div className="px-2.5 pt-1 pb-2 text-[11px] font-medium text-[var(--vl-text-dim)]">
+          <div
+            data-testid="settings-drag-handle-side"
+            {...dragHandleProps}
+            className={`px-2.5 pt-1 pb-2 text-[11px] font-medium text-[var(--vl-text-dim)] select-none ${
+              dragging ? 'cursor-grabbing' : 'cursor-grab'
+            }`}
+          >
             {t('settings.navGroup')}
           </div>
           <nav className="space-y-0.5">
@@ -224,7 +301,7 @@ export function SettingsModal({
                   key={id}
                   type="button"
                   data-testid={`settings-tab-${id}`}
-                  onClick={() => setActiveTab(id)}
+                  onClick={() => onSelectTab(id)}
                   className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition ${
                     active
                       ? 'bg-[var(--vl-surface-2)] font-medium text-[var(--vl-text)]'
@@ -260,7 +337,13 @@ export function SettingsModal({
         </aside>
 
         <div className="flex min-w-0 flex-1 flex-col px-7 py-4">
-          <div className="mb-3.5 flex shrink-0 items-center justify-between">
+          <div
+            data-testid="settings-drag-handle"
+            {...dragHandleProps}
+            className={`mb-3.5 flex shrink-0 items-center justify-between select-none ${
+              dragging ? 'cursor-grabbing' : 'cursor-grab'
+            }`}
+          >
             <h2 className="text-[15px] font-semibold tracking-tight text-[var(--vl-text)]">
               {t(activeNav.labelKey)}
             </h2>
@@ -269,7 +352,7 @@ export function SettingsModal({
               onClick={onClose}
               aria-label={t('settings.close')}
               data-testid="settings-close-btn"
-              className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
             >
               <X size={15} />
             </button>
@@ -411,6 +494,22 @@ export function SettingsModal({
                         { id: 'en-US', label: 'English', testId: 'settings-locale-en-US' }
                       ]}
                       onSelect={setLocale}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 pt-0.5">
+                    <div className="min-w-0">
+                      <div className="text-xs text-[var(--vl-text-muted)]">
+                        {t('settings.reading.syntaxTitle')}
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-[var(--vl-text-dim)]">
+                        {t('settings.reading.syntaxDesc')}
+                      </p>
+                    </div>
+                    <SwitchToggle
+                      checked={logSyntaxHighlight}
+                      testId="settings-log-syntax-toggle"
+                      onChange={() => onChangeLogSyntaxHighlight(!logSyntaxHighlight)}
                     />
                   </div>
                 </div>

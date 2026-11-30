@@ -57,16 +57,17 @@ const JETBRAINS_BADGES: Partial<Record<IdeType, JetBrainsBadgeSpec>> = {
       ['100%', '#FCF84A']
     ]
   },
-  webstorm: {
-    idPrefix: 'vl-ws',
-    label: 'WS',
-    fontSize: '7.8',
-    letterSpacing: '-0.5',
+  phpstorm: {
+    idPrefix: 'vl-ps',
+    label: 'PS',
+    fontSize: '8.2',
+    letterSpacing: '-0.3',
     y1: '2',
     y2: '22',
     stops: [
-      ['0%', '#00CDD7'],
-      ['100%', '#087CFA']
+      ['0%', '#B345F1'],
+      ['52%', '#FE2857'],
+      ['100%', '#765AF8']
     ]
   }
 }

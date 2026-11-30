@@ -11,11 +11,12 @@ interface ContextDrawerProps {
   data: ContextResponse | null
   error: string | null
   highlightRegex?: RegExp | null
+  syntaxHighlight: boolean
   canOpenInIde?: boolean
   preferredIdeLabel?: string
   onOpenCodeLocation?: (codeLocation: string) => void
   onClose: () => void
-  onCrossFileTrace: (traceId: string) => void
+  onCrossFileTrace: (traceId: string, sourceFile: string) => void
 }
 
 export function ContextDrawer({
@@ -24,6 +25,7 @@ export function ContextDrawer({
   data,
   error,
   highlightRegex = null,
+  syntaxHighlight,
   canOpenInIde = false,
   preferredIdeLabel = 'IDE',
   onOpenCodeLocation,
@@ -96,7 +98,8 @@ export function ContextDrawer({
                 key={entry.id}
                 entry={entry}
                 highlightRegex={highlightRegex}
-                globalExpandStacks={isFocused}
+                globalExpandStacks={isFocused || null}
+                syntaxHighlight={syntaxHighlight}
                 isFocused={isFocused}
                 canOpenInIde={canOpenInIde}
                 preferredIdeLabel={preferredIdeLabel}

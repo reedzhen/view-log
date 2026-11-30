@@ -1,8 +1,9 @@
-import type { RefObject } from 'react'
+import type { ReactNode, RefObject } from 'react'
 import {
   ArrowsInLineVertical,
   ArrowsOutLineVertical,
   Broadcast,
+  CaretDown,
   MagnifyingGlass,
   SortAscending,
   SortDescending,
@@ -15,6 +16,294 @@ import type { LogFileItem, LogLevel } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { LEVEL_CHIPS } from '../utils/constants'
 
+export function LogSearchForm({
+  inputRef,
+  inputTestId,
+  formClassName = 'relative flex min-w-[180px] flex-1 items-center',
+  inputClassName = 'h-7 pl-7 pr-[116px]',
+  controlHeightClass = 'h-5',
+  query,
+  placeholder,
+  isRegex,
+  invalidRegex = false,
+  caseSensitive,
+  clearOnEscape = false,
+  action,
+  onQueryChange,
+  onClear,
+  onToggleCaseSensitive,
+  onToggleRegex,
+  onSubmit
+}: {
+  inputRef: RefObject<HTMLInputElement | null>
+  inputTestId?: string
+  formClassName?: string
+  inputClassName?: string
+  controlHeightClass?: string
+  query: string
+  placeholder: string
+  isRegex: boolean
+  invalidRegex?: boolean
+  caseSensitive: boolean
+  clearOnEscape?: boolean
+  action?: ReactNode
+  onQueryChange: (val: string) => void
+  onClear: () => void
+  onToggleCaseSensitive: () => void
+  onToggleRegex: () => void
+  onSubmit: () => void
+}): React.JSX.Element {
+  const { t } = useI18n()
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        onSubmit()
+      }}
+      className={formClassName}
+    >
+      <MagnifyingGlass
+        size={13}
+        className="pointer-events-none absolute left-2.5 text-[var(--vl-text-dim)]"
+      />
+      <input
+        ref={inputRef}
+        data-testid={inputTestId}
+        type="text"
+        value={query}
+        onChange={(e) => onQueryChange(e.target.value)}
+        onKeyDown={
+          clearOnEscape
+            ? (e) => {
+                if (e.key === 'Escape' && query) {
+                  e.preventDefault()
+                  onClear()
+                }
+              }
+            : undefined
+        }
+        aria-invalid={invalidRegex || undefined}
+        title={invalidRegex ? t('toolbar.invalidRegex') : undefined}
+        placeholder={placeholder}
+        style={invalidRegex ? { borderColor: 'var(--vl-erro)' } : undefined}
+        className={`w-full rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] font-mono text-xs text-[var(--vl-text)] placeholder:font-sans placeholder:text-[var(--vl-text-dim)] focus:border-[var(--vl-accent)] focus:outline-none ${inputClassName}`}
+      />
+
+      <div className="absolute right-1 flex items-center gap-0.5">
+        {query && (
+          <button
+            type="button"
+            onClick={onClear}
+            title={t('toolbar.clearEsc')}
+            className={`flex w-5 items-center justify-center rounded text-[var(--vl-text-muted)] hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)] ${controlHeightClass}`}
+          >
+            <X size={12} />
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={onToggleCaseSensitive}
+          title={t('toolbar.caseSensitive')}
+          className={`flex w-6 items-center justify-center rounded text-xs transition hover:bg-[var(--vl-hover)] ${controlHeightClass}`}
+          style={
+            caseSensitive
+              ? { backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }
+              : { color: 'var(--vl-text-muted)' }
+          }
+        >
+          <TextAa size={13} weight="bold" />
+        </button>
+        <button
+          type="button"
+          onClick={onToggleRegex}
+          title={t('toolbar.regexMode')}
+          className={`flex items-center justify-center rounded px-1.5 font-mono text-[11px] font-semibold transition hover:bg-[var(--vl-hover)] ${controlHeightClass}`}
+          style={
+            isRegex
+              ? { backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }
+              : { color: 'var(--vl-text-muted)' }
+          }
+        >
+          .*
+        </button>
+        {action}
+      </div>
+    </form>
+  )
+}
+
+export function LevelFilterGroup({
+  selectedLevels,
+  onToggleLevel
+}: {
+  selectedLevels: LogLevel[]
+  onToggleLevel: (level: LogLevel) => void
+}): React.JSX.Element {
+  return (
+    <div className="inline-flex h-7 items-center gap-0.5 rounded-md bg-[var(--vl-surface-2)] p-0.5">
+      {LEVEL_CHIPS.map(({ level, label, colorVar }) => {
+        const active = selectedLevels.includes(level)
+        return (
+          <button
+            key={level}
+            type="button"
+            onClick={() => onToggleLevel(level)}
+            className={`flex h-full items-center rounded px-2 font-mono text-[11px] font-semibold transition ${
+              active ? 'shadow-2xs' : 'hover:text-[var(--vl-text)]'
+            }`}
+            style={
+              active
+                ? {
+                    backgroundColor: `color-mix(in srgb, ${colorVar} 14%, var(--vl-bg))`,
+                    color: colorVar
+                  }
+                : { color: 'var(--vl-text-muted)' }
+            }
+          >
+            {label}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+export function SortAndStackControls({
+  sortOrder,
+  allStacksExpanded,
+  hideSort = false,
+  onToggleSortOrder,
+  onToggleExpandAllStacks
+}: {
+  sortOrder: 'asc' | 'desc'
+  allStacksExpanded: boolean | null
+  hideSort?: boolean
+  onToggleSortOrder: () => void
+  onToggleExpandAllStacks: () => void
+}): React.JSX.Element {
+  const { t } = useI18n()
+  const sortLabel = sortOrder === 'desc' ? t('toolbar.sortDescTitle') : t('toolbar.sortAscTitle')
+  const stackLabel = allStacksExpanded
+    ? t('toolbar.collapseStacksTitle')
+    : t('toolbar.expandStacksTitle')
+  return (
+    <div className="flex items-center gap-0.5">
+      {!hideSort && (
+        <button
+          type="button"
+          onClick={onToggleSortOrder}
+          title={sortLabel}
+          aria-label={sortLabel}
+          className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+        >
+          {sortOrder === 'desc' ? <SortDescending size={15} /> : <SortAscending size={15} />}
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={onToggleExpandAllStacks}
+        title={stackLabel}
+        aria-label={stackLabel}
+        className={`flex h-7 w-7 items-center justify-center rounded-md transition ${
+          allStacksExpanded
+            ? 'bg-[var(--vl-accent-soft)] text-[var(--vl-accent-text)]'
+            : 'text-[var(--vl-text-muted)] hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]'
+        }`}
+      >
+        {allStacksExpanded ? (
+          <ArrowsInLineVertical size={14} />
+        ) : (
+          <ArrowsOutLineVertical size={14} />
+        )}
+      </button>
+    </div>
+  )
+}
+
+export function CompactSelect({
+  value,
+  ariaLabel,
+  title,
+  testId,
+  wrapperClassName = 'h-8 shrink-0',
+  selectClassName = 'border-[var(--vl-border)] text-[var(--vl-text-secondary)]',
+  onChange,
+  children
+}: {
+  value: string | number
+  ariaLabel: string
+  title?: string
+  testId?: string
+  wrapperClassName?: string
+  selectClassName?: string
+  onChange: (value: string) => void
+  children: ReactNode
+}): React.JSX.Element {
+  return (
+    <div className={`relative flex items-center ${wrapperClassName}`}>
+      <select
+        data-testid={testId}
+        aria-label={ariaLabel}
+        title={title}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className={`h-full cursor-pointer appearance-none rounded-md border bg-[var(--vl-bg)] pr-5 pl-2 text-[11px] transition hover:border-[var(--vl-accent)] focus:border-[var(--vl-accent)] focus:outline-none ${selectClassName}`}
+      >
+        {children}
+      </select>
+      <CaretDown
+        size={10}
+        className="pointer-events-none absolute right-1.5 text-[var(--vl-text-dim)]"
+      />
+    </div>
+  )
+}
+
+export function ExcludeTermChips({
+  isRegex,
+  excludeTerms,
+  className = 'mt-1.5',
+  onRemoveExcludeTerm
+}: {
+  isRegex: boolean
+  excludeTerms?: string[]
+  className?: string
+  onRemoveExcludeTerm?: (term: string) => void
+}): React.JSX.Element | null {
+  const { t } = useI18n()
+  if (isRegex || !excludeTerms || excludeTerms.length === 0) return null
+  return (
+    <div className={`flex flex-wrap items-center gap-1.5 text-[11px] ${className}`}>
+      <span className="text-[10.5px] text-[var(--vl-text-dim)]">{t('toolbar.excludingLabel')}</span>
+      {excludeTerms.map((term) => (
+        <span
+          key={term}
+          data-testid="exclude-term-chip"
+          className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10.5px]"
+          style={{
+            borderColor: 'color-mix(in srgb, var(--vl-erro) 30%, var(--vl-border))',
+            backgroundColor: 'var(--vl-erro-bg)',
+            color: 'var(--vl-erro)'
+          }}
+        >
+          <span>-{term}</span>
+          {onRemoveExcludeTerm && (
+            <button
+              type="button"
+              data-testid="exclude-term-remove"
+              onClick={() => onRemoveExcludeTerm(term)}
+              title={t('toolbar.removeExcludeTerm', { term })}
+              className="flex h-3.5 w-3.5 items-center justify-center rounded-full transition hover:bg-black/10"
+            >
+              <X size={9} weight="bold" />
+            </button>
+          )}
+        </span>
+      ))}
+    </div>
+  )
+}
+
 interface LogToolbarProps {
   file: LogFileItem
   searchInputRef: RefObject<HTMLInputElement | null>
@@ -25,7 +314,7 @@ interface LogToolbarProps {
   caseSensitive: boolean
   selectedLevels: LogLevel[]
   sortOrder: 'asc' | 'desc'
-  allStacksExpanded: boolean
+  allStacksExpanded: boolean | null
   isSearchActive: boolean
   searching: boolean
   searchStats?: { totalHits: number; durationMs: number; engine: string; truncated: boolean }
@@ -76,71 +365,23 @@ export function LogToolbar({
     <div className="shrink-0 border-b border-[var(--vl-border)] bg-[var(--vl-surface)] px-3 py-1.5 @[720px]:px-3.5">
       {/* Unified single-row toolbar */}
       <div className="flex flex-wrap items-center gap-2">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault()
-            onSubmitSearch()
-          }}
-          className="relative flex min-w-[180px] flex-1 items-center"
-        >
-          <MagnifyingGlass
-            size={13}
-            className="pointer-events-none absolute left-2.5 text-[var(--vl-text-dim)]"
-          />
-          <input
-            ref={searchInputRef}
-            type="text"
-            value={query}
-            onChange={(e) => onQueryChange(e.target.value)}
-            aria-invalid={invalidRegex || undefined}
-            title={invalidRegex ? t('toolbar.invalidRegex') : undefined}
-            placeholder={
-              tailMode ? t('toolbar.searchPlaceholderTail') : t('toolbar.searchPlaceholder')
-            }
-            style={invalidRegex ? { borderColor: 'var(--vl-erro)' } : undefined}
-            className={`h-7 w-full rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] pl-7 font-mono text-xs text-[var(--vl-text)] placeholder:font-sans placeholder:text-[var(--vl-text-dim)] focus:border-[var(--vl-accent)] focus:outline-none ${
-              tailMode ? 'pr-[72px]' : 'pr-[116px]'
-            }`}
-          />
-
-          <div className="absolute right-1 flex items-center gap-0.5">
-            {query && (
-              <button
-                type="button"
-                onClick={onClearSearch}
-                title={t('toolbar.clearEsc')}
-                className="flex h-5 w-5 items-center justify-center rounded text-[var(--vl-text-muted)] hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
-              >
-                <X size={12} />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onToggleCaseSensitive}
-              title={t('toolbar.caseSensitive')}
-              className="flex h-5 w-6 items-center justify-center rounded text-xs transition hover:bg-[var(--vl-hover)]"
-              style={
-                caseSensitive
-                  ? { backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }
-                  : { color: 'var(--vl-text-muted)' }
-              }
-            >
-              <TextAa size={13} weight="bold" />
-            </button>
-            <button
-              type="button"
-              onClick={onToggleRegex}
-              title={t('toolbar.regexMode')}
-              className="flex h-5 items-center justify-center rounded px-1.5 font-mono text-[11px] font-semibold transition hover:bg-[var(--vl-hover)]"
-              style={
-                isRegex
-                  ? { backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }
-                  : { color: 'var(--vl-text-muted)' }
-              }
-            >
-              .*
-            </button>
-            {!tailMode && (
+        <LogSearchForm
+          inputRef={searchInputRef}
+          inputClassName={`h-7 pl-7 ${tailMode ? 'pr-[72px]' : 'pr-[116px]'}`}
+          query={query}
+          placeholder={
+            tailMode ? t('toolbar.searchPlaceholderTail') : t('toolbar.searchPlaceholder')
+          }
+          isRegex={isRegex}
+          invalidRegex={invalidRegex}
+          caseSensitive={caseSensitive}
+          onQueryChange={onQueryChange}
+          onClear={onClearSearch}
+          onToggleCaseSensitive={onToggleCaseSensitive}
+          onToggleRegex={onToggleRegex}
+          onSubmit={onSubmitSearch}
+          action={
+            !tailMode ? (
               <button
                 type="submit"
                 disabled={searching}
@@ -153,82 +394,24 @@ export function LogToolbar({
               >
                 {searching ? t('toolbar.searching') : t('toolbar.search')}
               </button>
-            )}
-          </div>
-        </form>
+            ) : undefined
+          }
+        />
 
-        {/* Segmented level filter */}
-        <div className="inline-flex h-7 items-center gap-0.5 rounded-md bg-[var(--vl-surface-2)] p-0.5">
-          {LEVEL_CHIPS.map(({ level, label, colorVar }) => {
-            const active = selectedLevels.includes(level)
-            return (
-              <button
-                key={level}
-                type="button"
-                onClick={() => onToggleLevel(level)}
-                className={`flex h-full items-center rounded px-2 font-mono text-[11px] font-semibold transition ${
-                  active ? 'shadow-2xs' : 'hover:text-[var(--vl-text)]'
-                }`}
-                style={
-                  active
-                    ? {
-                        backgroundColor: `color-mix(in srgb, ${colorVar} 14%, var(--vl-bg))`,
-                        color: colorVar
-                      }
-                    : {
-                        color: 'var(--vl-text-muted)'
-                      }
-                }
-              >
-                {label}
-              </button>
-            )
-          })}
-        </div>
+        <LevelFilterGroup selectedLevels={selectedLevels} onToggleLevel={onToggleLevel} />
 
         <span
           aria-hidden="true"
           className="hidden h-3.5 w-px bg-[var(--vl-border)] @[720px]:inline-block"
         />
 
-        {/* Compact icon controls: sort + fold/expand stacks */}
-        <div className="flex items-center gap-0.5">
-          {!tailMode && (
-            <button
-              type="button"
-              onClick={onToggleSortOrder}
-              title={sortOrder === 'desc' ? t('toolbar.sortDescTitle') : t('toolbar.sortAscTitle')}
-              aria-label={
-                sortOrder === 'desc' ? t('toolbar.sortDescTitle') : t('toolbar.sortAscTitle')
-              }
-              className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
-            >
-              {sortOrder === 'desc' ? <SortDescending size={15} /> : <SortAscending size={15} />}
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={onToggleExpandAllStacks}
-            title={
-              allStacksExpanded ? t('toolbar.collapseStacksTitle') : t('toolbar.expandStacksTitle')
-            }
-            aria-label={
-              allStacksExpanded ? t('toolbar.collapseStacksTitle') : t('toolbar.expandStacksTitle')
-            }
-            className={`flex h-7 w-7 items-center justify-center rounded-md transition ${
-              allStacksExpanded
-                ? 'bg-[var(--vl-accent-soft)] text-[var(--vl-accent-text)]'
-                : 'text-[var(--vl-text-muted)] hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]'
-            }`}
-          >
-            {allStacksExpanded ? (
-              <ArrowsInLineVertical size={14} />
-            ) : (
-              <ArrowsOutLineVertical size={14} />
-            )}
-          </button>
-        </div>
+        <SortAndStackControls
+          sortOrder={sortOrder}
+          allStacksExpanded={allStacksExpanded}
+          hideSort={tailMode}
+          onToggleSortOrder={onToggleSortOrder}
+          onToggleExpandAllStacks={onToggleExpandAllStacks}
+        />
 
         <span
           aria-hidden="true"
@@ -282,39 +465,11 @@ export function LogToolbar({
         </div>
       </div>
 
-      {/* Removable noise-exclusion chips (non-regex `-term` tokens) */}
-      {!isRegex && excludeTerms && excludeTerms.length > 0 && (
-        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
-          <span className="text-[10.5px] text-[var(--vl-text-dim)]">
-            {t('toolbar.excludingLabel')}
-          </span>
-          {excludeTerms.map((term) => (
-            <span
-              key={term}
-              data-testid="exclude-term-chip"
-              className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10.5px]"
-              style={{
-                borderColor: 'color-mix(in srgb, var(--vl-erro) 30%, var(--vl-border))',
-                backgroundColor: 'var(--vl-erro-bg)',
-                color: 'var(--vl-erro)'
-              }}
-            >
-              <span>-{term}</span>
-              {onRemoveExcludeTerm && (
-                <button
-                  type="button"
-                  data-testid="exclude-term-remove"
-                  onClick={() => onRemoveExcludeTerm(term)}
-                  title={t('toolbar.removeExcludeTerm', { term })}
-                  className="flex h-3.5 w-3.5 items-center justify-center rounded-full transition hover:bg-black/10"
-                >
-                  <X size={9} weight="bold" />
-                </button>
-              )}
-            </span>
-          ))}
-        </div>
-      )}
+      <ExcludeTermChips
+        isRegex={isRegex}
+        excludeTerms={excludeTerms}
+        onRemoveExcludeTerm={onRemoveExcludeTerm}
+      />
 
       {/* Search result banner (only shown during active search) */}
       {isSearchActive && searchStats && !tailMode && (

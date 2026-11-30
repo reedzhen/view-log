@@ -13,6 +13,9 @@ import {
   type ContextResponse,
   type DateGroup,
   type FileIssueReport,
+  type GlobalSearchProgress,
+  type GlobalSearchRequest,
+  type GlobalSearchResponse,
   type IdleDisconnectPolicy,
   type SearchRequest,
   type SearchResponse,
@@ -32,6 +35,9 @@ import {
   SSHConnection,
   type SSHJumpHostOptions
 } from './ssh/sshManager'
+
+// Global search reuses the last file list for up to a minute before listing again
+const FILE_LIST_REUSE_MS = 60_000
 
 export interface SessionManagerOptions {
   /** Milliseconds per policy minute; defaults to 60_000 (overridable in tests). */
@@ -55,8 +61,10 @@ export class SessionManager {
   private idleTimer: NodeJS.Timeout | null = null
   private connectSeq = 0
   private tailStartSeq = 0
+  private activeGlobalSearch: { superseded: boolean; userCancelled: boolean } | null = null
   private reconnectingPromise: Promise<ConnectionStatus> | null = null
   private prefetchedFiles: { groups: DateGroup[]; expiresAt: number } | null = null
+  private lastListedFiles: { groups: DateGroup[]; at: number } | null = null
 
   constructor(
     knownHosts: KnownHostsStore,
@@ -140,7 +148,9 @@ export class SessionManager {
       return
     }
     this.stopTail(true)
+    this.abortGlobalSearch()
     this.prefetchedFiles = null
+    this.lastListedFiles = null
     try {
       this.source?.close()
     } catch {
@@ -348,6 +358,7 @@ export class SessionManager {
       this.prefetchedFiles = testRes.groups
         ? { groups: testRes.groups, expiresAt: Date.now() + 3000 }
         : null
+      this.rememberFiles(testRes.groups)
       const sessionId = crypto.randomUUID()
       const isTemporary = Boolean(input.temporary)
       const savedProfile =
@@ -424,6 +435,7 @@ export class SessionManager {
         this.prefetchedFiles = testRes.groups
           ? { groups: testRes.groups, expiresAt: Date.now() + 3000 }
           : null
+        this.rememberFiles(testRes.groups)
         this.status = {
           ...this.status,
           idleDisconnected: false,
@@ -461,7 +473,9 @@ export class SessionManager {
     }
     this.clearIdleTimer()
     this.stopTail(true)
+    this.abortGlobalSearch()
     this.prefetchedFiles = null
+    this.lastListedFiles = null
     this.reconnectingPromise = null
     if (this.source) {
       this.source.close()
@@ -509,11 +523,15 @@ export class SessionManager {
     const cached = this.prefetchedFiles
     this.prefetchedFiles = null
     if (cached && cached.expiresAt > Date.now()) {
+      this.rememberFiles(cached.groups)
       this.touchActivity()
       return cached.groups
     }
     const res = await source.listFiles()
-    this.touchActivity()
+    if (this.source === source && !this.status.idleDisconnected) {
+      this.rememberFiles(res)
+      this.touchActivity()
+    }
     return res
   }
 
@@ -527,6 +545,50 @@ export class SessionManager {
 
   search(req: SearchRequest): Promise<SearchResponse> {
     return this.withSource((s) => s.search(req))
+  }
+
+  private rememberFiles(groups: DateGroup[] | undefined): void {
+    this.lastListedFiles = groups ? { groups, at: Date.now() } : null
+  }
+
+  private abortGlobalSearch(): void {
+    if (this.activeGlobalSearch) this.activeGlobalSearch.superseded = true
+    this.activeGlobalSearch = null
+  }
+
+  async globalSearch(
+    req: GlobalSearchRequest,
+    onProgress?: (progress: GlobalSearchProgress) => void
+  ): Promise<GlobalSearchResponse> {
+    const source = this.requireSource()
+    this.abortGlobalSearch()
+    source.cancelGlobalSearch?.()
+    const token = { superseded: false, userCancelled: false }
+    this.activeGlobalSearch = token
+    try {
+      // File sizes decide tail sampling and scan budgets, so refresh a stale list
+      const cached = this.lastListedFiles
+      const groups =
+        cached && Date.now() - cached.at < FILE_LIST_REUSE_MS ? cached.groups : await this.listFiles()
+      if (token.superseded) {
+        throw new RemoteExecCancelledError(this.status.idleDisconnected ? 'closed' : 'superseded')
+      }
+      const res = await source.globalSearch(req, groups, {
+        onProgress,
+        shouldAbort: () => token.superseded,
+        isUserCancelled: () => token.userCancelled
+      })
+      if (!token.superseded) this.touchActivity()
+      return res
+    } finally {
+      if (this.activeGlobalSearch === token) this.activeGlobalSearch = null
+    }
+  }
+
+  cancelGlobalSearch(): void {
+    if (!this.activeGlobalSearch) return
+    this.activeGlobalSearch.userCancelled = true
+    this.source?.cancelGlobalSearch?.()
   }
 
   traceSearch(req: TraceSearchRequest): Promise<TraceSearchResponse> {
