@@ -547,15 +547,28 @@ export function isCancelledIpcError(err: unknown): boolean {
   return raw.includes(CANCELLED_SUPERSEDED_MSG) || raw.includes(CANCELLED_CLOSED_MSG)
 }
 
-export type UpdateCheckStatus = 'idle' | 'checking' | 'available' | 'up-to-date' | 'error'
+export type UpdateCheckStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'downloading'
+  | 'downloaded'
+  | 'up-to-date'
+  | 'error'
+
+export type UpdateInstallMode = 'auto' | 'installer' | 'manual'
 
 export interface AppUpdateState {
   currentVersion: string
   autoCheck: boolean
+  installMode: UpdateInstallMode
   status: UpdateCheckStatus
   latestVersion?: string
   releaseNotes?: string
   dismissedVersion?: string
+  downloadProgress?: number
+  downloadedBytes?: number
+  totalBytes?: number
   error?: string
 }
 
@@ -597,6 +610,9 @@ export const IPC_CHANNELS = {
   UPDATE_CHECK: 'update:check',
   UPDATE_SET_AUTO_CHECK: 'update:setAutoCheck',
   UPDATE_DISMISS: 'update:dismiss',
+  UPDATE_DOWNLOAD: 'update:download',
+  UPDATE_CANCEL_DOWNLOAD: 'update:cancelDownload',
+  UPDATE_INSTALL: 'update:install',
   UPDATE_OPEN_DOWNLOAD: 'update:openDownload',
   UPDATE_STATE_CHANGE: 'update:stateChange',
   AI_BUILD_BRIEF: 'ai:buildBrief',

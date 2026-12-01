@@ -1,4 +1,5 @@
 import { spawnSync } from 'child_process'
+import crypto from 'crypto'
 import fs from 'fs'
 import net from 'net'
 import os from 'os'
@@ -22,7 +23,12 @@ import {
   compareSemver,
   isNewerVersion,
   isTrustedReleaseUrl,
-  summarizeReleaseNotes
+  isTrustedRepoDownloadUrl,
+  parseSha256Digest,
+  resolveBaseInstallMode,
+  selectMacInstallerAsset,
+  summarizeReleaseNotes,
+  type AutoUpdaterDriver
 } from '../src/main/updateChecker'
 import { getThemeOption, normalizeThemeMode } from '../src/renderer/src/utils/themes'
 import {
@@ -342,51 +348,66 @@ describe('version bumping and release artifact organization', () => {
     fs.mkdirSync(path.join(macDir, 'ViewLog.app'), { recursive: true })
     fs.mkdirSync(winDir, { recursive: true })
 
-    // Existing older v1.0.0 installers
+    // Existing older v1.0.0 installers & updater metadata
     fs.writeFileSync(path.join(macDir, 'ViewLog-1.0.0-mac-arm64.dmg'), 'old-dmg')
     fs.writeFileSync(path.join(winDir, 'ViewLog-1.0.0-win-x64-setup.exe'), 'old-setup')
+    fs.writeFileSync(path.join(winDir, 'ViewLog-1.0.0-win-x64-setup.exe.blockmap'), 'old-map')
     fs.writeFileSync(path.join(winDir, 'ViewLog-1.0.0-win-x64-portable.exe'), 'old-portable')
+    fs.writeFileSync(path.join(winDir, 'latest.yml'), 'version: 1.0.0')
 
     // Newly emitted v1.0.1 installers at release/ root
     fs.writeFileSync(path.join(releaseDir, 'ViewLog-1.0.1-mac-arm64.dmg'), 'new-dmg')
     fs.writeFileSync(path.join(releaseDir, 'ViewLog-1.0.1-mac-arm64.dmg.blockmap'), 'map')
+    fs.writeFileSync(path.join(releaseDir, 'latest-mac.yml'), 'version: 1.0.1')
     fs.writeFileSync(path.join(releaseDir, 'ViewLog-1.0.1-win-x64-setup.exe'), 'new-setup')
+    fs.writeFileSync(path.join(releaseDir, 'ViewLog-1.0.1-win-x64-setup.exe.blockmap'), 'new-map')
     fs.writeFileSync(path.join(releaseDir, 'ViewLog-1.0.1-win-x64-portable.exe'), 'new-portable')
+    fs.writeFileSync(path.join(releaseDir, 'latest.yml'), 'version: 1.0.1')
 
     organizeRelease(releaseDir, 'all')
 
     expect(fs.readdirSync(macDir).sort()).toEqual(['ViewLog-1.0.1-mac-arm64.dmg', 'ViewLog.app'])
     expect(fs.readdirSync(winDir).sort()).toEqual([
       'ViewLog-1.0.1-win-x64-portable.exe',
-      'ViewLog-1.0.1-win-x64-setup.exe'
+      'ViewLog-1.0.1-win-x64-setup.exe',
+      'ViewLog-1.0.1-win-x64-setup.exe.blockmap',
+      'latest.yml'
     ])
     expect(fs.existsSync(path.join(releaseDir, 'ViewLog-1.0.1-mac-arm64.dmg.blockmap'))).toBe(false)
+    expect(fs.existsSync(path.join(releaseDir, 'latest-mac.yml'))).toBe(false)
 
     // Re-running with no new top-level installers must be idempotent and keep current artifacts
     organizeRelease(releaseDir, 'all')
     expect(fs.readdirSync(macDir).sort()).toEqual(['ViewLog-1.0.1-mac-arm64.dmg', 'ViewLog.app'])
     expect(fs.readdirSync(winDir).sort()).toEqual([
       'ViewLog-1.0.1-win-x64-portable.exe',
-      'ViewLog-1.0.1-win-x64-setup.exe'
+      'ViewLog-1.0.1-win-x64-setup.exe',
+      'ViewLog-1.0.1-win-x64-setup.exe.blockmap',
+      'latest.yml'
     ])
 
-    // Linux mode replaces stale deb/AppImage, cleans linux-unpacked & blockmaps, and preserves mac/win
+    // Linux mode replaces stale deb/AppImage/updater metadata, cleans linux-unpacked & deb blockmaps, and preserves mac/win
     const linuxDir = path.join(releaseDir, 'linux-x64')
     fs.mkdirSync(linuxDir, { recursive: true })
     fs.writeFileSync(path.join(linuxDir, 'ViewLog-1.0.0-linux-amd64.deb'), 'old-deb')
     fs.writeFileSync(path.join(linuxDir, 'ViewLog-1.0.0-linux-x86_64.AppImage'), 'old-appimage')
+    fs.writeFileSync(path.join(linuxDir, 'latest-linux.yml'), 'version: 1.0.0')
     fs.mkdirSync(path.join(releaseDir, 'linux-unpacked'), { recursive: true })
     fs.writeFileSync(path.join(releaseDir, 'ViewLog-1.0.1-linux-amd64.deb'), 'new-deb')
+    fs.writeFileSync(path.join(releaseDir, 'ViewLog-1.0.1-linux-amd64.deb.blockmap'), 'deb-map')
     fs.writeFileSync(path.join(releaseDir, 'ViewLog-1.0.1-linux-x86_64.AppImage'), 'new-appimage')
     fs.writeFileSync(path.join(releaseDir, 'ViewLog-1.0.1-linux-x86_64.AppImage.blockmap'), 'map')
+    fs.writeFileSync(path.join(releaseDir, 'latest-linux.yml'), 'version: 1.0.1')
 
     organizeRelease(releaseDir, 'linux')
     expect(fs.readdirSync(linuxDir).sort()).toEqual([
       'ViewLog-1.0.1-linux-amd64.deb',
-      'ViewLog-1.0.1-linux-x86_64.AppImage'
+      'ViewLog-1.0.1-linux-x86_64.AppImage',
+      'ViewLog-1.0.1-linux-x86_64.AppImage.blockmap',
+      'latest-linux.yml'
     ])
     expect(fs.existsSync(path.join(releaseDir, 'linux-unpacked'))).toBe(false)
-    expect(fs.existsSync(path.join(releaseDir, 'ViewLog-1.0.1-linux-x86_64.AppImage.blockmap'))).toBe(
+    expect(fs.existsSync(path.join(releaseDir, 'ViewLog-1.0.1-linux-amd64.deb.blockmap'))).toBe(
       false
     )
     expect(fs.readdirSync(macDir).sort()).toEqual(['ViewLog-1.0.1-mac-arm64.dmg', 'ViewLog.app'])
@@ -695,6 +716,321 @@ describe('version bumping and release artifact organization', () => {
     expect(upgraded.getState().status).toBe('idle')
     expect(upgraded.getState().latestVersion).toBeUndefined()
     expect(upgraded.getState().dismissedVersion).toBeUndefined()
+  })
+
+  it('resolves platform install modes, validates release assets, and handles auto-update & macOS SHA256 downloads', async () => {
+    // 1. Platform runtime capability matrix
+    expect(resolveBaseInstallMode({ platform: 'win32', isPackaged: true, env: {} })).toBe('auto')
+    expect(
+      resolveBaseInstallMode({
+        platform: 'win32',
+        isPackaged: true,
+        env: { PORTABLE_EXECUTABLE_DIR: 'D:\\ViewLog' }
+      })
+    ).toBe('manual')
+    expect(
+      resolveBaseInstallMode({
+        platform: 'linux',
+        isPackaged: true,
+        env: { APPIMAGE: '/home/u/ViewLog.AppImage' }
+      })
+    ).toBe('auto')
+    expect(resolveBaseInstallMode({ platform: 'linux', isPackaged: true, env: {} })).toBe('manual')
+    expect(resolveBaseInstallMode({ platform: 'darwin', isPackaged: false, env: {} })).toBe(
+      'installer'
+    )
+    expect(resolveBaseInstallMode({ platform: 'win32', isPackaged: false, env: {} })).toBe('manual')
+
+    // 2. Repo download URL & SHA256 digest guards
+    expect(
+      isTrustedRepoDownloadUrl(
+        'https://github.com/reedzhen/view-log/releases/download/v2.2.0/ViewLog-2.2.0-mac-arm64.dmg'
+      )
+    ).toBe(true)
+    expect(
+      isTrustedRepoDownloadUrl(
+        'https://github.com/other/repo/releases/download/v2.2.0/ViewLog-2.2.0-mac-arm64.dmg'
+      )
+    ).toBe(false)
+    expect(parseSha256Digest(`sha256:${'A'.repeat(64)}`)).toBe('a'.repeat(64))
+    expect(parseSha256Digest('sha256:short')).toBeUndefined()
+    expect(parseSha256Digest('md5:1234')).toBeUndefined()
+
+    const dmgPayload = Buffer.from('fake-dmg-content-v2.2.0-verified')
+    const validSha = crypto.createHash('sha256').update(dmgPayload).digest('hex')
+    const picked = selectMacInstallerAsset(
+      [
+        {
+          name: '../evil-mac-arm64.dmg',
+          browser_download_url:
+            'https://github.com/reedzhen/view-log/releases/download/v2.2.0/evil.dmg',
+          digest: `sha256:${validSha}`
+        },
+        {
+          name: 'ViewLog-2.2.0-mac-arm64.dmg',
+          browser_download_url:
+            'https://github.com/reedzhen/view-log/releases/download/v2.2.0/ViewLog-2.2.0-mac-arm64.dmg',
+          digest: `sha256:${validSha}`,
+          size: dmgPayload.byteLength
+        }
+      ],
+      'arm64'
+    )
+    expect(picked?.name).toBe('ViewLog-2.2.0-mac-arm64.dmg')
+    expect(picked?.sha256).toBe(validSha)
+
+    // 3. Windows NSIS auto-update flow (with metadata, progress, install, cancel, and fallback when latest.yml missing)
+    const winDir = makeTmpDir()
+    let winAssets: Array<{ name: string }> = [{ name: 'ViewLog-2.2.0-win-x64-setup.exe' }]
+    let quitAndInstallCalled = 0
+    let cancelDriverCalled = 0
+    let driverMode: 'success' | 'hang' | 'fail' = 'success'
+
+    const mockDriver: AutoUpdaterDriver = {
+      download({ onProgress }) {
+        let rejectHang: ((err: Error) => void) | null = null
+        const promise = new Promise<void>((resolve, reject) => {
+          rejectHang = reject
+          if (driverMode === 'success') {
+            onProgress({ percent: 55, transferred: 550, total: 1000 })
+            resolve()
+          } else if (driverMode === 'fail') {
+            reject(new Error('network reset'))
+          }
+        })
+        return {
+          promise,
+          cancel: () => {
+            cancelDriverCalled++
+            rejectHang?.(new Error('cancelled'))
+          }
+        }
+      },
+      quitAndInstall() {
+        quitAndInstallCalled++
+      }
+    }
+
+    const winChecker = new UpdateChecker({
+      filePath: path.join(winDir, 'update-state.json'),
+      currentVersion: '2.1.0',
+      platform: 'win32',
+      arch: 'x64',
+      isPackaged: true,
+      env: {},
+      autoUpdaterDriver: mockDriver,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            tag_name: 'v2.2.0',
+            html_url: 'https://github.com/reedzhen/view-log/releases/tag/v2.2.0',
+            assets: winAssets
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+    })
+
+    // Missing latest.yml gracefully falls back to manual
+    const fallbackState = await winChecker.check({ manual: true })
+    expect(fallbackState.status).toBe('available')
+    expect(fallbackState.installMode).toBe('manual')
+
+    // With latest.yml, supports auto download -> restart & install
+    winAssets = [{ name: 'ViewLog-2.2.0-win-x64-setup.exe' }, { name: 'latest.yml' }]
+    const autoState = await winChecker.check({ manual: true })
+    expect(autoState.installMode).toBe('auto')
+
+    const observedProgress: number[] = []
+    winChecker.onStateChange((s) => {
+      if (s.status === 'downloading' && typeof s.downloadProgress === 'number') {
+        observedProgress.push(s.downloadProgress)
+      }
+    })
+    const downloadedState = await winChecker.downloadUpdate()
+    expect(downloadedState.status).toBe('downloaded')
+    expect(observedProgress).toContain(55)
+    expect(await winChecker.installUpdate()).toEqual({ ok: true })
+    expect(quitAndInstallCalled).toBe(1)
+    expect(winChecker.isInstallingUpdate()).toBe(true)
+
+    // Cancel an in-flight auto download restores 'available'
+    const winCancelChecker = new UpdateChecker({
+      filePath: path.join(makeTmpDir(), 'update-state.json'),
+      currentVersion: '2.1.0',
+      platform: 'win32',
+      arch: 'x64',
+      isPackaged: true,
+      env: {},
+      autoUpdaterDriver: mockDriver,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            tag_name: 'v2.2.0',
+            html_url: 'https://github.com/reedzhen/view-log/releases/tag/v2.2.0',
+            assets: [{ name: 'latest.yml' }]
+          }),
+          { status: 200 }
+        )
+    })
+    await winCancelChecker.check({ manual: true })
+    driverMode = 'hang'
+    const inflight = winCancelChecker.downloadUpdate()
+    const cancelled = winCancelChecker.cancelDownload()
+    await inflight
+    expect(cancelDriverCalled).toBe(1)
+    expect(cancelled.status).toBe('available')
+
+    // 4. macOS DMG download with redirect validation, SHA256 check, auto-open, cache reuse & corruption guard
+    const macDir = makeTmpDir()
+    const openedPaths: string[] = []
+    let macDownloadFetches = 0
+    let macDownloadBehavior: 'redirect-ok' | 'redirect-evil' | 'corrupt' = 'redirect-ok'
+
+    const macFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('api.github.com')) {
+        return new Response(
+          JSON.stringify({
+            tag_name: 'v2.2.0',
+            html_url: 'https://github.com/reedzhen/view-log/releases/tag/v2.2.0',
+            assets: [
+              {
+                name: 'ViewLog-2.2.0-mac-arm64.dmg',
+                browser_download_url:
+                  'https://github.com/reedzhen/view-log/releases/download/v2.2.0/ViewLog-2.2.0-mac-arm64.dmg',
+                digest: `sha256:${validSha}`,
+                size: dmgPayload.byteLength
+              }
+            ]
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      }
+      macDownloadFetches++
+      if (url.startsWith('https://github.com/reedzhen/view-log/releases/download/')) {
+        const nextLocation =
+          macDownloadBehavior === 'redirect-evil'
+            ? 'https://evil.example/ViewLog.dmg'
+            : 'https://release-assets.githubusercontent.com/github-production-release-asset/ViewLog.dmg'
+        return new Response(null, { status: 302, headers: { location: nextLocation } })
+      }
+      const bodyBytes =
+        macDownloadBehavior === 'corrupt' ? Buffer.from('tampered-bytes') : dmgPayload
+      return new Response(bodyBytes, {
+        status: 200,
+        headers: { 'content-length': String(bodyBytes.byteLength) }
+      })
+    }
+
+    const macChecker = new UpdateChecker({
+      filePath: path.join(macDir, 'update-state.json'),
+      currentVersion: '2.1.0',
+      platform: 'darwin',
+      arch: 'arm64',
+      isPackaged: true,
+      fetchImpl: macFetch,
+      openInstallerPath: async (p) => {
+        openedPaths.push(p)
+        return ''
+      }
+    })
+
+    const macFound = await macChecker.check({ manual: true })
+    expect(macFound.status).toBe('available')
+    expect(macFound.installMode).toBe('installer')
+
+    // Rejects untrusted redirect domain
+    macDownloadBehavior = 'redirect-evil'
+    const evilRes = await macChecker.downloadUpdate()
+    expect(evilRes.status).toBe('error')
+    expect(openedPaths).toHaveLength(0)
+
+    // Rejects SHA256 mismatch and removes .part file
+    macDownloadBehavior = 'corrupt'
+    const corruptRes = await macChecker.downloadUpdate()
+    expect(corruptRes.status).toBe('error')
+    expect(corruptRes.error).toMatch(/SHA256/i)
+    expect(fs.readdirSync(path.join(macDir, 'updates'))).toEqual([])
+
+    // Succeeds on valid redirect + SHA256, opens DMG automatically
+    macDownloadBehavior = 'redirect-ok'
+    macDownloadFetches = 0
+    const okRes = await macChecker.downloadUpdate()
+    expect(okRes.status).toBe('downloaded')
+    expect(openedPaths).toHaveLength(1)
+    expect(openedPaths[0]).toMatch(/ViewLog-2\.2\.0-mac-arm64\.dmg$/)
+    expect(fs.existsSync(openedPaths[0])).toBe(true)
+    expect(macDownloadFetches).toBe(2) // initial github.com + 1 trusted redirect
+
+    // Re-opening via installUpdate() works without re-downloading
+    expect(await macChecker.installUpdate()).toEqual({ ok: true })
+    expect(openedPaths).toHaveLength(2)
+
+    // Restarting before upgrade reuses verified cached DMG without network download
+    const macRestarted = new UpdateChecker({
+      filePath: path.join(macDir, 'update-state.json'),
+      currentVersion: '2.1.0',
+      platform: 'darwin',
+      arch: 'arm64',
+      isPackaged: true,
+      fetchImpl: macFetch,
+      openInstallerPath: async (p) => {
+        openedPaths.push(p)
+        return ''
+      }
+    })
+    macDownloadFetches = 0
+    const reused = await macRestarted.downloadUpdate()
+    expect(reused.status).toBe('downloaded')
+    expect(macDownloadFetches).toBe(0)
+    expect(openedPaths).toHaveLength(3)
+
+    // Removing the local DMG and invoking installUpdate resets state to available
+    fs.rmSync(openedPaths[0], { force: true })
+    await expect(macRestarted.installUpdate()).rejects.toThrow(/不存在|removed/i)
+    expect(macRestarted.getState().status).toBe('available')
+
+    // Starting on upgraded v2.2.0 cleans up stale DMG files in updates/
+    fs.writeFileSync(path.join(macDir, 'updates', 'ViewLog-2.2.0-mac-arm64.dmg'), dmgPayload)
+    const macUpgraded = new UpdateChecker({
+      filePath: path.join(macDir, 'update-state.json'),
+      currentVersion: '2.2.0',
+      platform: 'darwin',
+      arch: 'arm64',
+      isPackaged: true,
+      fetchImpl: macFetch
+    })
+    expect(macUpgraded.getState().status).toBe('idle')
+    expect(fs.readdirSync(path.join(macDir, 'updates'))).toEqual([])
+
+    // Legacy cache written before in-app updater bypasses 24h cooldown once to hydrate asset metadata
+    const legacyDir = makeTmpDir()
+    const legacyStatePath = path.join(legacyDir, 'update-state.json')
+    const nowIso = '2026-12-01T10:00:00.000Z'
+    fs.writeFileSync(
+      legacyStatePath,
+      JSON.stringify({
+        version: 1,
+        autoCheck: true,
+        lastCheckedAt: nowIso,
+        cachedLatest: {
+          version: '2.2.0',
+          releaseUrl: 'https://github.com/reedzhen/view-log/releases/tag/v2.2.0'
+        }
+      })
+    )
+    const legacyMac = new UpdateChecker({
+      filePath: legacyStatePath,
+      currentVersion: '2.1.0',
+      platform: 'darwin',
+      arch: 'arm64',
+      isPackaged: true,
+      now: () => Date.parse(nowIso) + 60_000,
+      fetchImpl: macFetch
+    })
+    expect(legacyMac.getState().installMode).toBe('manual')
+    const hydrated = await legacyMac.check({ manual: false })
+    expect(hydrated.installMode).toBe('installer')
   })
 
   it('detects case-foldable characters for fast fixed-string matching', () => {

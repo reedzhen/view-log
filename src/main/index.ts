@@ -1,6 +1,6 @@
 import fs from 'fs'
 import path from 'path'
-import { app, BrowserWindow, Menu, safeStorage, screen } from 'electron'
+import { app, BrowserWindow, Menu, safeStorage, screen, shell } from 'electron'
 import { IPC_CHANNELS } from '../shared/types'
 import { migrateLegacyConfigFiles, resolveAppUserDataDir } from './dataDir'
 import { registerIpcHandlers } from './ipc'
@@ -396,7 +396,10 @@ if (!gotSingleInstanceLock) {
     mcpServer = new LocalMcpServer(mcpConfigStore, sessionManager)
     updateChecker = new UpdateChecker({
       filePath: path.join(userDataDir, 'update-state.json'),
-      currentVersion: app.getVersion()
+      currentVersion: app.getVersion(),
+      isPackaged: app.isPackaged,
+      openInstallerPath: (filePath) => shell.openPath(filePath),
+      onErrorLog: (detail) => writeDiagnosticLog('auto-updater', detail)
     })
 
     registerIpcHandlers(profileStore, sessionManager, () => mainWindow, mcpServer, updateChecker)
@@ -453,7 +456,9 @@ if (!gotSingleInstanceLock) {
     if (process.platform !== 'darwin') {
       isQuitting = true
       disposeRuntimeResources()
-      scheduleForceExitFallback()
+      if (!updateChecker?.isInstallingUpdate()) {
+        scheduleForceExitFallback()
+      }
       app.quit()
     }
   })

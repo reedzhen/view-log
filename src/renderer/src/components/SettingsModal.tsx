@@ -24,6 +24,11 @@ import { cleanIpcError } from '../utils/format'
 import { THEME_OPTIONS, getThemeOption } from '../utils/themes'
 import { McpSettingsPanel } from './McpSettingsPanel'
 import { SegmentedPicker, SwitchToggle } from './SlideOverDrawer'
+import {
+  formatUpdateTransfer,
+  UpdatePrimaryButton,
+  UpdateProgressBar
+} from './UpdateControls'
 
 export type SettingsTab = 'general' | 'connection' | 'mcp'
 
@@ -214,8 +219,18 @@ export function SettingsModal({
   const currentTheme = getThemeOption(theme)
   const idleEnabled = idlePolicy.timeoutMinutes > 0
   const displayVersion = updateState?.currentVersion ?? ''
-  const updateAvailable = Boolean(updateState?.status === 'available' && updateState.latestVersion)
-  const checkingUpdate = updateState?.status === 'checking'
+  const updateStatus = updateState?.status ?? 'idle'
+  const updateMode = updateState?.installMode ?? 'manual'
+  const latestVersion = updateState?.latestVersion
+  const checkingUpdate = updateStatus === 'checking'
+  const downloadingUpdate = updateStatus === 'downloading'
+  const downloadedUpdate = updateStatus === 'downloaded' && Boolean(latestVersion)
+  const updateAvailable = Boolean(latestVersion && (updateStatus === 'available' || downloadingUpdate || downloadedUpdate))
+  const downloadPercent = updateState?.downloadProgress ?? 0
+  const transferText = downloadingUpdate
+    ? formatUpdateTransfer(updateState?.downloadedBytes, updateState?.totalBytes)
+    : null
+  const downloadSizeSuffix = transferText ? ` · ${transferText}` : ''
 
   const translateY = offset.y + (visible ? 0 : 8)
 
@@ -469,61 +484,127 @@ export function SettingsModal({
                 </div>
 
                 <div className="space-y-3 border-t border-[var(--vl-border-subtle)] pt-4">
-                  <div className="flex items-center justify-between gap-4">
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-[var(--vl-text)]">
-                        {t('settings.update.title')}
-                      </div>
-                      <p
-                        data-testid="settings-update-status"
-                        className="mt-0.5 text-[11.5px]"
-                        style={{
-                          color:
-                            updateState?.status === 'error'
-                              ? 'var(--vl-erro)'
-                              : updateAvailable
-                                ? 'var(--vl-accent-text)'
-                                : 'var(--vl-text-muted)'
-                        }}
-                      >
-                        {checkingUpdate
-                          ? t('settings.update.checking')
-                          : updateAvailable && updateState?.latestVersion
-                            ? t('settings.update.available', {
-                                latest: updateState.latestVersion,
-                                current: displayVersion || '?'
-                              })
-                            : updateState?.status === 'up-to-date'
-                              ? t('settings.update.upToDate', { version: displayVersion || '?' })
-                              : updateState?.status === 'error' && updateState.error
-                                ? updateState.error
-                                : t('settings.update.current', { version: displayVersion || '?' })}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      {updateAvailable && (
-                        <button
-                          type="button"
-                          data-testid="settings-update-download-btn"
-                          onClick={() => runUpdateIpc(() => window.viewLog.openUpdateDownload())}
-                          className="inline-flex items-center gap-1 rounded-md bg-[var(--vl-accent)] px-2.5 py-1.5 text-xs font-medium text-[var(--vl-accent-fg)] transition hover:opacity-90"
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-[var(--vl-text)]">
+                          {t('settings.update.title')}
+                        </div>
+                        <p
+                          data-testid="settings-update-status"
+                          className="mt-0.5 text-[11.5px]"
+                          style={{
+                            color:
+                              updateState?.error
+                                ? 'var(--vl-erro)'
+                                : updateAvailable
+                                  ? 'var(--vl-accent-text)'
+                                  : 'var(--vl-text-muted)'
+                          }}
                         >
-                          <span>{t('settings.update.download')}</span>
-                          <ArrowSquareOut size={13} />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        data-testid="settings-update-check-btn"
-                        disabled={checkingUpdate}
-                        onClick={() => runUpdateIpc(() => window.viewLog.checkForUpdates())}
-                        className="rounded-md border border-[var(--vl-border)] bg-[var(--vl-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--vl-text)] transition hover:bg-[var(--vl-hover)] disabled:opacity-50"
-                      >
-                        {checkingUpdate
-                          ? t('settings.update.checkingBtn')
-                          : t('settings.update.checkNow')}
-                      </button>
+                          {checkingUpdate
+                            ? t('settings.update.checking')
+                            : downloadingUpdate && latestVersion
+                              ? `${t('settings.update.downloading', {
+                                  latest: latestVersion,
+                                  progress: downloadPercent
+                                })}${downloadSizeSuffix}`
+                              : updateState?.error
+                                ? (
+                                    <>
+                                      <span>{updateState.error}</span>
+                                      {latestVersion && updateMode !== 'manual' && (
+                                        <button
+                                          type="button"
+                                          data-testid="settings-update-fallback-btn"
+                                          onClick={() =>
+                                            runUpdateIpc(() => window.viewLog.openUpdateDownload())
+                                          }
+                                          className="ml-1.5 inline-flex items-center gap-0.5 text-[var(--vl-accent-text)] underline underline-offset-2 hover:opacity-85"
+                                        >
+                                          <span>{t('settings.update.download')}</span>
+                                          <ArrowSquareOut size={11} />
+                                        </button>
+                                      )}
+                                    </>
+                                  )
+                                : downloadedUpdate && latestVersion
+                                  ? updateMode === 'auto'
+                                    ? t('settings.update.downloadedAuto', { latest: latestVersion })
+                                    : t('settings.update.downloadedInstaller', {
+                                        latest: latestVersion
+                                      })
+                                  : updateAvailable && latestVersion
+                                    ? t('settings.update.available', {
+                                        latest: latestVersion,
+                                        current: displayVersion || '?'
+                                      })
+                                    : updateStatus === 'up-to-date'
+                                      ? t('settings.update.upToDate', {
+                                          version: displayVersion || '?'
+                                        })
+                                      : t('settings.update.current', {
+                                          version: displayVersion || '?'
+                                        })}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        {downloadingUpdate ? (
+                          <button
+                            type="button"
+                            data-testid="settings-update-cancel-btn"
+                            onClick={() => runUpdateIpc(() => window.viewLog.cancelUpdateDownload())}
+                            className="rounded-md border border-[var(--vl-border)] bg-[var(--vl-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--vl-text)] transition hover:bg-[var(--vl-hover)]"
+                          >
+                            {t('settings.update.cancelDownload')}
+                          </button>
+                        ) : (
+                          <>
+                            {(downloadedUpdate ||
+                              (latestVersion &&
+                                (updateStatus === 'available' || updateStatus === 'error'))) && (
+                              <UpdatePrimaryButton
+                                downloaded={downloadedUpdate}
+                                installMode={updateMode}
+                                testId={
+                                  downloadedUpdate
+                                    ? 'settings-update-install-btn'
+                                    : 'settings-update-download-btn'
+                                }
+                                className="gap-1 px-2.5 py-1.5 text-xs"
+                                onClick={() =>
+                                  runUpdateIpc(() =>
+                                    downloadedUpdate
+                                      ? window.viewLog.installUpdate()
+                                      : updateMode === 'manual'
+                                        ? window.viewLog.openUpdateDownload()
+                                        : window.viewLog.downloadUpdate()
+                                  )
+                                }
+                              />
+                            )}
+                            <button
+                              type="button"
+                              data-testid="settings-update-check-btn"
+                              disabled={checkingUpdate}
+                              onClick={() => runUpdateIpc(() => window.viewLog.checkForUpdates())}
+                              className="rounded-md border border-[var(--vl-border)] bg-[var(--vl-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--vl-text)] transition hover:bg-[var(--vl-hover)] disabled:opacity-50"
+                            >
+                              {checkingUpdate
+                                ? t('settings.update.checkingBtn')
+                                : t('settings.update.checkNow')}
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
+
+                    {downloadingUpdate && (
+                      <UpdateProgressBar
+                        percent={downloadPercent}
+                        testId="settings-update-progress"
+                      />
+                    )}
                   </div>
 
                   <div className="flex items-center justify-between gap-4">

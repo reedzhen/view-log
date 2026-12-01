@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowCircleUp,
   ArrowsClockwise,
-  ArrowSquareOut,
   GearSix,
   MagnifyingGlass,
   SidebarSimple
@@ -17,6 +16,11 @@ import { usePopoverDismiss } from '../hooks/useAnimatedPresence'
 import { useI18n } from '../i18n'
 import { cleanIpcError, formatBytes } from '../utils/format'
 import { AppLogo } from './AppLogo'
+import {
+  formatUpdateTransfer,
+  UpdatePrimaryButton,
+  UpdateProgressBar
+} from './UpdateControls'
 
 interface TitleBarProps {
   status: ConnectionStatus
@@ -68,11 +72,30 @@ export function TitleBar({
   const updateMenuRef = useRef<HTMLDivElement | null>(null)
 
   const latestVersion = updateState?.latestVersion
+  const updateStatus = updateState?.status ?? 'idle'
+  const updateMode = updateState?.installMode ?? 'manual'
+  const updateDownloading = updateStatus === 'downloading'
+  const updateDownloaded = updateStatus === 'downloaded'
+  const downloadPercent = updateState?.downloadProgress ?? 0
+  const transferText = updateDownloading
+    ? formatUpdateTransfer(updateState?.downloadedBytes, updateState?.totalBytes)
+    : null
   const showUpdateBadge = Boolean(
-    updateState?.status === 'available' &&
-      latestVersion &&
-      updateState.dismissedVersion !== latestVersion
+    latestVersion &&
+      (updateDownloading ||
+        updateDownloaded ||
+        (updateStatus === 'available' && updateState?.dismissedVersion !== latestVersion))
   )
+  const updatePillLabel =
+    updateDownloading
+      ? t('titlebar.updateDownloadingPill', { progress: downloadPercent })
+      : updateDownloaded
+        ? updateMode === 'auto'
+          ? t('titlebar.updateReadyPill')
+          : t('titlebar.updateInstallerReadyPill')
+        : latestVersion
+          ? t('titlebar.updatePill', { version: latestVersion })
+          : ''
 
   useEffect(() => {
     if (!showUpdateBadge && updatePopoverOpen) {
@@ -164,7 +187,7 @@ export function TitleBar({
               }}
             >
               <ArrowCircleUp size={13} className="shrink-0" />
-              <span>{t('titlebar.updatePill', { version: latestVersion })}</span>
+              <span>{updatePillLabel}</span>
             </button>
 
             {updatePopoverOpen && (
@@ -190,32 +213,100 @@ export function TitleBar({
                   {updateState?.releaseNotes || t('titlebar.updateNotesFallback')}
                 </div>
 
+                {updateDownloading && (
+                  <div className="mt-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] text-[var(--vl-text-muted)]">
+                      <span>
+                        {t('settings.update.downloading', {
+                          latest: latestVersion,
+                          progress: downloadPercent
+                        })}
+                      </span>
+                      {transferText && (
+                        <span className="font-mono text-[10.5px] tabular-nums">{transferText}</span>
+                      )}
+                    </div>
+                    <UpdateProgressBar percent={downloadPercent} />
+                  </div>
+                )}
+
+                {updateDownloaded && (
+                  <p className="mt-2.5 text-[11px] leading-relaxed text-[var(--vl-accent-text)]">
+                    {updateMode === 'auto'
+                      ? t('settings.update.downloadedAuto', { latest: latestVersion })
+                      : t('settings.update.downloadedInstaller', { latest: latestVersion })}
+                  </p>
+                )}
+
                 <div className="mt-3 flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    data-testid="titlebar-update-dismiss-btn"
-                    onClick={() => {
-                      void window.viewLog.dismissUpdateVersion(latestVersion).catch(() => {})
-                      setUpdatePopoverOpen(false)
-                    }}
-                    className="rounded-md px-2 py-1 text-[11.5px] text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
-                  >
-                    {t('titlebar.updateDismiss')}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="titlebar-update-download-btn"
-                    onClick={() => {
-                      void window.viewLog
-                        .openUpdateDownload()
-                        .catch((err) => showToast('error', cleanIpcError(err)))
-                      setUpdatePopoverOpen(false)
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-[var(--vl-accent)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--vl-accent-fg)] transition hover:opacity-90"
-                  >
-                    <span>{t('titlebar.updateDownload')}</span>
-                    <ArrowSquareOut size={13} />
-                  </button>
+                  {updateDownloading ? (
+                    <button
+                      type="button"
+                      data-testid="titlebar-update-cancel-btn"
+                      onClick={() => {
+                        void window.viewLog
+                          .cancelUpdateDownload()
+                          .catch((err) => showToast('error', cleanIpcError(err)))
+                      }}
+                      className="rounded-md px-2 py-1 text-[11.5px] text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+                    >
+                      {t('settings.update.cancelDownload')}
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        data-testid={
+                          updateDownloaded
+                            ? 'titlebar-update-later-btn'
+                            : 'titlebar-update-dismiss-btn'
+                        }
+                        onClick={() => {
+                          if (!updateDownloaded) {
+                            void window.viewLog.dismissUpdateVersion(latestVersion).catch(() => {})
+                          }
+                          setUpdatePopoverOpen(false)
+                        }}
+                        className="rounded-md px-2 py-1 text-[11.5px] text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+                      >
+                        {updateDownloaded ? t('titlebar.updateLater') : t('titlebar.updateDismiss')}
+                      </button>
+                      <UpdatePrimaryButton
+                        downloaded={updateDownloaded}
+                        installMode={updateMode}
+                        testId={
+                          updateDownloaded
+                            ? 'titlebar-update-install-btn'
+                            : 'titlebar-update-download-btn'
+                        }
+                        className="gap-1.5 px-3 py-1.5 text-[11.5px]"
+                        onClick={() => {
+                          if (updateDownloaded) {
+                            void window.viewLog
+                              .installUpdate()
+                              .catch((err) => showToast('error', cleanIpcError(err)))
+                            setUpdatePopoverOpen(false)
+                            return
+                          }
+                          if (updateMode === 'manual') {
+                            void window.viewLog
+                              .openUpdateDownload()
+                              .catch((err) => showToast('error', cleanIpcError(err)))
+                            setUpdatePopoverOpen(false)
+                            return
+                          }
+                          void window.viewLog
+                            .downloadUpdate()
+                            .then((next) => {
+                              if (next.status === 'error' && next.error) {
+                                showToast('error', next.error)
+                              }
+                            })
+                            .catch((err) => showToast('error', cleanIpcError(err)))
+                        }}
+                      />
+                    </>
+                  )}
                 </div>
               </div>
             )}

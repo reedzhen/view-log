@@ -3,8 +3,8 @@ import path from 'path'
 import { fileURLToPath } from 'url'
 
 const MAC_DMG_RE = /^ViewLog-.*-mac-.*\.dmg$/i
-const WIN_EXE_RE = /^ViewLog-.*-win-.*\.exe$/i
-const LINUX_PKG_RE = /^ViewLog-.*-linux-.*\.(?:deb|AppImage)$/i
+const WIN_RELEASE_RE = /^(?:ViewLog-.*-win-.*\.exe|ViewLog-.*-win-.*-setup\.exe\.blockmap|latest\.yml)$/i
+const LINUX_RELEASE_RE = /^(?:ViewLog-.*-linux-.*\.(?:deb|AppImage)|ViewLog-.*-linux-.*\.AppImage\.blockmap|latest-linux\.yml)$/i
 
 function cleanMatchingFiles(dirPath, pattern) {
   if (!fs.existsSync(dirPath)) return
@@ -47,11 +47,11 @@ export function organizeRelease(releaseDir, mode = 'all') {
         macDmgs.push(name)
         continue
       }
-      if ((mode === 'win' || mode === 'all') && WIN_EXE_RE.test(name)) {
+      if ((mode === 'win' || mode === 'all') && WIN_RELEASE_RE.test(name)) {
         winExes.push(name)
         continue
       }
-      if ((mode === 'linux' || mode === 'all') && LINUX_PKG_RE.test(name)) {
+      if ((mode === 'linux' || mode === 'all') && LINUX_RELEASE_RE.test(name)) {
         linuxPkgs.push(name)
         continue
       }
@@ -62,11 +62,14 @@ export function organizeRelease(releaseDir, mode = 'all') {
         fs.rmSync(fullPath, { force: true })
         continue
       }
-      if ((mode === 'mac' || mode === 'all') && /\.dmg\.blockmap$/i.test(name)) {
+      if (
+        (mode === 'mac' || mode === 'all') &&
+        (/\.dmg\.blockmap$/i.test(name) || /^latest-mac\.yml$/i.test(name))
+      ) {
         fs.rmSync(fullPath, { force: true })
         continue
       }
-      if ((mode === 'linux' || mode === 'all') && /\.(?:AppImage|deb)\.blockmap$/i.test(name)) {
+      if ((mode === 'linux' || mode === 'all') && /\.deb\.blockmap$/i.test(name)) {
         fs.rmSync(fullPath, { force: true })
         continue
       }
@@ -83,8 +86,8 @@ export function organizeRelease(releaseDir, mode = 'all') {
   }
 
   moveFilesIntoDir(releaseDir, macDmgs, 'mac-arm64', MAC_DMG_RE)
-  moveFilesIntoDir(releaseDir, winExes, 'win-x64', WIN_EXE_RE)
-  moveFilesIntoDir(releaseDir, linuxPkgs, 'linux-x64', LINUX_PKG_RE)
+  moveFilesIntoDir(releaseDir, winExes, 'win-x64', WIN_RELEASE_RE)
+  moveFilesIntoDir(releaseDir, linuxPkgs, 'linux-x64', LINUX_RELEASE_RE)
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

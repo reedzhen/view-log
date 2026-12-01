@@ -259,6 +259,9 @@ export function registerIpcHandlers(
     ipcMain.handle(IPC_CHANNELS.UPDATE_DISMISS, (_evt, version?: string) =>
       updateChecker.dismissVersion(typeof version === 'string' ? version : undefined)
     )
+    ipcMain.handle(IPC_CHANNELS.UPDATE_DOWNLOAD, () => updateChecker.downloadUpdate())
+    ipcMain.handle(IPC_CHANNELS.UPDATE_CANCEL_DOWNLOAD, () => updateChecker.cancelDownload())
+    ipcMain.handle(IPC_CHANNELS.UPDATE_INSTALL, () => updateChecker.installUpdate())
     ipcMain.handle(IPC_CHANNELS.UPDATE_OPEN_DOWNLOAD, async () => {
       const targetUrl = updateChecker.getDownloadTargetUrl()
       if (!isTrustedReleaseUrl(targetUrl)) {

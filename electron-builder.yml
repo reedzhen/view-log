@@ -1,5 +1,9 @@
 appId: cn.reedzhen.viewlog
 productName: ViewLog
+publish:
+  provider: github
+  owner: reedzhen
+  repo: view-log
 directories:
   buildResources: build
   output: release

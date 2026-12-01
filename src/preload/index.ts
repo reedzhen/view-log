@@ -74,6 +74,9 @@ export interface ViewLogApi {
   checkForUpdates: () => Promise<AppUpdateState>
   setUpdateAutoCheck: (enabled: boolean) => Promise<AppUpdateState>
   dismissUpdateVersion: (version?: string) => Promise<AppUpdateState>
+  downloadUpdate: () => Promise<AppUpdateState>
+  cancelUpdateDownload: () => Promise<AppUpdateState>
+  installUpdate: () => Promise<{ ok: boolean }>
   openUpdateDownload: () => Promise<{ ok: boolean }>
   onUpdateStateChange: (listener: (state: AppUpdateState) => void) => () => void
   buildDebugBrief: (req: BuildDebugBriefRequest) => Promise<BuildDebugBriefResult>
@@ -137,6 +140,9 @@ const api: ViewLogApi = {
   checkForUpdates: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_CHECK),
   setUpdateAutoCheck: (enabled) => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_SET_AUTO_CHECK, enabled),
   dismissUpdateVersion: (version) => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_DISMISS, version),
+  downloadUpdate: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD),
+  cancelUpdateDownload: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_CANCEL_DOWNLOAD),
+  installUpdate: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_INSTALL),
   openUpdateDownload: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_OPEN_DOWNLOAD),
   onUpdateStateChange: (listener) => subscribeChannel(IPC_CHANNELS.UPDATE_STATE_CHANGE, listener),
   buildDebugBrief: (req) => ipcRenderer.invoke(IPC_CHANNELS.AI_BUILD_BRIEF, req),

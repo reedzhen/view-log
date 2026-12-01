@@ -59,9 +59,9 @@
 
 | 平台 | 安装包 | 说明 |
 | :--- | :--- | :--- |
-| **macOS**（`arm64`） | `ViewLog-<ver>-mac-arm64.dmg` | 拖入 Applications 即可使用 |
-| **Windows**（`x64`） | `setup.exe` / `portable.exe` | 安装版 / 绿色便携版 |
-| **Linux**（`x64`） | `.deb` / `.AppImage` | Ubuntu 24.04+ 优先使用 `.deb` |
+| **macOS**（`arm64`） | `ViewLog-<ver>-mac-arm64.dmg` | 拖入 Applications 即可使用；支持应用内下载安装包并校验 `SHA256` 后自动打开 |
+| **Windows**（`x64`） | `setup.exe` / `portable.exe` | 安装版支持应用内自动更新；绿色便携版保留浏览器下载 |
+| **Linux**（`x64`） | `.deb` / `.AppImage` | Ubuntu 24.04+ 优先使用 `.deb`（浏览器下载）；`.AppImage` 支持应用内自动更新 |
 
 > [!NOTE]
 > 发布包暂未代码签名。macOS 首次打开若被拦截，右键 `ViewLog.app` 选择「打开」，或执行 `xattr -dr com.apple.quarantine /Applications/ViewLog.app`。

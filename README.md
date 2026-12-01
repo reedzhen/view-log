@@ -59,9 +59,9 @@ Get the latest build from [Releases](https://github.com/reedzhen/view-log/releas
 
 | Platform | Package | Notes |
 | :--- | :--- | :--- |
-| **macOS** (`arm64`) | `ViewLog-<ver>-mac-arm64.dmg` | Drag `ViewLog.app` to Applications |
-| **Windows** (`x64`) | `setup.exe` / `portable.exe` | Installer / portable exe |
-| **Linux** (`x64`) | `.deb` / `.AppImage` | Prefer `.deb` on Ubuntu 24.04+ |
+| **macOS** (`arm64`) | `ViewLog-<ver>-mac-arm64.dmg` | Drag `ViewLog.app` to Applications; supports in-app DMG download with `SHA256` verification |
+| **Windows** (`x64`) | `setup.exe` / `portable.exe` | Installer supports in-app auto-update; portable opens GitHub Releases |
+| **Linux** (`x64`) | `.deb` / `.AppImage` | Prefer `.deb` on Ubuntu 24.04+ (manual download); `.AppImage` supports in-app auto-update |
 
 > [!NOTE]
 > Binaries are not yet code-signed. On macOS, right-click `ViewLog.app` -> **Open**, or run `xattr -dr com.apple.quarantine /Applications/ViewLog.app`.
