@@ -14,7 +14,9 @@ import { findStackLocationSpan } from '../../../shared/codeLocation'
 import { getEntryRawText, splitHighlightWithRegex } from '../../../shared/logEntry'
 import {
   overlayMessageHighlights,
+  splitBase64Tokens,
   tokenizeLogMessage,
+  type Base64Meta,
   type MessageTokenKind
 } from '../../../shared/messageTokens'
 import {
@@ -26,6 +28,7 @@ import type { LogEntry, LogLevel } from '../../../shared/types'
 import { stripHttpQuery } from '../../../shared/utils'
 import { useCopyFeedback } from '../hooks/useCopyFeedback'
 import { useI18n } from '../i18n'
+import { formatBytes } from '../utils/format'
 
 export interface LogViewerContextValue {
   syntaxHighlight: boolean
@@ -94,33 +97,122 @@ function tokenColor(kind: MessageTokenKind): string | undefined {
   }
 }
 
-const SyntaxHighlightedMessage = memo(function SyntaxHighlightedMessage({
+const MARK_STYLE = { backgroundColor: 'var(--vl-mark-bg)', color: 'var(--vl-mark-fg)' }
+
+function renderMarkedRanges(
+  text: string,
+  matchRanges?: ReadonlyArray<readonly [number, number]>
+): React.ReactNode {
+  if (!matchRanges?.length) return text
+  const parts: React.ReactNode[] = []
+  let cursor = 0
+  matchRanges.forEach(([start, end], i) => {
+    if (start > cursor) parts.push(<span key={`t${i}`}>{text.slice(cursor, start)}</span>)
+    parts.push(
+      <mark key={`m${i}`} className="rounded-xs px-0.5" style={MARK_STYLE}>
+        {text.slice(start, end)}
+      </mark>
+    )
+    cursor = end
+  })
+  if (cursor < text.length) parts.push(<span key="tail">{text.slice(cursor)}</span>)
+  return parts
+}
+
+const FoldableBase64Span = memo(function FoldableBase64Span({
   text,
-  regex
+  meta,
+  matchRanges
+}: {
+  text: string
+  meta: Base64Meta
+  matchRanges?: ReadonlyArray<readonly [number, number]>
+}): React.JSX.Element {
+  const { t } = useI18n()
+  const hasMatch = Boolean(matchRanges?.length)
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null)
+  useEffect(() => setManualOpen(null), [hasMatch, text])
+
+  const expanded = manualOpen ?? hasMatch
+  const label = meta.mediaLabel
+    ? `Base64 · ${meta.mediaLabel} · ${formatBytes(meta.bytes)}`
+    : `Base64 · ${formatBytes(meta.bytes)}`
+  const pill = (
+    <button
+      type="button"
+      data-testid={expanded ? 'base64-collapse-pill' : 'base64-fold-pill'}
+      onClick={() => setManualOpen(!expanded)}
+      title={t(expanded ? 'row.collapseBase64' : 'row.expandBase64', {
+        chars: text.length.toLocaleString()
+      })}
+      className={`inline-flex items-center gap-1 rounded border px-1.5 align-baseline font-sans text-[11px] leading-[16px] transition select-none ${
+        expanded
+          ? 'mr-1 border-[var(--vl-accent)] bg-[var(--vl-accent-soft)] text-[var(--vl-accent-text)] hover:opacity-85'
+          : 'mx-0.5 border-[var(--vl-border)] bg-[var(--vl-surface-2)] text-[var(--vl-text-secondary)] hover:border-[var(--vl-accent)] hover:bg-[var(--vl-accent-soft)] hover:text-[var(--vl-accent-text)]'
+      }`}
+    >
+      {expanded ? (
+        <CaretDown size={10} className="shrink-0" />
+      ) : (
+        <CaretRight size={10} className="shrink-0 opacity-75" />
+      )}
+      <span>{label}</span>
+    </button>
+  )
+
+  return expanded ? (
+    <span data-testid="base64-expanded" className="break-all">
+      {pill}
+      {renderMarkedRanges(text, matchRanges)}
+    </span>
+  ) : (
+    pill
+  )
+})
+
+const LogMessageText = memo(function LogMessageText({
+  text,
+  regex,
+  syntaxHighlight = false
 }: {
   text: string
   regex: RegExp | null
+  syntaxHighlight?: boolean
 }): React.JSX.Element {
-  const tokens = useMemo(() => tokenizeLogMessage(text), [text])
+  const tokens = useMemo(
+    () => (syntaxHighlight ? tokenizeLogMessage(text) : splitBase64Tokens(text)),
+    [text, syntaxHighlight]
+  )
   const runs = useMemo(() => overlayMessageHighlights(tokens, text, regex), [tokens, text, regex])
 
   if (runs.length === 0) {
     return <></>
   }
-  if (runs.length === 1 && !runs[0].highlighted && !tokenColor(runs[0].kind)) {
+  if (
+    runs.length === 1 &&
+    runs[0].kind !== 'base64' &&
+    !runs[0].highlighted &&
+    !tokenColor(runs[0].kind)
+  ) {
     return <>{runs[0].text}</>
   }
 
   return (
     <>
       {runs.map((run, i) => {
+        if (run.kind === 'base64' && run.base64) {
+          return (
+            <FoldableBase64Span
+              key={i}
+              text={run.text}
+              meta={run.base64}
+              matchRanges={run.matchRanges}
+            />
+          )
+        }
         if (run.highlighted) {
           return (
-            <mark
-              key={i}
-              className="rounded-xs px-0.5"
-              style={{ backgroundColor: 'var(--vl-mark-bg)', color: 'var(--vl-mark-fg)' }}
-            >
+            <mark key={i} className="rounded-xs px-0.5" style={MARK_STYLE}>
               {run.text}
             </mark>
           )
@@ -333,7 +425,7 @@ function JsonFieldList({
   if (showFullRaw) {
     return (
       <pre className="mt-1.5 ml-2 max-h-[380px] overflow-auto rounded-md border border-[var(--vl-border)] bg-[var(--vl-code-bg)] px-3 py-2 font-mono text-[11.5px] leading-[1.55] whitespace-pre-wrap break-words text-[var(--vl-text-secondary)] @[740px]:ml-[48px]">
-        <HighlightedText text={fullRawText} regex={regex} />
+        <LogMessageText text={fullRawText} regex={regex} />
       </pre>
     )
   }
@@ -367,7 +459,11 @@ function JsonFieldList({
               className="min-w-0 flex-1 break-all"
               style={{ color: jsonValueColor(row.valueKind) }}
             >
-              <HighlightedText text={row.display} regex={regex} />
+              {row.valueKind === 'str' ? (
+                <LogMessageText text={row.display} regex={regex} />
+              ) : (
+                <HighlightedText text={row.display} regex={regex} />
+              )}
             </span>
             {showActions && actionValue && (
               <span className="absolute top-1/2 right-2 z-10 flex -translate-y-1/2 items-center gap-1 rounded bg-[var(--vl-code-bg)] pl-1 font-sans shadow-sm select-none">
@@ -507,15 +603,6 @@ export const LogEntryRow = memo(function LogEntryRow({
     void copy('row', getEntryRawText(entry))
   }
 
-  // Thin level bar keeps ERRO/WARN rows easy to spot while scrolling, without tinting the whole row
-  const borderLeftColor = isFocused
-    ? 'var(--vl-accent)'
-    : entry.level === 'ERRO'
-      ? 'color-mix(in srgb, var(--vl-erro) 75%, transparent)'
-      : entry.level === 'WARN'
-        ? 'color-mix(in srgb, var(--vl-warn) 65%, transparent)'
-        : 'transparent'
-
   const rowBgClass = isFocused ? 'bg-[var(--vl-accent-soft)]' : 'hover:bg-[var(--vl-hover)]'
 
   return (
@@ -524,8 +611,7 @@ export const LogEntryRow = memo(function LogEntryRow({
       data-focused-row={isFocused ? 'true' : undefined}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => setHovered(false)}
-      className={`group relative select-text border-b border-l-2 border-[var(--vl-border-subtle)] px-3 py-[7px] transition-colors @[740px]:px-3.5 ${rowBgClass}`}
-      style={{ borderLeftColor }}
+      className={`group relative select-text border-b border-[var(--vl-border-subtle)] px-3 py-[7px] transition-colors @[740px]:px-3.5 ${rowBgClass}`}
     >
       <div
         className={`flex items-start gap-x-2 gap-y-1 font-mono text-[12px] leading-[1.5] ${
@@ -634,7 +720,7 @@ export const LogEntryRow = memo(function LogEntryRow({
         >
           {showRaw ? (
             <span className="text-[var(--vl-text-secondary)]">
-              <HighlightedText text={entry.rawHeader || entry.message} regex={highlightRegex} />
+              <LogMessageText text={entry.rawHeader || entry.message} regex={highlightRegex} />
             </span>
           ) : entry.http ? (
             <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
@@ -707,10 +793,12 @@ export const LogEntryRow = memo(function LogEntryRow({
                 </span>
               )}
             </div>
-          ) : syntaxHighlight ? (
-            <SyntaxHighlightedMessage text={entry.message} regex={highlightRegex} />
           ) : (
-            <HighlightedText text={entry.message} regex={highlightRegex} />
+            <LogMessageText
+              text={entry.message}
+              regex={highlightRegex}
+              syntaxHighlight={syntaxHighlight}
+            />
           )}
         </div>
 
@@ -853,7 +941,7 @@ export const LogEntryRow = memo(function LogEntryRow({
         <div className="mt-1.5 ml-2 max-h-[360px] overflow-auto rounded-md border border-[var(--vl-border)] bg-[var(--vl-code-bg)] px-3 py-2 font-mono text-[11.5px] leading-[1.55] text-[var(--vl-text-secondary)] @[740px]:ml-[48px]">
           {entry.multilineBody!.map((line, idx) => (
             <div key={idx} className="whitespace-pre">
-              <HighlightedText text={line} regex={highlightRegex} />
+              <LogMessageText text={line} regex={highlightRegex} />
             </div>
           ))}
         </div>
@@ -872,7 +960,7 @@ export const LogEntryRow = memo(function LogEntryRow({
           />
         ) : (
           <pre className="mt-1.5 ml-2 max-h-[380px] overflow-auto rounded-md border border-[var(--vl-border)] bg-[var(--vl-code-bg)] px-3 py-2 font-mono text-[11.5px] leading-[1.55] whitespace-pre-wrap break-words text-[var(--vl-text-secondary)] @[740px]:ml-[48px]">
-            <HighlightedText text={entry.rawHeader} regex={highlightRegex} />
+            <LogMessageText text={entry.rawHeader} regex={highlightRegex} />
           </pre>
         ))}
 

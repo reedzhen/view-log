@@ -312,6 +312,8 @@ export const zhCN = {
   'row.contextTitle': '查看前后 ±30 行上下文',
   'row.contextButton': '上下文',
   'row.copyTitle': '复制整条日志',
+  'row.expandBase64': '点击展开 Base64 原文（{chars} 字符）',
+  'row.collapseBase64': '点击收起 Base64 原文（{chars} 字符）',
   'row.openInIde': '在 {ide} 中打开 {loc}',
   'row.bindIdeFirst': '点击关联本地源码目录后跳转 IDE（{loc}）',
   'row.openSourceFileTitle': '在主视图打开 {file} 并定位到此行',

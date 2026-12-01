@@ -1,14 +1,149 @@
-export type MessageTokenKind = 'plain' | 'key' | 'val' | 'dim' | 'erro'
+export type MessageTokenKind = 'plain' | 'key' | 'val' | 'dim' | 'erro' | 'base64'
 
-interface MessageToken {
+export interface Base64Meta {
+  bytes: number
+  mediaLabel?: string
+}
+
+export interface MessageToken {
   kind: MessageTokenKind
   text: string
+  base64?: Base64Meta
 }
 
 export interface HighlightedMessageRun {
   kind: MessageTokenKind
   text: string
   highlighted?: boolean
+  base64?: Base64Meta
+  /** Relative match ranges within `text` when search hits inside a folded Base64 payload. */
+  matchRanges?: ReadonlyArray<readonly [number, number]>
+}
+
+interface Base64Span {
+  start: number
+  end: number
+  meta: Base64Meta
+}
+
+const MIN_BASE64_SCAN_LEN = 76
+const B64_OPEN = '\uE000'
+const B64_CLOSE = '\uE001'
+const B64_SENTINEL_RE = /\uE000(\d+)\uE001/
+const BASE64_CANDIDATE_RE =
+  /(?:^|(?<=[\s"'=:,({[|<>?&;，。；、：（]))(?:data:([a-z0-9.+-]+(?:\\?\/)[a-z0-9.+_-]+)?(?:;[a-z0-9=_.-]+)*;base64,((?:[A-Za-z0-9+/_-]|\\\/){62,}={0,2})|((?:[A-Za-z0-9+/_-]|\\\/){118,}={0,2}))(?![A-Za-z0-9+/_=-]|\.[A-Za-z0-9_-]|\\\/)/gi
+
+const MIME_MEDIA_LABELS: Readonly<Record<string, string>> = {
+  'image/jpeg': 'JPEG',
+  'image/jpg': 'JPEG',
+  'image/png': 'PNG',
+  'image/gif': 'GIF',
+  'image/webp': 'WebP',
+  'image/svg+xml': 'SVG',
+  'image/bmp': 'BMP',
+  'image/tiff': 'TIFF',
+  'image/x-icon': 'ICO',
+  'image/avif': 'AVIF',
+  'application/pdf': 'PDF',
+  'application/zip': 'ZIP',
+  'application/gzip': 'GZIP',
+  'application/x-gzip': 'GZIP',
+  'audio/mpeg': 'MP3',
+  'audio/wav': 'WAV',
+  'video/mp4': 'MP4'
+}
+
+const BASE64_MAGIC_PREFIXES: ReadonlyArray<readonly [string, string]> = [
+  ['/9j/', 'JPEG'],
+  ['iVBORw0KGgo', 'PNG'],
+  ['R0lGODlh', 'GIF'],
+  ['R0lGODdh', 'GIF'],
+  ['UklGR', 'WebP'],
+  ['JVBERi0', 'PDF'],
+  ['UEsDB', 'ZIP'],
+  ['H4sI', 'GZIP'],
+  ['SUkqAA', 'TIFF'],
+  ['TU0AKg', 'TIFF']
+]
+
+function detectMagicMediaLabel(cleanPayload: string): string | undefined {
+  for (const [magic, label] of BASE64_MAGIC_PREFIXES) {
+    if (cleanPayload.startsWith(magic)) return label
+  }
+  return undefined
+}
+
+function isLikelyRawBase64(clean: string, hasUrl: boolean, pad: number): boolean {
+  if (clean.length < 120 || !/[^0-9a-fA-F]/.test(clean)) return false
+  const validLen = (hasUrl ? clean.length % 4 !== 1 : clean.length % 4 === 0) || clean.length >= 200
+  if (!validLen) return false
+  if (clean.startsWith('/') && !clean.includes('+') && pad === 0 && /^\/[a-z]{2,16}\//.test(clean)) {
+    return false
+  }
+  const sample = clean.slice(0, 256)
+  if (hasUrl && (sample.match(/[-_]/g)?.length ?? 0) * 8 > sample.length) return false
+  if (
+    (sample.match(/[A-Z]/g)?.length ?? 0) < 3 ||
+    (sample.match(/[a-z]/g)?.length ?? 0) < 3 ||
+    (sample.match(/[0-9]/g)?.length ?? 0) < 3
+  ) {
+    return false
+  }
+  return new Set(sample.slice(0, 128)).size >= 12
+}
+
+function findBase64Spans(text: string): Base64Span[] {
+  if (text.length < MIN_BASE64_SCAN_LEN) return []
+  BASE64_CANDIDATE_RE.lastIndex = 0
+  const spans: Base64Span[] = []
+  let m: RegExpExecArray | null
+
+  while ((m = BASE64_CANDIDATE_RE.exec(text)) !== null) {
+    const isDataUri = m[2] !== undefined
+    const rawPayload = isDataUri ? m[2] : m[3]
+    const clean = rawPayload.includes('\\') ? rawPayload.replace(/\\\//g, '/') : rawPayload
+    const hasStd = /[+/]/.test(clean)
+    const hasUrl = /[-_]/.test(clean)
+    if (hasStd && hasUrl) continue
+
+    const pad = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0
+    const rawMime = m[1]?.replace(/\\\//g, '/').toLowerCase()
+    const mediaLabel =
+      (rawMime ? MIME_MEDIA_LABELS[rawMime] : undefined) ?? detectMagicMediaLabel(clean)
+
+    if (isDataUri ? clean.length < 64 : !mediaLabel && !isLikelyRawBase64(clean, hasUrl, pad)) {
+      continue
+    }
+
+    const bytes = Math.max(0, Math.floor((clean.length * 3) / 4) - pad)
+    const meta: Base64Meta = mediaLabel ? { bytes, mediaLabel } : { bytes }
+    spans.push({ start: m.index, end: m.index + m[0].length, meta })
+  }
+
+  return spans
+}
+
+/**
+ * Split text into plain and foldable Base64 tokens without running full syntax highlighting.
+ */
+export function splitBase64Tokens(text: string): MessageToken[] {
+  if (!text) return []
+  const spans = findBase64Spans(text)
+  if (spans.length === 0) return [{ kind: 'plain', text }]
+
+  const tokens: MessageToken[] = []
+  let cursor = 0
+  for (const span of spans) {
+    if (span.start > cursor) {
+      tokens.push({ kind: 'plain', text: text.slice(cursor, span.start) })
+    }
+    tokens.push({ kind: 'base64', text: text.slice(span.start, span.end), base64: span.meta })
+    cursor = span.end
+  }
+  if (cursor < text.length) {
+    tokens.push({ kind: 'plain', text: text.slice(cursor) })
+  }
+  return tokens
 }
 
 const MAX_SYNTAX_LEN = 4000
@@ -152,12 +287,7 @@ function classifyKvValue(key: string, value: string): MessageTokenKind {
   return 'val'
 }
 
-/**
- * Lightweight single-pass O(N) semantic tokenizer for log messages.
- * Highlights `key=value` pairs, inline JSON objects, URLs, IPv4s, UUIDs and POSIX paths
- * while keeping narrative prose clean and readable.
- */
-export function tokenizeLogMessage(text: string): MessageToken[] {
+function tokenizeCore(text: string): MessageToken[] {
   if (!text) return []
   if (!FAST_SKIP_RE.test(text)) {
     return [{ kind: 'plain', text }]
@@ -317,6 +447,60 @@ export function tokenizeLogMessage(text: string): MessageToken[] {
 }
 
 /**
+ * Lightweight single-pass O(N) semantic tokenizer for log messages.
+ * Highlights `key=value` pairs, inline JSON objects, URLs, IPv4s, UUIDs and POSIX paths,
+ * and marks long Base64 payloads for compact inline folding without truncating surrounding JSON highlighting.
+ */
+export function tokenizeLogMessage(text: string): MessageToken[] {
+  if (!text) return []
+  const spans = findBase64Spans(text)
+  if (spans.length === 0) return tokenizeCore(text)
+  if (text.includes(B64_OPEN) || text.includes(B64_CLOSE)) return splitBase64Tokens(text)
+
+  const parts: string[] = []
+  let cursor = 0
+  spans.forEach((span, idx) => {
+    if (span.start > cursor) parts.push(text.slice(cursor, span.start))
+    parts.push(`${B64_OPEN}${idx}${B64_CLOSE}`)
+    cursor = span.end
+  })
+  if (cursor < text.length) parts.push(text.slice(cursor))
+
+  const compacted = parts.join('')
+  let rawTokens: MessageToken[]
+  if (compacted.length > MAX_SYNTAX_LEN) {
+    const lastOpen = compacted.lastIndexOf(B64_OPEN, MAX_SYNTAX_LEN - 1)
+    const cut =
+      lastOpen !== -1 && compacted.indexOf(B64_CLOSE, lastOpen) >= MAX_SYNTAX_LEN
+        ? lastOpen
+        : MAX_SYNTAX_LEN
+    rawTokens = tokenizeCore(compacted.slice(0, cut))
+    pushToken(rawTokens, 'plain', compacted.slice(cut))
+  } else {
+    rawTokens = tokenizeCore(compacted)
+  }
+
+  const expanded: MessageToken[] = []
+  for (const tok of rawTokens) {
+    if (!tok.text.includes(B64_OPEN)) {
+      expanded.push(tok)
+      continue
+    }
+    const segs = tok.text.split(B64_SENTINEL_RE)
+    for (let s = 0; s < segs.length; s++) {
+      if (!segs[s]) continue
+      if (s % 2 === 1) {
+        const span = spans[Number(segs[s])]
+        expanded.push({ kind: 'base64', text: text.slice(span.start, span.end), base64: span.meta })
+      } else {
+        pushToken(expanded, tok.kind, segs[s])
+      }
+    }
+  }
+  return expanded
+}
+
+/**
  * Overlay search-query highlight spans onto pre-tokenized runs via a linear two-pointer merge,
  * returning `tokens` with zero allocations when `regex` is null or finds no matches.
  */
@@ -355,6 +539,31 @@ export function overlayMessageHighlights(
 
     while (rangeIdx < ranges.length && ranges[rangeIdx][1] <= cursor) {
       rangeIdx++
+    }
+
+    if (tok.kind === 'base64') {
+      const matchRanges: Array<readonly [number, number]> = []
+      let r = rangeIdx
+      while (r < ranges.length && ranges[r][0] < tokEnd) {
+        const overlapStart = Math.max(ranges[r][0], tokOffset) - tokOffset
+        const overlapEnd = Math.min(ranges[r][1], tokEnd) - tokOffset
+        if (overlapEnd > overlapStart) {
+          matchRanges.push([overlapStart, overlapEnd])
+        }
+        if (ranges[r][1] <= tokEnd) {
+          r++
+        } else {
+          break
+        }
+      }
+      rangeIdx = r
+      runs.push(
+        matchRanges.length > 0
+          ? { kind: 'base64', text: tok.text, base64: tok.base64, matchRanges }
+          : tok
+      )
+      tokOffset = tokEnd
+      continue
     }
 
     while (cursor < tokEnd) {

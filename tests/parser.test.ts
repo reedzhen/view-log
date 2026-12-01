@@ -4,7 +4,12 @@ import {
   groupFilesByDate,
   isSupportedLogName
 } from '../src/main/parser/files'
-import { buildHighlightedMessageRuns, tokenizeLogMessage } from '../src/shared/messageTokens'
+import {
+  buildHighlightedMessageRuns,
+  overlayMessageHighlights,
+  splitBase64Tokens,
+  tokenizeLogMessage
+} from '../src/shared/messageTokens'
 import { analyzeLogEntries } from '../src/main/parser/issueAnalyzer'
 import {
   isLogHeaderStart,
@@ -633,6 +638,91 @@ describe('structured and generic log parser', () => {
     const runs = buildHighlightedMessageRuns(msg, /cmd=syncConfig/gi)
     expect(runs.find((r) => r.highlighted)?.text).toBe('cmd=syncConfig')
     expect(runs.map((r) => r.text).join('')).toBe(msg)
+  })
+
+  it('detects foldable Base64 payloads while preserving inline JSON highlighting, search matches, and false-positive guards', () => {
+    // 1. Huge raw JPEG Base64 (> 4000 chars) inside an inline JSON log preserves surrounding JSON highlighting
+    const jpegPayload = `/9j/2wCEAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcU${'AbCdEf0123456789+/ZyXwVuTsRqPoNm'.repeat(160)}==`
+    const checkinMsg = `/root/workspace/__flow_work/__flow_builds/36fe1c64-427b-43ad-801f-3de206b792b8/workspace/jiuhemiv2_RM2V/addons/hotel_serve/logic/order/order_job.go:958: 同步入住人: {"Addr":"陕西省安康市","Name":"高依婷","Photo":"${jpegPayload}","Status":"ok"}`
+
+    const tokens = tokenizeLogMessage(checkinMsg)
+    expect(tokens.map((t) => t.text).join('')).toBe(checkinMsg)
+    const b64Tokens = tokens.filter((t) => t.kind === 'base64')
+    expect(b64Tokens).toHaveLength(1)
+    expect(b64Tokens[0].text).toBe(jpegPayload)
+    expect(b64Tokens[0].base64).toMatchObject({ mediaLabel: 'JPEG' })
+    expect(b64Tokens[0].base64!.bytes).toBeGreaterThan(3800)
+    // Surrounding JSON keys before AND after the 5KB payload remain syntax-highlighted
+    expect(tokens).toContainEqual({ kind: 'key', text: '"Name"' })
+    expect(tokens).toContainEqual({ kind: 'key', text: '"Photo"' })
+    expect(tokens).toContainEqual({ kind: 'key', text: '"Status"' })
+
+    // 2. Data URI (including JSON-escaped `\/` and shorter >= 64 char payloads) + key=value generic/PDF Base64
+    const pngDataUri = `data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==`
+    const escapedJpegUri = `data:image\\/jpeg;base64,\\/9j\\/4AAQSkZJRgABAQEASABIAAD\\/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL\\/wAALCAABAAEBAREA`
+    const genericBase64 = Buffer.from(
+      JSON.stringify({
+        userId: 123456,
+        name: '测试用户',
+        roles: ['admin', 'operator'],
+        note: 'long encoded payload for folding test 2026-12-01'
+      }),
+      'utf8'
+    ).toString('base64')
+    const pdfBase64 = `JVBERi0xLjQKJeLjz9MKMyAwIG9iago8PC9UeXBlL1BhZ2U+PgplbmRvYmoK${'0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+/'.repeat(2)}`
+
+    const multiMsg = `avatar="${pngDataUri}" raw="${escapedJpegUri}" payload=${genericBase64} doc=${pdfBase64}`
+    const multiPlainTokens = splitBase64Tokens(multiMsg)
+    expect(multiPlainTokens.map((t) => t.text).join('')).toBe(multiMsg)
+    const multiB64 = multiPlainTokens.filter((t) => t.kind === 'base64')
+    expect(multiB64.map((t) => t.base64?.mediaLabel)).toEqual(['PNG', 'JPEG', undefined, 'PDF'])
+
+    // 2b. Base64 sentinel landing right across MAX_SYNTAX_LEN (4000) stays intact and lossless
+    const boundaryPrefix = `${'x'.repeat(3994)} img=`
+    const boundaryMsg = `${boundaryPrefix}${pngDataUri} tail=ok`
+    const boundaryTokens = tokenizeLogMessage(boundaryMsg)
+    expect(boundaryTokens.map((t) => t.text).join('')).toBe(boundaryMsg)
+    expect(boundaryTokens.filter((t) => t.kind === 'base64')).toHaveLength(1)
+
+    // 3. Search highlight outside Base64 keeps Base64 un-expanded; search inside or across boundary attaches matchRanges
+    const outsideRuns = overlayMessageHighlights(tokens, checkinMsg, /高依婷/gi)
+    const outsideB64 = outsideRuns.find((r) => r.kind === 'base64')
+    expect(outsideB64?.matchRanges).toBeUndefined()
+    expect(outsideRuns.some((r) => r.highlighted && r.text === '高依婷')).toBe(true)
+
+    const insideRuns = overlayMessageHighlights(tokens, checkinMsg, /2wCEAAYEBQY/gi)
+    const insideB64 = insideRuns.find((r) => r.kind === 'base64')
+    expect(insideB64?.matchRanges).toEqual([[4, 15]])
+    expect(insideB64?.text.slice(4, 15)).toBe('2wCEAAYEBQY')
+
+    const crossRuns = overlayMessageHighlights(tokens, checkinMsg, /"Photo":"\/9j\//gi)
+    const crossB64 = crossRuns.find((r) => r.kind === 'base64')
+    expect(crossB64?.matchRanges).toEqual([[0, 4]])
+    expect(crossRuns.some((r) => r.highlighted && r.text.includes('"Photo":"'))).toBe(true)
+
+    // 4. False-positive guards: long paths, URLs, hex hashes, JWTs, kebab slugs, short base64, low entropy
+    const jwtPart = Buffer.from(
+      JSON.stringify({
+        sub: 'user-99887766',
+        org: 'example-hotel-group',
+        scopes: ['read:orders', 'write:orders', 'sync:guests', 'audit:logs'],
+        iat: 1733040000
+      }),
+      'utf8'
+    ).toString('base64url')
+    const nonBase64Samples = [
+      '/root/workspace/__flow_work/__flow_builds/36fe1c64-427b-43ad-801f-3de206b792b8/workspace/jiuhemiv2_RM2V/addons/hotel_serve/logic/order/order_job.go:958',
+      '/usr/local/share/applications/deep/nested/DirectoryName123/AnotherDir456/SubFolder789/ComponentModule012/HandlerService345/TargetFile678',
+      'https://api.example.com/v1/hotels/reservations/CheckInRecords2026/SyncBatchDataWithPartnerSystemForOrderProcessing9876543210',
+      `sha512=${'a1b2c3d4e5f60718293a4b5c6d7e8f90'.repeat(4)}`,
+      `Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.${jwtPart}.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c`,
+      'slug=hotel-order-sync-worker-v2-2026-12-01-region-cn-east-PrimaryNode-03-ActiveCheckInRecordProcessor-BatchHandler-Pipeline-Item',
+      `digest=${Buffer.from('short-sha256-digest-value-123456').toString('base64')}`,
+      `noise=${'A1b2'.repeat(40)}`
+    ]
+    for (const sample of nonBase64Samples) {
+      expect(splitBase64Tokens(sample).some((t) => t.kind === 'base64'), sample).toBe(false)
+    }
   })
 
   it('folds orphan Go and GoFrame stack slices without false positives on compiler output, lists, or plain RAW logs', () => {

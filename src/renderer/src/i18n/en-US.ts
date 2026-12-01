@@ -314,6 +314,8 @@ export const enUS: Record<MessageKey, string> = {
   'row.contextTitle': 'View ±30 surrounding lines',
   'row.contextButton': 'Context',
   'row.copyTitle': 'Copy full log entry',
+  'row.expandBase64': 'Click to expand Base64 payload ({chars} chars)',
+  'row.collapseBase64': 'Click to collapse Base64 payload ({chars} chars)',
   'row.openInIde': 'Open {loc} in {ide}',
   'row.bindIdeFirst': 'Click to configure local source directory for IDE jump ({loc})',
   'row.openSourceFileTitle': 'Open {file} at this line',
