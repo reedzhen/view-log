@@ -254,6 +254,7 @@ describe('AI Debug Brief builder (Stage 1)', () => {
           affectedCtx: ['198.51.100.77', 'user-13911112222'],
           codeLocation: 'internal/service/pay.go:2',
           searchKeyword: 'giant stack boom',
+          hourly: new Array<number>(24).fill(0),
           sampleEntry: {
             ...mkTraceEntry(1, 'ERRO', 'giant stack boom', 'error.log'),
             endLine: giantStack.length + 1,

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowCircleUp,
   ArrowsClockwise,
@@ -11,69 +11,51 @@ import type {
   AppUpdateState,
   ConnectionStatus,
   LogFileItem,
-  McpRuntimeState,
-  ServerProfile
+  McpRuntimeState
 } from '../../../shared/types'
 import { usePopoverDismiss } from '../hooks/useAnimatedPresence'
 import { useI18n } from '../i18n'
-import { formatBytes } from '../utils/format'
+import { cleanIpcError, formatBytes } from '../utils/format'
 import { AppLogo } from './AppLogo'
-import { ConnectionSwitcher } from './ConnectionSwitcher'
 
 interface TitleBarProps {
   status: ConnectionStatus
-  profiles: ServerProfile[]
   showingHome: boolean
   sidebarOpen: boolean
   isFullScreen: boolean
   refreshing: boolean
-  switchingProfileId: string | null
-  reconnecting: boolean
   selectedFile?: LogFileItem | null
   entryCount?: number
   mcpState?: McpRuntimeState | null
   updateState?: AppUpdateState | null
+  connectionSlot: ReactNode
   onGoHome: () => void
   onToggleSidebar: () => void
-  onSwitchProfile: (profile: ServerProfile) => void
-  onReconnect: () => void
-  onEditProfile: (profile: ServerProfile) => void
-  onManageConnections: () => void
-  onDisconnect: () => void
   onOpenGlobalSearch: () => void
   onRefresh: () => void
   onOpenSettings: () => void
   onOpenMcpSettings?: () => void
-  onOpenUpdateDownload?: () => void
-  onDismissUpdate?: (version?: string) => void
+  showToast: (kind: 'info' | 'error', text: string) => void
 }
 
 export function TitleBar({
   status,
-  profiles,
   showingHome,
   sidebarOpen,
   isFullScreen,
   refreshing,
-  switchingProfileId,
-  reconnecting,
   selectedFile,
   entryCount,
   mcpState,
   updateState,
+  connectionSlot,
   onGoHome,
   onToggleSidebar,
-  onSwitchProfile,
-  onReconnect,
-  onEditProfile,
-  onManageConnections,
-  onDisconnect,
   onOpenGlobalSearch,
   onRefresh,
   onOpenSettings,
   onOpenMcpSettings,
-  onOpenUpdateDownload,
-  onDismissUpdate
+  showToast
 }: TitleBarProps): React.JSX.Element {
   const { t } = useI18n()
   const platform = window.viewLog?.platform
@@ -138,17 +120,7 @@ export function TitleBar({
               <SidebarSimple size={16} weight={sidebarOpen ? 'fill' : 'regular'} />
             </button>
 
-            <ConnectionSwitcher
-              status={status}
-              profiles={profiles}
-              switchingProfileId={switchingProfileId}
-              reconnecting={reconnecting}
-              onSwitchProfile={onSwitchProfile}
-              onReconnect={onReconnect}
-              onEditProfile={onEditProfile}
-              onManageConnections={onManageConnections}
-              onDisconnect={onDisconnect}
-            />
+            {connectionSlot}
 
             {selectedFile && (
               <div
@@ -223,7 +195,7 @@ export function TitleBar({
                     type="button"
                     data-testid="titlebar-update-dismiss-btn"
                     onClick={() => {
-                      onDismissUpdate?.(latestVersion)
+                      void window.viewLog.dismissUpdateVersion(latestVersion).catch(() => {})
                       setUpdatePopoverOpen(false)
                     }}
                     className="rounded-md px-2 py-1 text-[11.5px] text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
@@ -234,7 +206,9 @@ export function TitleBar({
                     type="button"
                     data-testid="titlebar-update-download-btn"
                     onClick={() => {
-                      onOpenUpdateDownload?.()
+                      void window.viewLog
+                        .openUpdateDownload()
+                        .catch((err) => showToast('error', cleanIpcError(err)))
                       setUpdatePopoverOpen(false)
                     }}
                     className="inline-flex items-center gap-1.5 rounded-md bg-[var(--vl-accent)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--vl-accent-fg)] transition hover:opacity-90"

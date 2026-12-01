@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react'
+import { createContext, memo, useContext, useEffect, useMemo, useState } from 'react'
 import {
   ArrowSquareOut,
   BracketsCurly,
@@ -17,9 +17,35 @@ import {
   tokenizeLogMessage,
   type MessageTokenKind
 } from '../../../shared/messageTokens'
+import {
+  isSearchableText,
+  pickModeFromClick,
+  type FieldPickMode
+} from '../../../shared/searchQuery'
 import type { LogEntry, LogLevel } from '../../../shared/types'
+import { stripHttpQuery } from '../../../shared/utils'
 import { useCopyFeedback } from '../hooks/useCopyFeedback'
 import { useI18n } from '../i18n'
+
+export interface LogViewerContextValue {
+  syntaxHighlight: boolean
+  canOpenInIde: boolean
+  preferredIdeLabel: string
+  onOpenCodeLocation: (codeLocation: string) => void
+  onCrossFileTrace: (traceId: string, sourceFile: string) => void
+}
+
+const DEFAULT_LOG_VIEWER_CTX: LogViewerContextValue = {
+  syntaxHighlight: true,
+  canOpenInIde: false,
+  preferredIdeLabel: 'IDE',
+  onOpenCodeLocation: () => {},
+  onCrossFileTrace: () => {}
+}
+
+const LogViewerContext = createContext<LogViewerContextValue>(DEFAULT_LOG_VIEWER_CTX)
+export const LogViewerProvider = LogViewerContext.Provider
+export const useLogViewerContext = (): LogViewerContextValue => useContext(LogViewerContext)
 
 const EMPTY_STRINGS: readonly string[] = []
 const SOURCE_BADGE_CLASS =
@@ -30,14 +56,10 @@ interface LogEntryRowProps {
   highlightRegex?: RegExp | null
   /** `true` / `false`: expand / collapse every stack; `null`: expand only stacks containing a search hit. */
   globalExpandStacks: boolean | null
-  syntaxHighlight: boolean
   showSourceBadge?: boolean
   isFocused?: boolean
-  canOpenInIde?: boolean
-  preferredIdeLabel?: string
-  onOpenCodeLocation?: (codeLocation: string) => void
-  onFilterKeywordInFile?: (keyword: string) => void
-  onCrossFileTrace?: (traceId: string, sourceFile: string) => void
+  allowCrossFileTrace?: boolean
+  onPickFieldValue?: (value: string, mode: FieldPickMode) => void
   onViewContext?: (entry: LogEntry) => void
   onOpenSourceFile?: (entry: LogEntry) => void
 }
@@ -148,57 +170,286 @@ const HighlightedText = memo(function HighlightedText({
   )
 })
 
-function formatRawJsonLine(rawLine: string): string {
+interface JsonFieldRow {
+  depth: number
+  key?: string
+  display: string
+  /** Raw scalar string for search / exclude / copy; omitted on structural brackets or empty values. */
+  rawValue?: string
+  valueKind: 'str' | 'num' | 'bool' | 'null' | 'struct'
+}
+
+const MAX_JSON_ROWS = 200
+const MAX_JSON_DEPTH = 6
+
+function tryParseNestedJson(value: unknown): unknown {
+  if (typeof value !== 'string') return value
+  const trimmed = value.trim()
+  if (
+    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+    (trimmed.startsWith('[') && trimmed.endsWith(']'))
+  ) {
+    try {
+      return JSON.parse(trimmed)
+    } catch {
+      return value
+    }
+  }
+  return value
+}
+
+function formatFullPrettyJson(rawLine: string): string {
   try {
-    const parsed = JSON.parse(rawLine.trim()) as unknown
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return rawLine
-    }
-    const enhanced: Record<string, unknown> = {}
-    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof value === 'string') {
-        const trimmed = value.trim()
-        if (
-          (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
-          (trimmed.startsWith('[') && trimmed.endsWith(']'))
-        ) {
-          try {
-            enhanced[key] = JSON.parse(trimmed)
-            continue
-          } catch {
-            // keep string
-          }
-        }
-      }
-      enhanced[key] = value
-    }
-    return JSON.stringify(enhanced, null, 2)
+    return JSON.stringify(JSON.parse(rawLine.trim()), null, 2)
   } catch {
     return rawLine
   }
+}
+
+function flattenJsonForDisplay(
+  rawLine: string
+): { rows: JsonFieldRow[]; truncated: boolean } | null {
+  try {
+    const parsed = JSON.parse(rawLine.trim()) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const rows: JsonFieldRow[] = []
+    let truncated = false
+
+    const pushEntry = (key: string | undefined, raw: unknown, depth: number): void => {
+      if (rows.length >= MAX_JSON_ROWS) {
+        truncated = true
+        return
+      }
+      const val = depth === 0 ? tryParseNestedJson(raw) : raw
+      if (val === null) {
+        rows.push({ depth, key, display: 'null', valueKind: 'null' })
+        return
+      }
+      if (typeof val === 'string') {
+        rows.push({
+          depth,
+          key,
+          display: JSON.stringify(val),
+          rawValue: val.trim() ? val : undefined,
+          valueKind: 'str'
+        })
+        return
+      }
+      if (typeof val === 'number') {
+        const s = String(val)
+        rows.push({ depth, key, display: s, rawValue: s, valueKind: 'num' })
+        return
+      }
+      if (typeof val === 'boolean') {
+        const s = String(val)
+        rows.push({ depth, key, display: s, rawValue: s, valueKind: 'bool' })
+        return
+      }
+      if (Array.isArray(val)) {
+        if (val.length === 0 || depth >= MAX_JSON_DEPTH) {
+          rows.push({ depth, key, display: JSON.stringify(val), valueKind: 'struct' })
+          return
+        }
+        rows.push({ depth, key, display: '[', valueKind: 'struct' })
+        for (let i = 0; i < val.length; i++) {
+          if (rows.length >= MAX_JSON_ROWS) {
+            truncated = true
+            break
+          }
+          pushEntry(undefined, val[i], depth + 1)
+        }
+        if (rows.length < MAX_JSON_ROWS) rows.push({ depth, display: ']', valueKind: 'struct' })
+        else truncated = true
+        return
+      }
+      if (typeof val === 'object') {
+        const entries = Object.entries(val as Record<string, unknown>)
+        if (entries.length === 0 || depth >= MAX_JSON_DEPTH) {
+          rows.push({ depth, key, display: JSON.stringify(val), valueKind: 'struct' })
+          return
+        }
+        rows.push({ depth, key, display: '{', valueKind: 'struct' })
+        for (const [k, v] of entries) {
+          if (rows.length >= MAX_JSON_ROWS) {
+            truncated = true
+            break
+          }
+          pushEntry(k, v, depth + 1)
+        }
+        if (rows.length < MAX_JSON_ROWS) rows.push({ depth, display: '}', valueKind: 'struct' })
+        else truncated = true
+      }
+    }
+
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (rows.length >= MAX_JSON_ROWS) {
+        truncated = true
+        break
+      }
+      pushEntry(k, v, 0)
+    }
+    return rows.length > 0 ? { rows, truncated } : null
+  } catch {
+    return null
+  }
+}
+
+function jsonValueColor(kind: JsonFieldRow['valueKind']): string {
+  switch (kind) {
+    case 'str':
+      return 'var(--vl-tok-val)'
+    case 'num':
+      return 'var(--vl-warn)'
+    case 'bool':
+      return 'var(--vl-ctx)'
+    default:
+      return 'var(--vl-text-dim)'
+  }
+}
+
+function JsonFieldList({
+  rows,
+  truncated,
+  rawHeader,
+  regex,
+  onPickFieldValue
+}: {
+  rows: readonly JsonFieldRow[]
+  truncated: boolean
+  rawHeader: string
+  regex: RegExp | null
+  onPickFieldValue?: (value: string, mode: FieldPickMode) => void
+}): React.JSX.Element {
+  const { t } = useI18n()
+  const { copiedKey, copy } = useCopyFeedback<string>(1200)
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null)
+  const [showFullRaw, setShowFullRaw] = useState(false)
+
+  const fullRawText = useMemo(
+    () => (showFullRaw ? formatFullPrettyJson(rawHeader) : ''),
+    [showFullRaw, rawHeader]
+  )
+
+  if (showFullRaw) {
+    return (
+      <pre className="mt-1.5 ml-2 max-h-[380px] overflow-auto rounded-md border border-[var(--vl-border)] bg-[var(--vl-code-bg)] px-3 py-2 font-mono text-[11.5px] leading-[1.55] whitespace-pre-wrap break-words text-[var(--vl-text-secondary)] @[740px]:ml-[48px]">
+        <HighlightedText text={fullRawText} regex={regex} />
+      </pre>
+    )
+  }
+
+  return (
+    <div
+      data-testid="json-field-list"
+      className="mt-1.5 ml-2 max-h-[380px] overflow-auto rounded-md border border-[var(--vl-border)] bg-[var(--vl-code-bg)] py-1.5 font-mono text-[11.5px] leading-[1.6] @[740px]:ml-[48px]"
+      onMouseLeave={() => setHoveredIdx(null)}
+    >
+      {rows.map((row, idx) => {
+        const actionValue = row.rawValue
+        const rowKey = String(idx)
+        const copied = copiedKey === rowKey
+        const showActions = Boolean(actionValue && (hoveredIdx === idx || copied))
+        const canSearch = Boolean(actionValue && onPickFieldValue && isSearchableText(actionValue))
+        return (
+          <div
+            key={idx}
+            data-testid={actionValue ? 'json-field-row' : undefined}
+            onMouseEnter={actionValue ? () => setHoveredIdx(idx) : undefined}
+            className="relative flex items-baseline gap-1.5 px-3 py-[1px] hover:bg-[var(--vl-hover)]"
+            style={{ paddingLeft: `${12 + row.depth * 14}px` }}
+          >
+            {row.key !== undefined && (
+              <span className="shrink-0 text-[var(--vl-tok-key)]">
+                &quot;{row.key}&quot;:
+              </span>
+            )}
+            <span
+              className="min-w-0 flex-1 break-all"
+              style={{ color: jsonValueColor(row.valueKind) }}
+            >
+              <HighlightedText text={row.display} regex={regex} />
+            </span>
+            {showActions && actionValue && (
+              <span className="absolute top-1/2 right-2 z-10 flex -translate-y-1/2 items-center gap-1 rounded bg-[var(--vl-code-bg)] pl-1 font-sans shadow-sm select-none">
+                {canSearch && (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="json-field-search"
+                      title={t('selection.searchTitle')}
+                      onClick={(e) => onPickFieldValue!(actionValue, e.shiftKey ? 'append' : 'replace')}
+                      className="rounded border border-[var(--vl-border)] bg-[var(--vl-surface)] px-1.5 text-[10.5px] leading-[18px] text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] hover:bg-[var(--vl-accent-soft)] hover:text-[var(--vl-accent-text)]"
+                    >
+                      {t('selection.search')}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="json-field-exclude"
+                      onClick={() => onPickFieldValue!(actionValue, 'exclude')}
+                      className="rounded border border-[var(--vl-border)] bg-[var(--vl-surface)] px-1.5 text-[10.5px] leading-[18px] text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-erro)] hover:bg-[var(--vl-erro-bg)] hover:text-[var(--vl-erro)]"
+                    >
+                      {t('selection.exclude')}
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void copy(rowKey, actionValue)}
+                  className="rounded border border-[var(--vl-border)] bg-[var(--vl-surface)] px-1.5 text-[10.5px] leading-[18px] text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] hover:text-[var(--vl-text)]"
+                >
+                  {copied ? t('decode.copied') : t('decode.copy')}
+                </button>
+              </span>
+            )}
+          </div>
+        )
+      })}
+      {truncated && (
+        <div className="mt-1 flex items-center justify-between border-t border-[var(--vl-border-subtle)] px-3 pt-1.5 font-sans text-[11px] text-[var(--vl-text-dim)]">
+          <span>{t('row.jsonTruncated', { max: MAX_JSON_ROWS })}</span>
+          <button
+            type="button"
+            onClick={() => setShowFullRaw(true)}
+            className="font-medium text-[var(--vl-accent-text)] hover:underline"
+          >
+            {t('row.jsonShowFull')}
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function hasTextSelectionIn(el: Node): boolean {
+  const sel = window.getSelection()
+  if (!sel || sel.isCollapsed || !sel.toString()) return false
+  return sel.containsNode(el, true)
 }
 
 export const LogEntryRow = memo(function LogEntryRow({
   entry,
   highlightRegex = null,
   globalExpandStacks,
-  syntaxHighlight,
   showSourceBadge = false,
   isFocused = false,
-  canOpenInIde = false,
-  preferredIdeLabel = 'IDE',
-  onOpenCodeLocation,
-  onFilterKeywordInFile,
-  onCrossFileTrace,
+  allowCrossFileTrace = true,
+  onPickFieldValue,
   onViewContext,
   onOpenSourceFile
 }: LogEntryRowProps): React.JSX.Element {
   const { t } = useI18n()
+  const {
+    syntaxHighlight,
+    canOpenInIde,
+    preferredIdeLabel,
+    onOpenCodeLocation,
+    onCrossFileTrace: viewerCrossFileTrace
+  } = useLogViewerContext()
+  const onCrossFileTrace = allowCrossFileTrace ? viewerCrossFileTrace : undefined
   const stackLines = entry.stackLines ?? EMPTY_STRINGS
   const hasStack = stackLines.length > 0
   const hasMultilineBody = Boolean(entry.multilineBody && entry.multilineBody.length > 1)
   const hasJsonDetail = Boolean(entry.isJson && entry.rawHeader)
-  const resolvedRegex = highlightRegex
 
   const matchedLineSet = useMemo(
     () => (entry.matchedLines && entry.matchedLines.length > 0 ? new Set(entry.matchedLines) : null),
@@ -236,10 +487,21 @@ export const LogEntryRow = memo(function LogEntryRow({
     })
   }, [stackExpanded, stackLines])
 
-  const prettyJson = useMemo(() => {
-    if (!jsonOpen || !entry.isJson || !entry.rawHeader) return ''
-    return formatRawJsonLine(entry.rawHeader)
+  const jsonData = useMemo(() => {
+    if (!jsonOpen || !entry.isJson || !entry.rawHeader) return null
+    return flattenJsonForDisplay(entry.rawHeader)
   }, [jsonOpen, entry.isJson, entry.rawHeader])
+
+  const makeFieldPickProps = (value: string) =>
+    onPickFieldValue && value
+      ? {
+          onClick: (e: React.MouseEvent<HTMLElement>) => {
+            if (hasTextSelectionIn(e.currentTarget)) return
+            onPickFieldValue(value, pickModeFromClick(e))
+          },
+          title: t('row.fieldClickTitle', { value })
+        }
+      : {}
 
   const handleCopy = (): void => {
     void copy('row', getEntryRawText(entry))
@@ -339,15 +601,18 @@ export const LogEntryRow = memo(function LogEntryRow({
 
         {/* Context tag */}
         {entry.ctx &&
-          (onFilterKeywordInFile ? (
+          (onPickFieldValue ? (
             <button
               type="button"
-              onClick={() => onFilterKeywordInFile(entry.ctx!)}
+              onClick={(e) => {
+                if (hasTextSelectionIn(e.currentTarget)) return
+                onPickFieldValue(entry.ctx!, pickModeFromClick(e))
+              }}
               title={t('row.ctxTitle', { ctx: entry.ctx })}
               className="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[11px] font-medium transition hover:opacity-85"
               style={{ color: 'var(--vl-ctx)', backgroundColor: 'var(--vl-ctx-bg)' }}
             >
-              <HighlightedText text={entry.ctx} regex={resolvedRegex} />
+              <HighlightedText text={entry.ctx} regex={highlightRegex} />
             </button>
           ) : (
             <span
@@ -355,7 +620,7 @@ export const LogEntryRow = memo(function LogEntryRow({
               className="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[11px] font-medium"
               style={{ color: 'var(--vl-ctx)', backgroundColor: 'var(--vl-ctx-bg)' }}
             >
-              <HighlightedText text={entry.ctx} regex={resolvedRegex} />
+              <HighlightedText text={entry.ctx} regex={highlightRegex} />
             </span>
           ))}
 
@@ -369,7 +634,7 @@ export const LogEntryRow = memo(function LogEntryRow({
         >
           {showRaw ? (
             <span className="text-[var(--vl-text-secondary)]">
-              <HighlightedText text={entry.rawHeader || entry.message} regex={resolvedRegex} />
+              <HighlightedText text={entry.rawHeader || entry.message} regex={highlightRegex} />
             </span>
           ) : entry.http ? (
             <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
@@ -378,11 +643,27 @@ export const LogEntryRow = memo(function LogEntryRow({
                   {entry.http.method}
                 </span>
               )}
-              <span className="font-medium" style={{ color: 'var(--vl-path)' }}>
-                <HighlightedText text={entry.http.path || entry.message} regex={resolvedRegex} />
-              </span>
+              {(() => {
+                const pathTerm = stripHttpQuery(entry.http.path) || entry.http.path
+                const clickable = Boolean(onPickFieldValue && pathTerm)
+                return (
+                  <span
+                    data-testid="http-field-path"
+                    {...makeFieldPickProps(pathTerm)}
+                    className={`font-medium ${
+                      clickable
+                        ? '-mx-1 cursor-pointer rounded px-1 transition hover:bg-[var(--vl-accent-soft)]'
+                        : ''
+                    }`}
+                    style={{ color: 'var(--vl-path)' }}
+                  >
+                    <HighlightedText text={entry.http.path || entry.message} regex={highlightRegex} />
+                  </span>
+                )
+              })()}
               {entry.http.statusCode > 0 && (!entry.http.bizCode || entry.http.statusCode >= 400) && (
                 <span
+                  data-testid="http-field-status"
                   className="rounded px-1.5 text-[11px] leading-[18px] font-semibold tabular-nums"
                   style={
                     entry.http.statusCode >= 500
@@ -397,7 +678,11 @@ export const LogEntryRow = memo(function LogEntryRow({
               )}
               {entry.http.bizCode && (
                 <span
-                  className="rounded px-1.5 text-[11px] leading-[18px] font-semibold"
+                  data-testid="http-field-bizcode"
+                  {...makeFieldPickProps(entry.http.bizCode)}
+                  className={`rounded px-1.5 text-[11px] leading-[18px] font-semibold ${
+                    onPickFieldValue ? 'cursor-pointer transition hover:opacity-80' : ''
+                  }`}
                   style={{ color: 'var(--vl-erro)', backgroundColor: 'var(--vl-erro-bg)' }}
                 >
                   {entry.http.bizCode}
@@ -405,17 +690,27 @@ export const LogEntryRow = memo(function LogEntryRow({
               )}
               {entry.http.bizMessage && (
                 <span className="font-sans text-[12.5px] font-medium text-[var(--vl-text)]">
-                  <HighlightedText text={entry.http.bizMessage} regex={resolvedRegex} />
+                  <HighlightedText text={entry.http.bizMessage} regex={highlightRegex} />
                 </span>
               )}
               {entry.http.clientIp && (
-                <span className="text-[11px] text-[var(--vl-text-dim)]">{entry.http.clientIp}</span>
+                <span
+                  data-testid="http-field-ip"
+                  {...makeFieldPickProps(entry.http.clientIp)}
+                  className={`text-[11px] text-[var(--vl-text-dim)] ${
+                    onPickFieldValue
+                      ? '-mx-1 cursor-pointer rounded px-1 transition hover:bg-[var(--vl-accent-soft)] hover:text-[var(--vl-accent-text)]'
+                      : ''
+                  }`}
+                >
+                  {entry.http.clientIp}
+                </span>
               )}
             </div>
           ) : syntaxHighlight ? (
-            <SyntaxHighlightedMessage text={entry.message} regex={resolvedRegex} />
+            <SyntaxHighlightedMessage text={entry.message} regex={highlightRegex} />
           ) : (
-            <HighlightedText text={entry.message} regex={resolvedRegex} />
+            <HighlightedText text={entry.message} regex={highlightRegex} />
           )}
         </div>
 
@@ -449,10 +744,10 @@ export const LogEntryRow = memo(function LogEntryRow({
                 </button>
               )}
 
-              {entry.traceId && onFilterKeywordInFile && (
+              {entry.traceId && onPickFieldValue && (
                 <button
                   type="button"
-                  onClick={() => onFilterKeywordInFile(entry.traceId!)}
+                  onClick={() => onPickFieldValue(entry.traceId!, 'replace')}
                   title={t('row.filterInFileTitle')}
                   className="flex h-6 items-center gap-1 rounded px-1.5 text-[11px] whitespace-nowrap text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-surface-2)] hover:text-[var(--vl-text)]"
                 >
@@ -558,18 +853,28 @@ export const LogEntryRow = memo(function LogEntryRow({
         <div className="mt-1.5 ml-2 max-h-[360px] overflow-auto rounded-md border border-[var(--vl-border)] bg-[var(--vl-code-bg)] px-3 py-2 font-mono text-[11.5px] leading-[1.55] text-[var(--vl-text-secondary)] @[740px]:ml-[48px]">
           {entry.multilineBody!.map((line, idx) => (
             <div key={idx} className="whitespace-pre">
-              <HighlightedText text={line} regex={resolvedRegex} />
+              <HighlightedText text={line} regex={highlightRegex} />
             </div>
           ))}
         </div>
       )}
 
       {/* Expandable JSON viewer */}
-      {hasJsonDetail && jsonOpen && (
-        <pre className="mt-1.5 ml-2 max-h-[380px] overflow-auto rounded-md border border-[var(--vl-border)] bg-[var(--vl-code-bg)] px-3 py-2 font-mono text-[11.5px] leading-[1.55] whitespace-pre-wrap break-words text-[var(--vl-text-secondary)] @[740px]:ml-[48px]">
-          <HighlightedText text={prettyJson} regex={resolvedRegex} />
-        </pre>
-      )}
+      {hasJsonDetail &&
+        jsonOpen &&
+        (jsonData ? (
+          <JsonFieldList
+            rows={jsonData.rows}
+            truncated={jsonData.truncated}
+            rawHeader={entry.rawHeader}
+            regex={highlightRegex}
+            onPickFieldValue={onPickFieldValue}
+          />
+        ) : (
+          <pre className="mt-1.5 ml-2 max-h-[380px] overflow-auto rounded-md border border-[var(--vl-border)] bg-[var(--vl-code-bg)] px-3 py-2 font-mono text-[11.5px] leading-[1.55] whitespace-pre-wrap break-words text-[var(--vl-text-secondary)] @[740px]:ml-[48px]">
+            <HighlightedText text={entry.rawHeader} regex={highlightRegex} />
+          </pre>
+        ))}
 
       {/* Collapsible Stack block */}
       {hasStack && stackExpanded && (
@@ -599,9 +904,9 @@ export const LogEntryRow = memo(function LogEntryRow({
                     color: isFilePathLine ? 'var(--vl-path)' : 'var(--vl-text-secondary)'
                   }}
                 >
-                  {onOpenCodeLocation && span ? (
+                  {span ? (
                     <>
-                      <HighlightedText text={line.slice(0, span.index)} regex={resolvedRegex} />
+                      <HighlightedText text={line.slice(0, span.index)} regex={highlightRegex} />
                       <button
                         type="button"
                         onClick={() => onOpenCodeLocation(span.loc)}
@@ -612,7 +917,7 @@ export const LogEntryRow = memo(function LogEntryRow({
                         }
                         className="inline-flex items-center gap-0.5 rounded px-0.5 underline decoration-dotted underline-offset-2 transition hover:bg-[var(--vl-accent-soft)] hover:text-[var(--vl-accent-text)] hover:decoration-solid"
                       >
-                        <HighlightedText text={span.display} regex={resolvedRegex} />
+                        <HighlightedText text={span.display} regex={highlightRegex} />
                         <ArrowSquareOut
                           size={11}
                           className={`shrink-0 ${canOpenInIde ? 'opacity-75' : 'opacity-40'}`}
@@ -620,11 +925,11 @@ export const LogEntryRow = memo(function LogEntryRow({
                       </button>
                       <HighlightedText
                         text={line.slice(span.index + span.display.length)}
-                        regex={resolvedRegex}
+                        regex={highlightRegex}
                       />
                     </>
                   ) : (
-                    <HighlightedText text={line} regex={resolvedRegex} />
+                    <HighlightedText text={line} regex={highlightRegex} />
                   )}
                 </span>
               </div>

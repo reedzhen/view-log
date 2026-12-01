@@ -291,7 +291,6 @@ export class LocalMcpServer {
   private readonly listeners = new Set<(state: McpRuntimeState) => void>()
   private opChain: Promise<void> = Promise.resolve()
   private toolChain: Promise<void> = Promise.resolve()
-  private pendingWake: Promise<void> | null = null
 
   constructor(
     store: McpConfigStore,
@@ -721,16 +720,8 @@ export class LocalMcpServer {
             'SSH session is idle-disconnected. Auto-wake is disabled for safety; click "Reconnect" in ViewLog or enable "Allow MCP to wake idle SSH" in Settings -> AI & MCP.'
         }
       }
-      if (!this.pendingWake) {
-        this.pendingWake = this.sessionManager
-          .reconnect()
-          .then(() => undefined)
-          .finally(() => {
-            this.pendingWake = null
-          })
-      }
       try {
-        await this.pendingWake
+        await this.sessionManager.reconnect()
       } catch (err) {
         return {
           ok: false,
@@ -938,7 +929,7 @@ export class LocalMcpServer {
             return errResult('Required parameters: `file` (string) and `line` (integer >= 1).')
           }
           const radius = clampInt(args.radius, 20, 5, 80)
-          const res = await this.sessionManager.readContext({ file, line, radius })
+          const res = await this.sessionManager.readContext({ file, line, before: radius, after: radius })
 
           const json = formatBoundedListJson(
             {
@@ -979,7 +970,7 @@ export class LocalMcpServer {
             files = targetGroup.files.map((f) => f.relativePath)
           }
 
-          const res = await this.sessionManager.traceSearch({ traceId, date, files })
+          const res = await this.sessionManager.traceSearch({ traceId, files })
           const json = formatBoundedListJson(
             {
               traceId: res.traceId,

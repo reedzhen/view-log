@@ -6,7 +6,13 @@ import {
   WarningCircle
 } from '@phosphor-icons/react'
 import { compileHighlightRegex, isValidRegex } from '../../../shared/logEntry'
-import { parseSearchQuery, removeExcludeTermFromQuery } from '../../../shared/searchQuery'
+import {
+  buildRemoteSearchTerms,
+  parseSearchQuery,
+  removeExcludeTermFromQuery,
+  type SavedSearch,
+  type SearchCondition
+} from '../../../shared/searchQuery'
 import {
   isCancelledIpcError,
   type DateGroup,
@@ -63,11 +69,13 @@ interface GlobalSearchDrawerProps {
   sessionRef: MutableRefObject<GlobalSearchSessionSnapshot | null>
   dateGroups: DateGroup[]
   defaultSortOrder: 'asc' | 'desc'
-  syntaxHighlight: boolean
-  canOpenInIde: boolean
-  preferredIdeLabel: string
-  onOpenCodeLocation: (codeLocation: string) => void
-  onCrossFileTrace: (traceId: string, sourceFile: string) => void
+  savedSearches: SavedSearch[]
+  recentSearches: SearchCondition[]
+  prefillQuery?: string | null
+  onConsumePrefill?: () => void
+  onSavedSearchesChange: (next: SavedSearch[]) => void
+  onRecentSearchesChange: (next: SearchCondition[]) => void
+  onRecordRecentSearch: (cond: SearchCondition) => void
   onViewContext: (entry: LogEntry, highlightRegex: RegExp | null) => void
   onOpenSourceFile: (
     sourceFile: string,
@@ -94,11 +102,13 @@ export function GlobalSearchDrawer({
   sessionRef,
   dateGroups,
   defaultSortOrder,
-  syntaxHighlight,
-  canOpenInIde,
-  preferredIdeLabel,
-  onOpenCodeLocation,
-  onCrossFileTrace,
+  savedSearches,
+  recentSearches,
+  prefillQuery = null,
+  onConsumePrefill,
+  onSavedSearchesChange,
+  onRecentSearchesChange,
+  onRecordRecentSearch,
   onViewContext,
   onOpenSourceFile,
   onClose
@@ -154,6 +164,12 @@ export function GlobalSearchDrawer({
   const inputRef = useRef<HTMLInputElement | null>(null)
   // Non-empty while a search is in flight; filters progress events and stale responses
   const activeSearchIdRef = useRef('')
+
+  useEffect(() => {
+    if (!open || !prefillQuery) return
+    patch({ query: prefillQuery, isRegex: false, caseSensitive: false })
+    onConsumePrefill?.()
+  }, [open, prefillQuery, patch, onConsumePrefill])
 
   useEffect(() => {
     if (!open) return
@@ -237,6 +253,9 @@ export function GlobalSearchDrawer({
 
   const runSearch = async (): Promise<void> => {
     if (!canSubmit || activeSearchIdRef.current) return
+    if (parsedQuery.query || parsedQuery.excludeTerms.length > 0) {
+      onRecordRecentSearch({ query, isRegex, caseSensitive })
+    }
     const searchId = crypto.randomUUID()
     activeSearchIdRef.current = searchId
     const submitted: GlobalSearchOpenFileOptions = {
@@ -251,10 +270,12 @@ export function GlobalSearchDrawer({
     patch({ activeFileFilter: null })
 
     try {
+      const { query: primary, extraTerms, excludeTerms } = buildRemoteSearchTerms(query, isRegex)
       const res = await window.viewLog.globalSearch({
         searchId,
-        query: parsedQuery.query,
-        excludeTerms: parsedQuery.excludeTerms.length > 0 ? parsedQuery.excludeTerms : undefined,
+        query: primary,
+        extraTerms,
+        excludeTerms,
         isRegex,
         caseSensitive,
         levels: selectedLevels.length > 0 ? selectedLevels : undefined,
@@ -309,7 +330,8 @@ export function GlobalSearchDrawer({
 
   const highlightRegex = useMemo(() => {
     if (!submittedSearch) return null
-    return compileHighlightRegex(parseSearchQuery(submittedSearch.query, submittedSearch.isRegex).query, {
+    const parsed = parseSearchQuery(submittedSearch.query, submittedSearch.isRegex)
+    return compileHighlightRegex(submittedSearch.isRegex ? parsed.query : parsed.positiveTerms, {
       isRegex: submittedSearch.isRegex,
       caseSensitive: submittedSearch.caseSensitive
     })
@@ -371,13 +393,8 @@ export function GlobalSearchDrawer({
           entry={entry}
           highlightRegex={highlightRegex}
           globalExpandStacks={allStacksExpanded}
-          syntaxHighlight={syntaxHighlight}
           showSourceBadge={true}
-          canOpenInIde={canOpenInIde}
-          preferredIdeLabel={preferredIdeLabel}
-          onOpenCodeLocation={onOpenCodeLocation}
           onOpenSourceFile={handleOpenSourceFileRow}
-          onCrossFileTrace={onCrossFileTrace}
           onViewContext={canContext ? handleViewContextRow : undefined}
         />
       )
@@ -386,12 +403,7 @@ export function GlobalSearchDrawer({
       sampledTailSet,
       highlightRegex,
       allStacksExpanded,
-      syntaxHighlight,
-      canOpenInIde,
-      preferredIdeLabel,
-      onOpenCodeLocation,
       handleOpenSourceFileRow,
-      onCrossFileTrace,
       handleViewContextRow
     ]
   )
@@ -458,7 +470,7 @@ export function GlobalSearchDrawer({
             inputRef={inputRef}
             inputTestId="global-search-input"
             formClassName="relative flex min-w-[240px] flex-1 items-center"
-            inputClassName="h-8 pl-8 pr-[126px]"
+            fieldHeightClass="h-8"
             controlHeightClass="h-6"
             query={query}
             placeholder={t('globalSearch.placeholder')}
@@ -474,6 +486,14 @@ export function GlobalSearchDrawer({
             onToggleCaseSensitive={() => patch((s) => ({ caseSensitive: !s.caseSensitive }))}
             onToggleRegex={() => patch((s) => ({ isRegex: !s.isRegex }))}
             onSubmit={() => void runSearch()}
+            savedSearches={savedSearches}
+            recentSearches={recentSearches}
+            onSavedSearchesChange={onSavedSearchesChange}
+            onRecentSearchesChange={onRecentSearchesChange}
+            // Global search scans many files, so a picked search is only filled in; Enter runs it
+            onApplySavedSearch={(item) =>
+              patch({ query: item.query, isRegex: item.isRegex, caseSensitive: item.caseSensitive })
+            }
             action={
               searching ? (
                 <button

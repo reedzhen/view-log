@@ -1,4 +1,6 @@
 import { pickLocaleText } from '../../shared/locale'
+import { getEntryRawText } from '../../shared/logEntry'
+import { matchesAllTerms, matchesExcludeTerms, pickPrimarySearchTerm } from '../../shared/searchQuery'
 import type {
   AnalyzeFileRequest,
   ChunkRequest,
@@ -27,12 +29,151 @@ import {
   matchesGlobalSearchDir
 } from '../../shared/utils'
 import { analyzeLogEntries } from '../parser/issueAnalyzer'
-import { isLogHeaderStart } from '../parser/logParser'
+import { isLogHeaderStart, LEVEL_TOKEN_GROUPS, parseRawText } from '../parser/logParser'
 import { LogFileAccessError } from '../ssh/shell'
 import { RemoteExecTimeoutError } from '../ssh/sshManager'
 
 export const DEFAULT_CHUNK_BYTES = 256 * 1024
 export const DEFAULT_MAX_MATCHES = 200
+const MAX_EXTRA_AND_TERMS = 5
+
+/**
+ * Normalize `query` + `extraTerms` into a single selective primary scan pattern and remaining literal AND terms.
+ * Single source of truth shared by LocalLogSource, SSHLogSource, and runGlobalSearch.
+ */
+export function resolveSearchTerms(
+  req: Pick<SearchRequest, 'query' | 'extraTerms' | 'isRegex'>
+): { query: string; extraTerms: string[] } {
+  const rawQuery = req.query.trim()
+  if (req.isRegex) {
+    return { query: rawQuery, extraTerms: [] }
+  }
+  const rawExtra = (req.extraTerms ?? [])
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .slice(0, MAX_EXTRA_AND_TERMS)
+  if (rawExtra.length === 0) {
+    return { query: rawQuery, extraTerms: [] }
+  }
+  const { primary, extra } = pickPrimarySearchTerm([rawQuery, ...rawExtra])
+  return { query: primary, extraTerms: extra }
+}
+
+/**
+ * Append line numbers of `stackLines` matching any of `extraTerms` into `entry.matchedLines`
+ * so multi-term AND hits inside a stack auto-expand and highlight just like primary-term hits.
+ */
+export function recordExtraMatchedLines(
+  entry: LogEntry,
+  extraTerms: readonly string[],
+  caseSensitive: boolean
+): void {
+  const stack = entry.stackLines
+  if (!stack || stack.length === 0 || extraTerms.length === 0 || entry.isJson || entry.endLine <= entry.startLine) return
+  const needles = caseSensitive ? extraTerms : extraTerms.map((t) => t.toLowerCase())
+  const baseLine = entry.endLine - stack.length + 1
+  let set: Set<number> | null = null
+  for (let i = 0; i < stack.length; i++) {
+    const hay = caseSensitive ? stack[i] : stack[i].toLowerCase()
+    if (needles.some((n) => hay.includes(n))) {
+      if (!set) set = new Set(entry.matchedLines ?? [])
+      set.add(baseLine + i)
+    }
+  }
+  if (set) {
+    entry.matchedLines = Array.from(set).sort((a, b) => a - b)
+  }
+}
+/** Shared post-filter check for LocalLogSource and SSHLogSource (level, extra AND terms + stack highlights, excludes). */
+export function matchesSearchEntryFilters(
+  entry: LogEntry,
+  opts: {
+    allowedLevels: ReadonlySet<LogLevel> | null
+    extraTerms: readonly string[]
+    excludeTerms: readonly string[]
+    caseSensitive: boolean
+  }
+): boolean {
+  if (opts.allowedLevels && !opts.allowedLevels.has(entry.level)) return false
+  if (opts.extraTerms.length === 0 && opts.excludeTerms.length === 0) return true
+  const rawText = getEntryRawText(entry)
+  if (opts.extraTerms.length > 0) {
+    if (!matchesAllTerms(rawText, opts.extraTerms, opts.caseSensitive)) return false
+    recordExtraMatchedLines(entry, opts.extraTerms, opts.caseSensitive)
+  }
+  if (
+    opts.excludeTerms.length > 0 &&
+    matchesExcludeTerms(rawText, opts.excludeTerms, opts.caseSensitive)
+  ) {
+    return false
+  }
+  return true
+}
+
+/** Shared tail-line flusher for LocalLogSource and SSHLogSource (splits complete lines, force-flushes >2MB lines). */
+export function flushTailPendingLines(
+  pending: string,
+  file: string,
+  startLine: number
+): { nextPending: string; nextLineNo: number; entries: LogEntry[]; flushed: boolean } {
+  const lastNl = pending.lastIndexOf('\n')
+  if (lastNl !== -1) {
+    const complete = pending.slice(0, lastNl + 1)
+    return {
+      nextPending: pending.slice(lastNl + 1),
+      nextLineNo: startLine + countNewlinesInString(complete),
+      entries: parseRawText(complete, file, startLine),
+      flushed: true
+    }
+  }
+  if (pending.length > MAX_TAIL_PENDING_BYTES) {
+    return {
+      nextPending: '',
+      nextLineNo: startLine + 1,
+      entries: parseRawText(pending, file, startLine),
+      flushed: true
+    }
+  }
+  return { nextPending: pending, nextLineNo: startLine, entries: [], flushed: false }
+}
+
+/** Shared chunk boundary trimmer and line-number resolver for LocalLogSource and SSHLogSource. */
+export function finalizeChunkResponse(opts: {
+  file: string
+  payloadBuf: Buffer
+  startOffset: number
+  totalSize: number
+  landedOnBoundary: boolean
+  linesBefore: number
+  knownEndLine?: number
+}): ChunkResponse {
+  const { file, payloadBuf, startOffset, totalSize, landedOnBoundary, linesBefore, knownEndLine } = opts
+  const trimmed =
+    startOffset > 0
+      ? trimLeadingPartialLineFromBuffer(payloadBuf, startOffset, landedOnBoundary)
+      : { text: payloadBuf.toString('utf8'), startOffset: 0, droppedLeadingLine: false }
+
+  const endsWithNewline = payloadBuf.length > 0 && payloadBuf[payloadBuf.length - 1] === 0x0a
+  let startLine: number
+  if (startOffset === 0) {
+    startLine = 1
+  } else if (linesBefore < 0 && knownEndLine && knownEndLine > 1 && endsWithNewline) {
+    startLine = Math.max(1, knownEndLine - countNewlinesInString(trimmed.text))
+  } else {
+    startLine = (Number.isFinite(linesBefore) && linesBefore >= 0 ? linesBefore : 0) + 1
+    if (trimmed.droppedLeadingLine) startLine += 1
+  }
+
+  const endOffset = Math.min(totalSize, startOffset + payloadBuf.length)
+  return {
+    entries: parseRawText(trimmed.text, file, startLine),
+    startOffset: trimmed.startOffset,
+    endOffset,
+    hasMoreBefore: trimmed.startOffset > 0,
+    startLine
+  }
+}
+
 export const MAX_TAIL_PENDING_BYTES = 2 * 1024 * 1024
 
 /** Tail window when sampling oversized files; bounds remote IO on multi-GB logs. */
@@ -85,14 +226,12 @@ export interface LogSource {
   close(): void
 }
 
-export function emptyChunk(offset: number, totalSize: number): ChunkResponse {
+export function emptyChunk(offset = 0): ChunkResponse {
   return {
     entries: [],
     startOffset: offset,
     endOffset: offset,
-    totalSize,
     hasMoreBefore: offset > 0,
-    hasMoreAfter: offset < totalSize,
     startLine: 1
   }
 }
@@ -111,63 +250,25 @@ export function assertTailNotGzip(filePath: string): void {
 export function buildLevelPattern(levels: LogLevel[]): string {
   const parts: string[] = []
   for (const level of levels) {
-    switch (level) {
-      case 'ERRO':
-        parts.push('(\\[|[[:space:]])(ERRO|ERROR|ERR|FATA|FATAL|FTL|CRIT|CRITICAL|PANIC|SEVERE)\\]')
-        parts.push('([[:space:].]|^)(ERROR|FATAL|SEVERE|CRITICAL|PANIC)([[:space:]:-]|$)')
-        parts.push('^(fail|crit):[[:space:]]')
-        parts.push('/(错误|致命|严重|失败|ERROR|ERRO|ERR|FATAL|FTL|CRIT|CRITICAL)([[:space:]]|$)')
-        parts.push('\\](error|erro|fatal|critical|crit|错误|致命|严重)')
-        parts.push(
-          '"(level|lvl|severity|@l)"[[:space:]]*:[[:space:]]*"(ERRO|ERROR|ERR|FATA|FATAL|FTL|CRIT|CRITICAL|PANIC|SEVERE)"'
-        )
-        parts.push(
-          '(^|[[:space:]])(level|lvl|severity|log\\.level)="?(ERRO|ERROR|EROR|ERR|FATA|FATAL|FTL|CRIT|CRITICAL|PANIC|SEVERE)"?([[:space:]]|$)'
-        )
-        parts.push('"[[:space:]]+5[0-9]{2}[[:space:]]+([0-9]+|-)')
-        break
-      case 'WARN':
-        parts.push('(\\[|[[:space:]])(WARN|WARNING|WRN|NOTI|NOTICE)\\]')
-        parts.push('([[:space:].]|^)(WARN|WARNING)([[:space:]:-]|$)')
-        parts.push('^warn:[[:space:]]')
-        parts.push('/(警告|告警|注意|WARN|WARNING|WRN|NOTICE)([[:space:]]|$)')
-        parts.push('\\](warning|warn|wrn|notice|警告|告警)')
-        parts.push('"(level|lvl|severity|@l)"[[:space:]]*:[[:space:]]*"(WARN|WARNING|WRN|NOTI|NOTICE)"')
-        parts.push(
-          '(^|[[:space:]])(level|lvl|severity|log\\.level)="?(WARN|WARNING|WRN|NOTI|NOTICE)"?([[:space:]]|$)'
-        )
-        parts.push('"[[:space:]]+4[0-9]{2}[[:space:]]+([0-9]+|-)')
-        break
-      case 'INFO':
-        parts.push('(\\[|[[:space:]])(INFO|INF)\\]')
-        parts.push('([[:space:].]|^)INFO([[:space:]:-]|$)')
-        parts.push('^info:[[:space:]]')
-        parts.push('/(信息|提示|INFO|INF)([[:space:]]|$)')
-        parts.push('\\](info|inf|信息|提示)')
-        parts.push('"(level|lvl|severity|@l)"[[:space:]]*:[[:space:]]*"(INFO|INF|INFORMATION)"')
-        parts.push(
-          '(^|[[:space:]])(level|lvl|severity|log\\.level)="?(INFO|INF|INFORMATION)"?([[:space:]]|$)'
-        )
-        break
-      case 'DEBU':
-        parts.push('(\\[|[[:space:]])(DEBU|DEBUG|DBG|TRAC|TRACE|TRC)\\]')
-        parts.push('([[:space:].]|^)(DEBUG|TRACE)([[:space:]:-]|$)')
-        parts.push('^(dbug|trce):[[:space:]]')
-        parts.push('/(调试|跟踪|追踪|详细|DEBUG|DEBU|DBG|TRACE|TRC)([[:space:]]|$)')
-        parts.push('\\](debug|debu|dbg|trace|trc|调试|跟踪|追踪)')
-        parts.push(
-          '"(level|lvl|severity|@l)"[[:space:]]*:[[:space:]]*"(DEBU|DEBUG|DBG|TRAC|TRACE|TRC|VERBOSE)"'
-        )
-        parts.push(
-          '(^|[[:space:]])(level|lvl|severity|log\\.level)="?(DEBU|DEBUG|DBG|TRAC|TRACE|TRC|VERBOSE)"?([[:space:]]|$)'
-        )
-        break
-      case 'HTTP':
-        parts.push('"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) ')
-        break
-      default:
-        break
+    if (level === 'HTTP') {
+      parts.push('"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) ')
+      continue
     }
+    const spec = LEVEL_TOKEN_GROUPS[level as keyof typeof LEVEL_TOKEN_GROUPS]
+    if (!spec) continue
+    const ascii = spec.ascii.join('|')
+    const all = [...spec.cjk, ...spec.ascii].join('|')
+    parts.push(
+      `(\\[|[[:space:]])(${ascii})\\]`,
+      `([[:space:].]|^)(${spec.bare.join('|')})([[:space:]:-]|$)`,
+      `^(${spec.dotnet.join('|')}):[[:space:]]`,
+      `/(${all})([[:space:]]|$)`,
+      `\\](${all})`,
+      `"(level|lvl|severity|@l)"[[:space:]]*:[[:space:]]*"(${ascii})"`,
+      `(^|[[:space:]])(level|lvl|severity|log\\.level)="?(${ascii})"?([[:space:]]|$)`
+    )
+    if (level === 'ERRO') parts.push('"[[:space:]]+5[0-9]{2}[[:space:]]+([0-9]+|-)')
+    else if (level === 'WARN') parts.push('"[[:space:]]+4[0-9]{2}[[:space:]]+([0-9]+|-)')
   }
   return parts.join('|')
 }
@@ -195,6 +296,12 @@ export function countNewlinesInString(text: string): number {
     count++
   }
   return count
+}
+
+export function countRawTextLines(text: string): number {
+  if (!text) return 0
+  const newlines = countNewlinesInString(text)
+  return text.charCodeAt(text.length - 1) === 10 ? newlines : newlines + 1
 }
 
 /**
@@ -378,7 +485,7 @@ export async function runGlobalSearch(
 ): Promise<GlobalSearchResponse> {
   const startedAt = Date.now()
   const days: GlobalSearchDays = req.days === 1 || req.days === 3 ? req.days : 7
-  const query = req.query.trim()
+  const { query } = resolveSearchTerms(req)
   const levels = req.levels ?? []
   const hasExcludeTerms = (req.excludeTerms ?? []).some((t) => t.trim())
   const windowGroups = filterDateGroupsByDays(groups, days)

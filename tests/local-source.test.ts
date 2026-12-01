@@ -66,7 +66,6 @@ describe('LocalLogSource end-to-end', () => {
       // Same-day cross-file TraceId lookup
       const traceRes = await source.traceSearch({
         traceId: '11112222333344445555666677770001',
-        date: '2026-11-26',
         files: ['2026-11-26.log', 'error-20261126.log']
       })
       expect(traceRes.entries).toHaveLength(2)
@@ -79,7 +78,8 @@ describe('LocalLogSource end-to-end', () => {
       const ctx = await source.readContext({
         file: 'error-20261126.log',
         line: 10,
-        radius: 5
+        before: 5,
+        after: 5
       })
       expect(ctx.entries.length).toBeGreaterThan(0)
       expect(ctx.focusLine).toBe(10)
@@ -220,7 +220,6 @@ describe('LocalLogSource end-to-end', () => {
 
       const traceRes = await source.traceSearch({
         traceId: 'abc12345def67890',
-        date: '2026-11-27',
         files: ['access-2026-11-27.log', 'service-2026-11-27.log']
       })
       expect(traceRes.entries).toHaveLength(2)
@@ -300,11 +299,86 @@ describe('LocalLogSource end-to-end', () => {
       expect(fastPrev.entries[fastPrev.entries.length - 1].endLine).toBe(tail.startLine - 1)
 
       // 2. Byte-scan readContext matches exact line window near start and end of file
-      const ctxEnd = await source.readContext({ file: '2026-11-27.log', line: 1190, radius: 5 })
+      const ctxEnd = await source.readContext({ file: '2026-11-27.log', line: 1190, before: 5, after: 5 })
       expect(ctxEnd.entries[0].startLine).toBe(1185)
       expect(ctxEnd.entries[ctxEnd.entries.length - 1].startLine).toBe(1195)
-      const ctxStart = await source.readContext({ file: '2026-11-27.log', line: 2, radius: 5 })
+      const ctxStart = await source.readContext({ file: '2026-11-27.log', line: 2, before: 5, after: 5 })
       expect(ctxStart.entries[0].startLine).toBe(1)
+      // Asymmetric window used by "load more" paging; each side is capped
+      const ctxPaged = await source.readContext({ file: '2026-11-27.log', line: 600, before: 120, after: 10 })
+      expect(ctxPaged.startLine).toBe(480)
+      expect(ctxPaged.endLine).toBe(610)
+      const ctxCapped = await source.readContext({ file: '2026-11-27.log', line: 900, before: 9999 })
+      expect(ctxCapped.startLine).toBe(700)
+
+      // Trailing blank lines at the context window edge must not report premature EOF
+      const blankLines = [
+        ...Array.from({ length: 14 }, (_, i) => `2026-11-27T10:00:00Z [INFO] line ${i + 1}`),
+        '', // line 15 (window end for line=10, after=5)
+        '2026-11-27T10:00:01Z [INFO] line 16 after blank'
+      ]
+      fs.writeFileSync(path.join(dir, '2026-11-28.log'), `${blankLines.join('\n')}\n`, 'utf8')
+      const ctxBlankEdge = await source.readContext({
+        file: '2026-11-28.log',
+        line: 10,
+        before: 5,
+        after: 5
+      })
+      expect(ctxBlankEdge.endLine).toBe(15)
+      const ctxRealEof = await source.readContext({
+        file: '2026-11-28.log',
+        line: 12,
+        before: 5,
+        after: 10
+      })
+      expect(ctxRealEof.endLine).toBe(16)
+
+      // Multi-term AND search across header + stack trace records both matched lines
+      fs.writeFileSync(
+        path.join(dir, 'multi-and-2026-11-28.log'),
+        [
+          '2026-11-28T10:00:00.000Z [ERRO] payment timeout orderId=ORD-1',
+          'Stack:',
+          '1. shop/payment.(*Client).Charge',
+          '   /workspace/shop/payment/stripe.go:88',
+          '2026-11-28T10:00:01.000Z [ERRO] payment timeout orderId=ORD-2',
+          'Stack:',
+          '1. shop/payment.(*Client).Charge',
+          '   /workspace/shop/payment/paypal.go:42'
+        ].join('\n') + '\n',
+        'utf8'
+      )
+      const andRes = await source.search({
+        file: 'multi-and-2026-11-28.log',
+        query: 'payment timeout',
+        extraTerms: ['stripe.go']
+      })
+      expect(andRes.entries).toHaveLength(1)
+      expect(andRes.entries[0].message).toContain('ORD-1')
+      expect(andRes.entries[0].matchedLines).toEqual([1, 4])
+
+      // Single-line logfmt with embedded stack must not write invalid line numbers into matchedLines
+      fs.writeFileSync(
+        path.join(dir, 'logfmt-stack-2026-11-28.log'),
+        'time=2026-11-28T10:00:00Z level=error msg="charge failed" stack="at pay.go:10\\nat stripe.go:88\\nat main.go:1"\n',
+        'utf8'
+      )
+      const logfmtAndRes = await source.search({
+        file: 'logfmt-stack-2026-11-28.log',
+        query: 'charge failed',
+        extraTerms: ['stripe.go']
+      })
+      expect(logfmtAndRes.entries).toHaveLength(1)
+      expect(logfmtAndRes.entries[0].matchedLines).toEqual([1])
+
+      // globalSearch with empty query + extraTerms resolves primary term identically to single-file search
+      const groups = await source.listFiles()
+      const globalExtraOnly = await source.globalSearch(
+        { searchId: 'extra-only', query: '', extraTerms: ['stripe.go'], days: 7 },
+        groups,
+        { shouldAbort: () => false, isUserCancelled: () => false, onProgress: () => {} }
+      )
+      expect(globalExtraOnly.totalHits).toBe(2)
 
       // 3. Level-only fast-path search still captures both HTTP 500 and JSON ERRO entries
       const errRes = await source.search({
@@ -352,7 +426,6 @@ describe('LocalLogSource end-to-end', () => {
     const files = Array.from({ length: 12 }, (_, i) => `svc-${i}.log`)
     const res = await runTraceSearch(mockSource, {
       traceId: 'trace-123',
-      date: '2026-11-27',
       files
     })
     expect(res.entries).toHaveLength(12)
@@ -551,16 +624,14 @@ function mkFile(relativePath: string, size: number, date = ymdOffset(0)): LogFil
     directory: '',
     name: relativePath,
     date,
-    dateSource: 'filename',
     category: 'service',
     size,
-    mtimeMs: Date.now(),
     isGzip: relativePath.endsWith('.gz')
   }
 }
 
 function mkGroups(files: LogFileItem[]): DateGroup[] {
-  return [{ date: files[0].date, totalSize: files.reduce((acc, f) => acc + f.size, 0), files }]
+  return [{ date: files[0].date, files }]
 }
 
 function mkEntry(file: string, message: string, timestamp = `${ymdOffset(0)} 10:00:00`, line = 1): LogEntry {
@@ -626,10 +697,10 @@ describe('global search', () => {
     const source = new LocalLogSource(dir)
     const groups = await source.listFiles()
 
-    const withEpoch: DateGroup[] = [...groups, { date: '1970-01-01', totalSize: 10, files: [] }]
+    const withEpoch: DateGroup[] = [...groups, { date: '1970-01-01', files: [] }]
     expect(filterDateGroupsByDays(withEpoch, 7).map((g) => g.date)).toEqual([d0, d2, d6])
     const fixedNow = new Date(2026, 10, 30, 12, 0, 0)
-    const dayGroup = (date: string): DateGroup => ({ date, totalSize: 10, files: [] })
+    const dayGroup = (date: string): DateGroup => ({ date, files: [] })
     expect(filterDateGroupsByDays([dayGroup('2026-11-29')], 1, fixedNow).map((g) => g.date)).toEqual([
       '2026-11-29'
     ])
@@ -851,9 +922,7 @@ describe('global search', () => {
       expect(res.days).toBe(7)
       expect(res.totalHits).toBe(1)
 
-      const internals = sm as unknown as { lastListedFiles: unknown; prefetchedFiles: unknown }
-      internals.lastListedFiles = null
-      internals.prefetchedFiles = null
+      ;(sm as unknown as { fileListCache: unknown }).fileListCache = null
       const pending = sm.globalSearch({ searchId: 'sm-2', query: 'db_timeout', days: 7 })
       sm.cancelGlobalSearch()
       const cancelled = await pending

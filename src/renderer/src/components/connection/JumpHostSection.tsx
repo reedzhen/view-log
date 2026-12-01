@@ -1,7 +1,9 @@
+import { useState } from 'react'
 import { CaretDown, CaretRight, Eye, EyeSlash } from '@phosphor-icons/react'
 import type { AuthType } from '../../../../shared/types'
 import { useI18n } from '../../i18n'
-import { SwitchToggle } from '../SlideOverDrawer'
+import { SegmentedPicker, SwitchToggle } from '../SlideOverDrawer'
+import { COMPACT_MONO_INPUT_CLASS } from './formHelpers'
 
 export interface JumpHostFields {
   jumpEnabled: boolean
@@ -17,9 +19,7 @@ export interface JumpHostFields {
 interface JumpHostSectionProps {
   fields: JumpHostFields
   open: boolean
-  showPassword: boolean
   onToggleOpen: () => void
-  onToggleShowPassword: () => void
   onChange: (patch: Partial<JumpHostFields>) => void
   onBrowseKeyFile: () => void
 }
@@ -27,13 +27,12 @@ interface JumpHostSectionProps {
 export function JumpHostSection({
   fields,
   open,
-  showPassword,
   onToggleOpen,
-  onToggleShowPassword,
   onChange,
   onBrowseKeyFile
 }: JumpHostSectionProps): React.JSX.Element {
   const { t } = useI18n()
+  const [showPassword, setShowPassword] = useState(false)
 
   return (
     <div className="rounded-xl border border-[var(--vl-border)] bg-[var(--vl-elevated)] shadow-[var(--vl-elevated-shadow)]">
@@ -73,49 +72,36 @@ export function JumpHostSection({
               value={fields.jumpHost}
               onChange={(e) => onChange({ jumpEnabled: true, jumpHost: e.target.value })}
               placeholder={t('conn.jumpHostPlaceholder')}
-              className="col-span-6 h-8 rounded-lg border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2.5 font-mono text-xs text-[var(--vl-text)] placeholder:font-sans placeholder:text-[var(--vl-text-dim)] transition focus:border-[var(--vl-accent)] focus:shadow-[0_0_0_3px_var(--vl-focus-ring)] focus:outline-none"
+              className={`col-span-6 ${COMPACT_MONO_INPUT_CLASS}`}
             />
             <input
               type="number"
               value={fields.jumpPort}
               onChange={(e) => onChange({ jumpPort: e.target.value })}
               placeholder="22"
-              className="col-span-2 h-8 rounded-lg border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2 font-mono text-xs text-[var(--vl-text)] transition focus:border-[var(--vl-accent)] focus:shadow-[0_0_0_3px_var(--vl-focus-ring)] focus:outline-none"
+              className={`col-span-2 ${COMPACT_MONO_INPUT_CLASS} px-2`}
             />
             <input
               type="text"
               value={fields.jumpUsername}
               onChange={(e) => onChange({ jumpUsername: e.target.value })}
               placeholder={t('conn.jumpUsernamePlaceholder')}
-              className="col-span-4 h-8 rounded-lg border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2.5 font-mono text-xs text-[var(--vl-text)] placeholder:font-sans placeholder:text-[var(--vl-text-dim)] transition focus:border-[var(--vl-accent)] focus:shadow-[0_0_0_3px_var(--vl-focus-ring)] focus:outline-none"
+              className={`col-span-4 ${COMPACT_MONO_INPUT_CLASS}`}
             />
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="flex shrink-0 gap-0.5 rounded-lg border border-[var(--vl-border)] bg-[var(--vl-surface)] p-0.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => onChange({ jumpAuthType: 'privateKey' })}
-                className={`rounded-md px-2.5 py-0.5 transition ${
-                  fields.jumpAuthType === 'privateKey'
-                    ? 'bg-[var(--vl-elevated)] font-medium text-[var(--vl-text)] shadow-[var(--vl-elevated-shadow)]'
-                    : 'text-[var(--vl-text-muted)] hover:text-[var(--vl-text)]'
-                }`}
-              >
-                {t('conn.jumpAuthKey')}
-              </button>
-              <button
-                type="button"
-                onClick={() => onChange({ jumpAuthType: 'password' })}
-                className={`rounded-md px-2.5 py-0.5 transition ${
-                  fields.jumpAuthType === 'password'
-                    ? 'bg-[var(--vl-elevated)] font-medium text-[var(--vl-text)] shadow-[var(--vl-elevated-shadow)]'
-                    : 'text-[var(--vl-text-muted)] hover:text-[var(--vl-text)]'
-                }`}
-              >
-                {t('conn.jumpAuthPassword')}
-              </button>
-            </div>
+            <SegmentedPicker
+              value={fields.jumpAuthType}
+              elevatedActive
+              className="shrink-0 gap-0.5 text-[11px]"
+              buttonClassName="px-2.5 py-0.5"
+              options={[
+                { id: 'privateKey', label: t('conn.jumpAuthKey') },
+                { id: 'password', label: t('conn.jumpAuthPassword') }
+              ]}
+              onSelect={(jumpAuthType) => onChange({ jumpAuthType })}
+            />
 
             {fields.jumpAuthType === 'privateKey' ? (
               <div className="flex min-w-0 flex-1 gap-1.5">
@@ -124,7 +110,7 @@ export function JumpHostSection({
                   value={fields.jumpPrivateKeyPath}
                   onChange={(e) => onChange({ jumpPrivateKeyPath: e.target.value })}
                   placeholder="~/.ssh/id_ed25519"
-                  className="h-8 min-w-0 flex-1 rounded-lg border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2.5 font-mono text-xs text-[var(--vl-text)] transition focus:border-[var(--vl-accent)] focus:shadow-[0_0_0_3px_var(--vl-focus-ring)] focus:outline-none"
+                  className={`min-w-0 flex-1 ${COMPACT_MONO_INPUT_CLASS}`}
                 />
                 <button
                   type="button"
@@ -145,11 +131,11 @@ export function JumpHostSection({
                       ? t('conn.passwordSavedPlaceholder')
                       : t('conn.jumpPasswordPlaceholder')
                   }
-                  className="h-8 w-full rounded-lg border border-[var(--vl-border)] bg-[var(--vl-bg)] pr-8 pl-2.5 font-mono text-xs text-[var(--vl-text)] placeholder:font-sans placeholder:text-[var(--vl-text-dim)] transition focus:border-[var(--vl-accent)] focus:shadow-[0_0_0_3px_var(--vl-focus-ring)] focus:outline-none"
+                  className={`w-full pr-8 ${COMPACT_MONO_INPUT_CLASS}`}
                 />
                 <button
                   type="button"
-                  onClick={onToggleShowPassword}
+                  onClick={() => setShowPassword((v) => !v)}
                   className="absolute top-1/2 right-2.5 -translate-y-1/2 text-[var(--vl-text-muted)] transition hover:text-[var(--vl-text)]"
                 >
                   {showPassword ? <EyeSlash size={13} /> : <Eye size={13} />}

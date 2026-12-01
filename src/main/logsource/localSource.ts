@@ -18,13 +18,13 @@ import type {
   TraceSearchRequest,
   TraceSearchResponse
 } from '../../shared/types'
+import { MAX_CONTEXT_SIDE_LINES } from '../../shared/types'
 import { pickLocaleText } from '../../shared/locale'
-import { getEntryRawText } from '../../shared/logEntry'
-import { matchesExcludeTerms } from '../../shared/searchQuery'
 import { clampInt, hasCaseFoldableChars } from '../../shared/utils'
 import { groupFilesByDate, isSupportedLogName, type RawFileEntry } from '../parser/files'
 import {
   isLogHeaderStart,
+  LEVEL_TOKEN_GROUPS,
   parseNumberedLines,
   parseRawText,
   type NumberedLine
@@ -32,12 +32,15 @@ import {
 import { resolveSafeLocalPath } from '../ssh/shell'
 import {
   assertTailNotGzip,
-  countNewlinesInString,
+  countRawTextLines,
   DEFAULT_CHUNK_BYTES,
   DEFAULT_MAX_MATCHES,
   emptyChunk,
+  finalizeChunkResponse,
+  flushTailPendingLines,
   GLOBAL_SEARCH_GZIP_DECOMPRESS_LIMIT_BYTES,
-  MAX_TAIL_PENDING_BYTES,
+  matchesSearchEntryFilters,
+  resolveSearchTerms,
   runAnalyzeFile,
   runGlobalSearch,
   runTraceSearch,
@@ -56,8 +59,11 @@ const MAX_BLOCK_LINES = 250
 const LOCAL_GLOBAL_MAX_FILES = 80
 const LOCAL_GLOBAL_TIME_BUDGET_MS = 15_000
 const BINARY_PROBE_BYTES = 4096
-const EXPLICIT_INFO_DEBU_HEAD_RE =
-  /^.{0,45}?(?:\[(?:INFO|INF|DEBU|DEBUG|DBG|TRACE|TRC)\]|\b(?:level|lvl)="?(?:info|inf|debug|debu|dbg|trace|trc)"?\b|"(?:level|lvl|severity|@l)"\s*:\s*"(?:INFO|INF|DEBUG|DEBU|DBG|TRACE|TRC)")/i
+const INFO_DEBU_TOKENS = [...LEVEL_TOKEN_GROUPS.INFO.ascii, ...LEVEL_TOKEN_GROUPS.DEBU.ascii].join('|')
+const EXPLICIT_INFO_DEBU_HEAD_RE = new RegExp(
+  `^.{0,45}?(?:\\[(?:${INFO_DEBU_TOKENS})\\]|\\b(?:level|lvl)="?(?:${INFO_DEBU_TOKENS})"?\\b|"(?:level|lvl|severity|@l)"\\s*:\\s*"(?:${INFO_DEBU_TOKENS})")`,
+  'i'
+)
 
 /**
  * Stream-gunzip a .gz file keeping only the trailing `maxBytes` in memory (prevents OOM on huge archives).
@@ -192,9 +198,11 @@ async function readLineWindowByByteScan(
 
     const outBuf = Buffer.allocUnsafe(readLen)
     const { bytesRead } = await handle.read(outBuf, 0, readLen, startByte)
+    const text = outBuf.subarray(0, bytesRead).toString('utf8')
+    const lineCount = countRawTextLines(text)
     return {
-      text: outBuf.subarray(0, bytesRead).toString('utf8'),
-      totalLinesSeen: Math.max(nlCount, endLine)
+      text,
+      totalLinesSeen: lineCount > 0 ? startLine + lineCount - 1 : nlCount
     }
   } finally {
     await handle.close()
@@ -457,15 +465,13 @@ export class LocalLogSource implements LogSource {
         entries: parseRawText(text, req.file, 1),
         startOffset,
         endOffset: totalSize,
-        totalSize,
         hasMoreBefore: false,
-        hasMoreAfter: false,
         startLine: 1
       }
     }
 
     const { size: totalSize } = await fs.promises.stat(fullPath)
-    if (totalSize === 0) return emptyChunk(0, 0)
+    if (totalSize === 0) return emptyChunk(0)
 
     const startOffset =
       req.fromEnd || req.offset === undefined
@@ -476,48 +482,37 @@ export class LocalLogSource implements LogSource {
         ? totalSize - startOffset
         : Math.min(limitBytes, totalSize - startOffset)
 
-    if (readLen <= 0) return emptyChunk(startOffset, totalSize)
+    if (readLen <= 0) return emptyChunk(startOffset)
 
     const handle = await fs.promises.open(fullPath, 'r')
     try {
       const buf = Buffer.allocUnsafe(readLen)
       const { bytesRead } = await handle.read(buf, 0, readLen, startOffset)
-      if (bytesRead <= 0) return emptyChunk(startOffset, totalSize)
+      if (bytesRead <= 0) return emptyChunk(startOffset)
 
       const rawBuf = buf.subarray(0, bytesRead)
-      let rawText: string
-      let actualStartOffset = startOffset
-      let startLine = 1
+      let landedOnBoundary = true
+      let linesBefore = -1
 
       if (startOffset > 0) {
         if (req.knownEndLine && req.knownEndLine > 1 && rawBuf[rawBuf.length - 1] === 0x0a) {
-          const endsWithNewline = await isPrevByteNewline(handle, startOffset)
-          const trimmed = trimLeadingPartialLineFromBuffer(rawBuf, startOffset, endsWithNewline)
-          rawText = trimmed.text
-          actualStartOffset = trimmed.startOffset
-          startLine = Math.max(1, req.knownEndLine - countNewlinesInString(rawText))
+          landedOnBoundary = await isPrevByteNewline(handle, startOffset)
         } else {
-          const { nlCount, endsWithNewline } = await countNewlinesAndBoundary(handle, startOffset)
-          startLine = nlCount + 1
-          const trimmed = trimLeadingPartialLineFromBuffer(rawBuf, startOffset, endsWithNewline)
-          rawText = trimmed.text
-          actualStartOffset = trimmed.startOffset
-          if (trimmed.droppedLeadingLine) startLine += 1
+          const counted = await countNewlinesAndBoundary(handle, startOffset)
+          linesBefore = counted.nlCount
+          landedOnBoundary = counted.endsWithNewline
         }
-      } else {
-        rawText = rawBuf.toString('utf8')
       }
 
-      const endOffset = Math.min(totalSize, startOffset + bytesRead)
-      return {
-        entries: parseRawText(rawText, req.file, startLine),
-        startOffset: actualStartOffset,
-        endOffset,
+      return finalizeChunkResponse({
+        file: req.file,
+        payloadBuf: rawBuf,
+        startOffset,
         totalSize,
-        hasMoreBefore: actualStartOffset > 0,
-        hasMoreAfter: endOffset < totalSize,
-        startLine
-      }
+        landedOnBoundary,
+        linesBefore,
+        knownEndLine: req.knownEndLine
+      })
     } finally {
       await handle.close()
     }
@@ -525,26 +520,26 @@ export class LocalLogSource implements LogSource {
 
   async readContext(req: ContextRequest): Promise<ContextResponse> {
     const fullPath = this.resolveSafeFilePath(req.file)
-    const radius = clampInt(req.radius, 30, 5, 200)
     const focusLine = Math.max(1, Math.floor(req.line))
-    const startLine = Math.max(1, focusLine - radius)
-    const endLine = focusLine + radius
+    const startLine = Math.max(1, focusLine - clampInt(req.before, 30, 5, MAX_CONTEXT_SIDE_LINES))
+    const endLine = focusLine + clampInt(req.after, 30, 5, MAX_CONTEXT_SIDE_LINES)
 
     let entries: LogEntry[]
-    let totalSeen = endLine
+    let actualEndLine: number
 
     if (!fullPath.toLowerCase().endsWith('.gz')) {
       const { text, totalLinesSeen } = await readLineWindowByByteScan(fullPath, startLine, endLine)
       entries = parseRawText(text, req.file, startLine)
-      totalSeen = totalLinesSeen
+      actualEndLine = Math.min(totalLinesSeen, endLine)
     } else {
       const slice: NumberedLine[] = []
       const res = await forEachFileLine(fullPath, (line, lineNo) => {
         if (lineNo >= startLine && lineNo <= endLine) slice.push({ lineNo, text: line })
         return lineNo > endLine
       })
-      totalSeen = res.lineNo
       entries = parseNumberedLines(slice, req.file)
+      actualEndLine =
+        slice.length > 0 ? slice[slice.length - 1].lineNo : Math.min(res.lineNo, endLine)
     }
 
     const lastEntry = entries[entries.length - 1]
@@ -553,7 +548,7 @@ export class LocalLogSource implements LogSource {
       entries,
       focusLine,
       startLine,
-      endLine: lastEntry ? lastEntry.endLine : Math.min(totalSeen, endLine)
+      endLine: lastEntry ? Math.max(lastEntry.endLine, actualEndLine) : actualEndLine
     }
   }
 
@@ -565,7 +560,7 @@ export class LocalLogSource implements LogSource {
     const startedAt = Date.now()
     const fullPath = this.resolveSafeFilePath(req.file)
     const maxMatches = clampInt(req.maxMatches, DEFAULT_MAX_MATCHES, 1, 1000)
-    const query = req.query.trim()
+    const { query, extraTerms } = resolveSearchTerms(req)
     const levels = req.levels ?? []
     const excludeTerms = (req.excludeTerms ?? []).map((t) => t.trim()).filter(Boolean)
 
@@ -617,12 +612,16 @@ export class LocalLogSource implements LogSource {
 
       const parsed = parseNumberedLines(blockBuffer, req.file)
       blockBuffer.length = 0
+      const cs = Boolean(req.caseSensitive)
       for (const entry of parsed) {
         if (matcher && (!entry.matchedLines || entry.matchedLines.length === 0)) continue
-        if (allowedLevels && !allowedLevels.has(entry.level)) continue
         if (
-          excludeTerms.length > 0 &&
-          matchesExcludeTerms(getEntryRawText(entry), excludeTerms, Boolean(req.caseSensitive))
+          !matchesSearchEntryFilters(entry, {
+            allowedLevels,
+            extraTerms,
+            excludeTerms,
+            caseSensitive: cs
+          })
         ) {
           continue
         }
@@ -701,6 +700,7 @@ export class LocalLogSource implements LogSource {
           {
             file: file.relativePath,
             query: req.query,
+            extraTerms: req.extraTerms,
             excludeTerms: req.excludeTerms,
             isRegex: req.isRegex,
             caseSensitive: req.caseSensitive,
@@ -773,19 +773,10 @@ export class LocalLogSource implements LogSource {
             if (bytesRead <= 0) return
             lastPos += bytesRead
             pending += decoder.write(buf.subarray(0, bytesRead))
-            const lastNl = pending.lastIndexOf('\n')
-            if (lastNl !== -1) {
-              const complete = pending.slice(0, lastNl + 1)
-              pending = pending.slice(lastNl + 1)
-              const entries = parseRawText(complete, file, nextLineNo)
-              nextLineNo += countNewlinesInString(complete)
-              if (entries.length > 0) callbacks.onEntries(entries)
-            } else if (pending.length > MAX_TAIL_PENDING_BYTES) {
-              const entries = parseRawText(pending, file, nextLineNo)
-              pending = ''
-              nextLineNo += 1
-              if (entries.length > 0) callbacks.onEntries(entries)
-            }
+            const flushed = flushTailPendingLines(pending, file, nextLineNo)
+            pending = flushed.nextPending
+            nextLineNo = flushed.nextLineNo
+            if (flushed.entries.length > 0) callbacks.onEntries(flushed.entries)
           } finally {
             await handle.close()
           }

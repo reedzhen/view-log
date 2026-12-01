@@ -4,6 +4,7 @@ import type { IdeType } from '../../../../shared/types'
 import { useI18n } from '../../i18n'
 import { IDE_DESCRIPTORS } from '../../utils/constants'
 import { IdeIcon } from '../IdeIcon'
+import { COMPACT_MONO_INPUT_CLASS } from './formHelpers'
 
 interface IdeMappingSectionProps {
   sectionRef: RefObject<HTMLDivElement | null>
@@ -76,7 +77,7 @@ export function IdeMappingSection({
               value={localProjectDir}
               onChange={(e) => onChangeProjectDir(e.target.value)}
               placeholder={t('conn.localProjectPlaceholder')}
-              className="h-8 min-w-0 flex-1 rounded-lg border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2.5 font-mono text-xs text-[var(--vl-text)] placeholder:font-sans placeholder:text-[var(--vl-text-dim)] transition focus:border-[var(--vl-accent)] focus:shadow-[0_0_0_3px_var(--vl-focus-ring)] focus:outline-none"
+              className={`min-w-0 flex-1 ${COMPACT_MONO_INPUT_CLASS}`}
             />
             <button
               type="button"
@@ -119,7 +120,7 @@ export function IdeMappingSection({
                 value={customIdeUrl}
                 onChange={(e) => onChangeCustomIdeUrl(e.target.value)}
                 placeholder={t('conn.customIdePlaceholder')}
-                className="h-8 w-full rounded-lg border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2.5 font-mono text-[11px] text-[var(--vl-text)] placeholder:font-sans placeholder:text-[var(--vl-text-dim)] transition focus:border-[var(--vl-accent)] focus:shadow-[0_0_0_3px_var(--vl-focus-ring)] focus:outline-none"
+                className={`w-full text-[11px] ${COMPACT_MONO_INPUT_CLASS}`}
               />
               <p className="text-[10px] text-[var(--vl-text-dim)]">
                 {t('conn.customIdeVarsPrefix')}

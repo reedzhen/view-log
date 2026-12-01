@@ -1,6 +1,6 @@
 import type { ThemeId, ThemeMode } from '../../../shared/types'
 
-export interface ThemeOption {
+interface ThemeOption {
   id: ThemeId
   name: string
   darkBg: string
@@ -120,8 +120,8 @@ const LEGACY_THEME_MAP: Record<string, ThemeId> = {
   sage: 'material'
 }
 
-export const DEFAULT_THEME_ID: ThemeId = 'linear'
-export const DEFAULT_THEME_MODE: ThemeMode = 'dark'
+const DEFAULT_THEME_ID: ThemeId = 'linear'
+const DEFAULT_THEME_MODE: ThemeMode = 'dark'
 
 export function getThemeOption(id: string | null): ThemeOption {
   const mapped = id && LEGACY_THEME_MAP[id] ? LEGACY_THEME_MAP[id] : id

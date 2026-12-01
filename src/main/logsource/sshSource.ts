@@ -16,9 +16,9 @@ import type {
   TraceSearchRequest,
   TraceSearchResponse
 } from '../../shared/types'
+import { MAX_CONTEXT_SIDE_LINES } from '../../shared/types'
 import { pickLocaleText } from '../../shared/locale'
-import { getEntryRawText, isErrorFileName } from '../../shared/logEntry'
-import { matchesExcludeTerms } from '../../shared/searchQuery'
+import { isErrorFileName } from '../../shared/logEntry'
 import { clampInt, hasCaseFoldableChars } from '../../shared/utils'
 import { groupFilesByDate, isSupportedLogName, type RawFileEntry } from '../parser/files'
 import { parseGrepContextOutput, parseRawText } from '../parser/logParser'
@@ -32,12 +32,15 @@ import { RemoteExecTimeoutError, type SSHConnection } from '../ssh/sshManager'
 import {
   assertTailNotGzip,
   buildLevelPattern,
-  countNewlinesInString,
+  countRawTextLines,
   DEFAULT_CHUNK_BYTES,
   DEFAULT_MAX_MATCHES,
   emptyChunk,
+  finalizeChunkResponse,
+  flushTailPendingLines,
   GLOBAL_SEARCH_GZIP_DECOMPRESS_LIMIT_BYTES,
-  MAX_TAIL_PENDING_BYTES,
+  matchesSearchEntryFilters,
+  resolveSearchTerms,
   runAnalyzeFile,
   runGlobalSearch,
   runTraceSearch,
@@ -103,6 +106,11 @@ function buildRemotePatternFlags(
   return { flags, useCLocale }
 }
 
+/** Single source of truth for remote shell directory-containment check (prevents symlink escape). */
+function buildRemoteContainmentClause(baseVar: string, dirVar: string, onEscape: string): string {
+  return `[ "$${baseVar}" = "/" ] || case "$${dirVar}/" in "$${baseVar}/"*) ;; *) ${onEscape} ;; esac`
+}
+
 function buildRemoteFileGuard(quotedBase: string, quotedFile: string): string {
   return [
     `BASE=${quotedBase}; F=${quotedFile}`,
@@ -112,8 +120,41 @@ function buildRemoteFileGuard(quotedBase: string, quotedFile: string): string {
     `BASE_P=$(cd -P -- "$BASE" 2>/dev/null && pwd -P)`,
     `DIR_P=$(cd -P -- "$(dirname -- "$F")" 2>/dev/null && pwd -P)`,
     `[ -n "$BASE_P" ] && [ -n "$DIR_P" ] || { echo "__VIEWLOG_NO_PERM__" >&2; exit 3; }`,
-    `[ "$BASE_P" = "/" ] || case "$DIR_P/" in "$BASE_P/"*) ;; *) echo "__VIEWLOG_SYMLINK__" >&2; exit 4 ;; esac`
+    buildRemoteContainmentClause('BASE_P', 'DIR_P', 'echo "__VIEWLOG_SYMLINK__" >&2; exit 4')
   ].join('\n')
+}
+
+function buildRemoteGrepStage(
+  caps: RemoteCapabilities,
+  useRg: boolean,
+  opts: {
+    extraFlags: readonly string[]
+    exprArgs: string
+    useCLocale?: boolean
+    timeoutSec?: number
+  }
+): string {
+  const locale = opts.useCLocale ? 'LC_ALL=C ' : ''
+  const timeout = opts.timeoutSec ? `timeout ${opts.timeoutSec} ` : ''
+  const bin = useRg ? 'rg --color=never -j 1 -a' : 'grep -a'
+  const flagPart = opts.extraFlags.length > 0 ? ` ${opts.extraFlags.join(' ')}` : ''
+  return `${locale}${timeout}${caps.lowPrioPrefix}${bin}${flagPart} ${opts.exprArgs}`
+}
+
+function wrapJsonlShellBranch(jsonlCmd: string, normalCmd: string): string {
+  return [
+    `if [ "$(head -c 1 "$F" 2>/dev/null)" = "{" ] && [ "$(tail -n 1 "$F" 2>/dev/null | head -c 1)" = "{" ]; then`,
+    `  ${jsonlCmd}`,
+    `else`,
+    `  ${normalCmd}`,
+    `fi`
+  ].join('\n')
+}
+
+function throwIfRemoteTimeout(enabled: boolean, exitCode: number): void {
+  if (enabled && (exitCode === 124 || exitCode === 143)) {
+    throw new RemoteExecTimeoutError(GLOBAL_PER_FILE_TIMEOUT_SEC)
+  }
 }
 
 function assertRemoteFileExecOk(
@@ -305,9 +346,7 @@ export class SSHLogSource implements LogSource {
         entries: parseRawText(trimmed.text, req.file, 1),
         startOffset: 0,
         endOffset: len,
-        totalSize: len,
         hasMoreBefore: false,
-        hasMoreAfter: false,
         startLine: 1
       }
     }
@@ -368,53 +407,26 @@ export class SSHLogSource implements LogSource {
     const landedOnBoundary = Number(metaParts[3]) === 1
     const payloadBuf = outBuf.subarray(headerEnd + 1)
 
-    if (totalSize === 0) return emptyChunk(0, 0)
+    if (totalSize === 0) return emptyChunk(0)
 
-    const trimmed = trimLeadingPartialLineFromBuffer(payloadBuf, startOffset, landedOnBoundary)
-    const rawText = trimmed.text
-    const actualStartOffset = trimmed.startOffset
-    const payloadEndsWithNewline =
-      payloadBuf.length > 0 && payloadBuf[payloadBuf.length - 1] === 0x0a
-
-    let startLine: number
-    if (startOffset === 0) {
-      startLine = 1
-    } else if (
-      linesBefore < 0 &&
-      req.knownEndLine &&
-      req.knownEndLine > 1 &&
-      payloadEndsWithNewline
-    ) {
-      startLine = Math.max(1, req.knownEndLine - countNewlinesInString(rawText))
-    } else {
-      startLine = (Number.isFinite(linesBefore) && linesBefore >= 0 ? linesBefore : 0) + 1
-      if (trimmed.droppedLeadingLine) {
-        startLine += 1
-      }
-    }
-
-    const endOffset = Math.min(totalSize, startOffset + payloadBuf.length)
-    const entries = parseRawText(rawText, req.file, startLine)
-
-    return {
-      entries,
-      startOffset: actualStartOffset,
-      endOffset,
+    return finalizeChunkResponse({
+      file: req.file,
+      payloadBuf,
+      startOffset,
       totalSize,
-      hasMoreBefore: actualStartOffset > 0,
-      hasMoreAfter: endOffset < totalSize,
-      startLine
-    }
+      landedOnBoundary,
+      linesBefore,
+      knownEndLine: req.knownEndLine
+    })
   }
 
   async readContext(req: ContextRequest): Promise<ContextResponse> {
     const caps = await this.getRemoteCapabilities()
     const remotePath = resolveSafeRemotePath(this.baseDir, req.file)
     const fileGuard = buildRemoteFileGuard(shellQuote(this.baseDir), shellQuote(remotePath))
-    const radius = clampInt(req.radius, 30, 5, 200)
     const focusLine = Math.max(1, Math.floor(req.line))
-    const startLine = Math.max(1, focusLine - radius)
-    const endLine = focusLine + radius
+    const startLine = Math.max(1, focusLine - clampInt(req.before, 30, 5, MAX_CONTEXT_SIDE_LINES))
+    const endLine = focusLine + clampInt(req.after, 30, 5, MAX_CONTEXT_SIDE_LINES)
 
     // Append `${endLine}q` so `sed` exits immediately after the target slice instead of scanning to EOF
     const sedExpr = `'${startLine},${endLine}p;${endLine}q'`
@@ -425,13 +437,15 @@ export class SSHLogSource implements LogSource {
     const res = await this.conn.exec(`${fileGuard}\n${bodyCmd}`, 15000, undefined, { slot: 'context' })
     assertRemoteFileExecOk(res, remotePath)
     const entries = parseRawText(res.stdout, req.file, startLine)
+    const rawLineCount = countRawTextLines(res.stdout)
+    const actualEndLine = rawLineCount > 0 ? startLine + rawLineCount - 1 : Math.max(0, startLine - 1)
     const lastEntry = entries[entries.length - 1]
     return {
       file: req.file,
       entries,
       focusLine,
       startLine,
-      endLine: lastEntry ? lastEntry.endLine : endLine
+      endLine: lastEntry ? Math.max(lastEntry.endLine, actualEndLine) : actualEndLine
     }
   }
 
@@ -450,7 +464,8 @@ export class SSHLogSource implements LogSource {
     const remotePath = resolveSafeRemotePath(this.baseDir, req.file)
     const fileGuard = buildRemoteFileGuard(shellQuote(this.baseDir), shellQuote(remotePath))
     const maxMatches = clampInt(req.maxMatches, DEFAULT_MAX_MATCHES, 1, 1000)
-    const query = req.query.trim()
+    const { query, extraTerms } = resolveSearchTerms(req)
+    const hasExtraTerms = extraTerms.length > 0
     const levels = req.levels ?? []
     const excludeTerms = (req.excludeTerms ?? []).map((t) => t.trim()).filter(Boolean)
     const hasExcludeTerms = excludeTerms.length > 0
@@ -484,7 +499,7 @@ export class SSHLogSource implements LogSource {
     const isLevelOnly = !query && levels.length > 0
     const isExcludeOnly = !query && levels.length === 0 && hasExcludeTerms
     const isCombinedLevelSearch = Boolean(query && levels.length > 0)
-    const needsPostFilter = isCombinedLevelSearch || hasExcludeTerms
+    const needsPostFilter = isCombinedLevelSearch || hasExcludeTerms || hasExtraTerms
     const isErrorFile = isErrorFileName(req.file)
     if (isExcludeOnly) {
       pattern = '.'
@@ -561,20 +576,36 @@ export class SSHLogSource implements LogSource {
       isCombinedLevelSearch && !(isErrorFile && levels.includes('ERRO'))
         ? buildLevelPattern(levels)
         : ''
-    const excludeCaseFlag = req.caseSensitive ? '' : ' -i'
     const excludeExprArgs = excludeTerms.map((term) => `-e ${shellQuote(term)}`).join(' ')
     let jsonlPipe = ''
-    if (!isTailSample && (hasExcludeTerms || levelPipePattern)) {
+    if (!isTailSample && (hasExtraTerms || hasExcludeTerms || levelPipePattern)) {
+      const hasAfterExtra = hasExcludeTerms || Boolean(levelPipePattern)
+      for (let i = 0; i < extraTerms.length; i++) {
+        const term = extraTerms[i]
+        const isLast = !hasAfterExtra && i === extraTerms.length - 1
+        // Stage 1 emits `<lineNo>:<json>` via `-n`; numeric or colon-prefixed terms would otherwise
+        // match the line-number prefix and prematurely trip `-m` before scanning real hits.
+        const needsLineAnchor = /^\d+$|^\d*:/.test(term)
+        const pipePattern = needsLineAnchor
+          ? `^[0-9]+:.*${term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`
+          : term
+        const { flags: termFlags, useCLocale: termCLocale } = buildRemotePatternFlags(pipePattern, {
+          isRegex: needsLineAnchor,
+          caseSensitive: Boolean(req.caseSensitive) || !hasCaseFoldableChars(term),
+          useRg
+        })
+        const stageFlags = isLast ? [...termFlags, '-m', String(maxMatches + 1)] : termFlags
+        jsonlPipe += ` | ${buildRemoteGrepStage(caps, useRg, { extraFlags: stageFlags, exprArgs: `-e ${shellQuote(pipePattern)}`, useCLocale: termCLocale })}`
+      }
       if (hasExcludeTerms) {
-        const capArg = levelPipePattern ? '' : ` -m ${maxMatches + 1}`
-        jsonlPipe += useRg
-          ? ` | ${caps.lowPrioPrefix}rg --color=never -j 1 -a -F -v${excludeCaseFlag}${capArg} ${excludeExprArgs}`
-          : ` | ${caps.lowPrioPrefix}grep -a -F -v${excludeCaseFlag}${capArg} ${excludeExprArgs}`
+        const exFlags = ['-F', '-v']
+        if (!req.caseSensitive) exFlags.push('-i')
+        if (!levelPipePattern) exFlags.push('-m', String(maxMatches + 1))
+        jsonlPipe += ` | ${buildRemoteGrepStage(caps, useRg, { extraFlags: exFlags, exprArgs: excludeExprArgs })}`
       }
       if (levelPipePattern) {
-        jsonlPipe += useRg
-          ? ` | ${caps.lowPrioPrefix}rg --color=never -j 1 -a -i -m ${maxMatches + 1} -e ${shellQuote(levelPipePattern)}`
-          : ` | LC_ALL=C ${caps.lowPrioPrefix}grep -a -E -i -m ${maxMatches + 1} -e ${shellQuote(levelPipePattern)}`
+        const lvlFlags = useRg ? ['-i', '-m', String(maxMatches + 1)] : ['-E', '-i', '-m', String(maxMatches + 1)]
+        jsonlPipe += ` | ${buildRemoteGrepStage(caps, useRg, { extraFlags: lvlFlags, exprArgs: `-e ${shellQuote(levelPipePattern)}`, useCLocale: !useRg })}`
       }
     }
 
@@ -607,15 +638,7 @@ export class SSHLogSource implements LogSource {
               `fi`,
               `printf '${TAIL_META_PREFIX}%s\\t%s\\n' "$SIZE" "$LINES_BEFORE"`
             ]
-        cmd = [
-          fileGuard,
-          ...metaLines,
-          `if [ "$(head -c 1 "$F" 2>/dev/null)" = "{" ] && [ "$(tail -n 1 "$F" 2>/dev/null | head -c 1)" = "{" ]; then`,
-          `  ${jsonlTailCmd}`,
-          `else`,
-          `  ${normalTailCmd}`,
-          `fi`
-        ].join('\n')
+        cmd = [fileGuard, ...metaLines, wrapJsonlShellBranch(jsonlTailCmd, normalTailCmd)].join('\n')
       } else {
         // Single-RTT check: short-circuit on first byte to avoid tail/cut forks on non-JSONL files
         const jsonlSearchCmd = wrapTimeout(
@@ -626,14 +649,7 @@ export class SSHLogSource implements LogSource {
         const normalSearchCmd = wrapTimeout(
           `${runPrefix}${bin} ${flagsStr}${contextPart} -e ${quotedPattern} -- ${fileRef}`
         )
-        cmd = [
-          fileGuard,
-          `if [ "$(head -c 1 "$F" 2>/dev/null)" = "{" ] && [ "$(tail -n 1 "$F" 2>/dev/null | head -c 1)" = "{" ]; then`,
-          `  ${jsonlSearchCmd}`,
-          `else`,
-          `  ${normalSearchCmd}`,
-          `fi`
-        ].join('\n')
+        cmd = `${fileGuard}\n${wrapJsonlShellBranch(jsonlSearchCmd, normalSearchCmd)}`
       }
     }
 
@@ -643,9 +659,7 @@ export class SSHLogSource implements LogSource {
       isGlobal ? GLOBAL_MAX_OUTPUT_BYTES : undefined,
       { slot }
     )
-    if (useOuterTimeout && (res.exitCode === 124 || res.exitCode === 143)) {
-      throw new RemoteExecTimeoutError(GLOBAL_PER_FILE_TIMEOUT_SEC)
-    }
+    throwIfRemoteTimeout(useOuterTimeout, res.exitCode)
     assertRemoteFileExecOk(res, remotePath, { allowExit1: true })
 
     let rawOutput = res.stdout
@@ -678,16 +692,17 @@ export class SSHLogSource implements LogSource {
       }
     }
 
-    let entries = rawEntries
-    if (levels.length > 0) {
-      const allowed = new Set<LogLevel>(levels)
-      entries = entries.filter((e) => allowed.has(e.level))
+    const allowedLevels = levels.length > 0 ? new Set<LogLevel>(levels) : null
+    const filterOpts = {
+      allowedLevels,
+      extraTerms,
+      excludeTerms,
+      caseSensitive: Boolean(req.caseSensitive)
     }
-    if (hasExcludeTerms) {
-      entries = entries.filter(
-        (e) => !matchesExcludeTerms(getEntryRawText(e), excludeTerms, Boolean(req.caseSensitive))
-      )
-    }
+    let entries =
+      allowedLevels || hasExtraTerms || hasExcludeTerms
+        ? rawEntries.filter((e) => matchesSearchEntryFilters(e, filterOpts))
+        : rawEntries
 
     const budgetCapped = Boolean(res.truncated) || (isTailSample && tailWindowClipped)
     const truncated =
@@ -734,13 +749,12 @@ export class SSHLogSource implements LogSource {
       caseSensitive: spec.caseSensitive,
       useRg
     })
-    const bin = useRg ? 'rg' : 'grep'
-    const baseFlags = useRg
-      ? ['--color=never', '-j', '1', '--no-mmap', '-a', '-l', ...flags]
-      : ['-a', '-l', ...flags]
-    const envPrefix = useCLocale ? 'LC_ALL=C ' : ''
-    const timeoutPrefix = caps.hasTimeout ? `timeout ${GLOBAL_PER_FILE_TIMEOUT_SEC} ` : ''
-    const searchCmd = `${envPrefix}${timeoutPrefix}${caps.lowPrioPrefix}${bin} ${baseFlags.join(' ')} -e ${shellQuote(spec.pattern)} -- "$@"`
+    const searchCmd = buildRemoteGrepStage(caps, useRg, {
+      extraFlags: [...(useRg ? ['--no-mmap'] : []), '-l', ...flags],
+      exprArgs: `-e ${shellQuote(spec.pattern)} -- "$@"`,
+      useCLocale,
+      timeoutSec: caps.hasTimeout ? GLOBAL_PER_FILE_TIMEOUT_SEC : undefined
+    })
 
     const cmd = [
       `BASE=${shellQuote(this.baseDir)}`,
@@ -760,12 +774,7 @@ export class SSHLogSource implements LogSource {
       `      printf '__VIEWLOG_SKIP__:%s\\n' "$F" >&2`,
       `      continue`,
       `    fi`,
-      `    if [ "$BASE_P" != "/" ]; then`,
-      `      case "$DIR_P/" in`,
-      `        "$BASE_P/"*) ;;`,
-      `        *) printf '__VIEWLOG_SKIP__:%s\\n' "$F" >&2; continue ;;`,
-      `      esac`,
-      `    fi`,
+      `    ${buildRemoteContainmentClause('BASE_P', 'DIR_P', `printf '__VIEWLOG_SKIP__:%s\\n' "$F" >&2; continue`)}`,
       `    LAST_DIR="$D"`,
       `  fi`,
       `  set -- "$@" "$F"`,
@@ -777,9 +786,7 @@ export class SSHLogSource implements LogSource {
     const res = await this.conn.exec(cmd, GLOBAL_PER_FILE_TIMEOUT_SEC * 1000 + 1000, 512 * 1024, {
       slot: GLOBAL_SLOT
     })
-    if (caps.hasTimeout && (res.exitCode === 124 || res.exitCode === 143)) {
-      throw new RemoteExecTimeoutError(GLOBAL_PER_FILE_TIMEOUT_SEC)
-    }
+    throwIfRemoteTimeout(caps.hasTimeout, res.exitCode)
 
     const skippedPaths = new Set<string>()
     const errLines: string[] = []
@@ -815,7 +822,7 @@ export class SSHLogSource implements LogSource {
     options: GlobalSearchRuntimeOptions
   ): Promise<GlobalSearchResponse> {
     const caps = await this.getRemoteCapabilities()
-    const query = req.query.trim()
+    const { query, extraTerms } = resolveSearchTerms(req)
     const levels = req.levels ?? []
     const prefilter = query
       ? { pattern: query, isRegex: Boolean(req.isRegex), caseSensitive: Boolean(req.caseSensitive) }
@@ -844,7 +851,8 @@ export class SSHLogSource implements LogSource {
         this.searchWithSlot(
           {
             file: file.relativePath,
-            query: req.query,
+            query,
+            extraTerms: extraTerms.length > 0 ? extraTerms : undefined,
             excludeTerms: req.excludeTerms,
             isRegex: req.isRegex,
             caseSensitive: req.caseSensitive,
@@ -909,7 +917,7 @@ export class SSHLogSource implements LogSource {
       'if [ -d "$(dirname -- "$2")" ]; then ',
       '  BP=$(cd -P -- "$1" 2>/dev/null && pwd -P); DP=$(cd -P -- "$(dirname -- "$2")" 2>/dev/null && pwd -P); ',
       '  [ -n "$BP" ] && [ -n "$DP" ] || { echo "Permission denied" >&2; exit 3; }; ',
-      '  [ "$BP" = "/" ] || case "$DP/" in "$BP/"*) ;; *) echo "Remote symlink blocked" >&2; exit 4 ;; esac; ',
+      `  ${buildRemoteContainmentClause('BP', 'DP', 'echo "Remote symlink blocked" >&2; exit 4')}; `,
       'fi; ',
       'if [ -f "$2" ]; then ',
       '  [ -r "$2" ] || { echo "Permission denied: $2" >&2; exit 3; }; ',
@@ -962,24 +970,11 @@ export class SSHLogSource implements LogSource {
         if (!pendingBuffer) return
       }
 
-      const lastNl = pendingBuffer.lastIndexOf('\n')
-      if (lastNl === -1) {
-        if (pendingBuffer.length > MAX_TAIL_PENDING_BYTES) {
-          initialSnapshotTrimmed = true
-          const entries = parseRawText(pendingBuffer, file, seqLine)
-          pendingBuffer = ''
-          seqLine += 1
-          if (entries.length > 0) {
-            callbacks.onEntries(entries)
-          }
-        }
-        return
-      }
-      const completeText = pendingBuffer.slice(0, lastNl + 1)
-      pendingBuffer = pendingBuffer.slice(lastNl + 1)
-      const lineCount = countNewlinesInString(completeText)
-      let entries = parseRawText(completeText, file, seqLine)
-      seqLine += Math.max(0, lineCount)
+      const flushed = flushTailPendingLines(pendingBuffer, file, seqLine)
+      if (!flushed.flushed) return
+      pendingBuffer = flushed.nextPending
+      seqLine = flushed.nextLineNo
+      let entries = flushed.entries
       if (!initialSnapshotTrimmed) {
         initialSnapshotTrimmed = true
         if (skippedBefore) {

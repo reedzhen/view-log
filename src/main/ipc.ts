@@ -130,7 +130,7 @@ export function registerIpcHandlers(
     const status = sessionManager.getStatus()
     const authoritativeDir = status.connected ? status.localProjectDir ?? '' : ''
     const authoritativeCustomUrl = status.connected ? status.customIdeUrl : undefined
-    const effectiveIde = status.preferredIde ?? req.ide ?? 'cursor'
+    const effectiveIde = status.preferredIde ?? 'cursor'
     return openCodeLocationInIde(
       authoritativeDir,
       req.codeLocation,

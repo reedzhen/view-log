@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
 import { Folder, HardDrives, Plus, Trash } from '@phosphor-icons/react'
 import type { ServerProfile } from '../../../../shared/types'
 import { useI18n } from '../../i18n'
+import { ConfirmDeleteButtons, useConfirmDelete } from '../SlideOverDrawer'
 
 interface ProfileListSidebarProps {
   profiles: ServerProfile[]
@@ -19,13 +19,7 @@ export function ProfileListSidebar({
   onDelete
 }: ProfileListSidebarProps): React.JSX.Element {
   const { t } = useI18n()
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
-
-  useEffect(() => {
-    if (!confirmDeleteId) return
-    const timer = window.setTimeout(() => setConfirmDeleteId(null), 3500)
-    return () => window.clearTimeout(timer)
-  }, [confirmDeleteId])
+  const { confirmDeleteId, setConfirmDeleteId } = useConfirmDelete()
 
   return (
     <aside className="flex min-h-0 w-[184px] shrink-0 flex-col border-r border-[var(--vl-border)] bg-[var(--vl-surface)] p-3 sm:w-[224px]">
@@ -92,28 +86,15 @@ export function ProfileListSidebar({
                   </p>
                 </div>
                 {confirming ? (
-                  <div
-                    className="ml-1 flex shrink-0 items-center gap-1"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
+                  <div className="ml-1">
+                    <ConfirmDeleteButtons
+                      compact
+                      onConfirm={() => {
                         setConfirmDeleteId(null)
                         onDelete(p.id)
                       }}
-                      className="rounded-md px-1.5 py-0.5 text-[10px] font-medium text-white transition hover:opacity-90"
-                      style={{ backgroundColor: 'var(--vl-erro)' }}
-                    >
-                      {t('welcome.confirmDelete')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(null)}
-                      className="rounded-md border border-[var(--vl-border)] px-1.5 py-0.5 text-[10px] text-[var(--vl-text-secondary)] hover:bg-[var(--vl-hover)]"
-                    >
-                      {t('welcome.cancelDelete')}
-                    </button>
+                      onCancel={() => setConfirmDeleteId(null)}
+                    />
                   </div>
                 ) : (
                   <button

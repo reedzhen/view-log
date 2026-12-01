@@ -3,13 +3,10 @@ import os from 'os'
 import path from 'path'
 import { describe, expect, it } from 'vitest'
 import { LocalLogSource } from '../src/main/logsource/localSource'
-import {
-  analyzeLogEntries,
-  normalizeHttpPathForCluster,
-  stripHttpQuery
-} from '../src/main/parser/issueAnalyzer'
+import { analyzeLogEntries } from '../src/main/parser/issueAnalyzer'
 import { parseRawText } from '../src/main/parser/logParser'
 import { extractPrimaryCodeLocation } from '../src/shared/codeLocation'
+import { normalizeHttpPathForCluster, stripHttpQuery } from '../src/shared/utils'
 import {
   desensitizeText,
   getClusterMaskedText,
@@ -108,6 +105,12 @@ describe('issue analyzer & desensitizer', () => {
     expect(report.clusters[0].count).toBe(2)
     expect(report.clusters[0].codeLocation).toBe('internal/logic/account/auth.go:193')
     expect(report.clusters[1].affectedCtx).toEqual(['NODE2026000001'])
+
+    // Per-hour occurrence slots drive the mini distribution chart on each card
+    expect(report.clusters[0].hourly).toHaveLength(24)
+    expect(report.clusters[0].hourly[8]).toBe(2)
+    expect(report.clusters[1].hourly[9]).toBe(1)
+    expect(report.clusters[1].hourly.reduce((a, b) => a + b, 0)).toBe(1)
 
     // IPC payload omits precomputed duplicate text blobs
     expect('rawText' in report.clusters[0]).toBe(false)

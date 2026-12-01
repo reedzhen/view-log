@@ -10,6 +10,12 @@ import type {
 import type { MessageKey } from '../../i18n'
 import type { JumpHostFields } from './JumpHostSection'
 
+export const FORM_INPUT_CLASS =
+  'h-[34px] w-full rounded-lg border border-[var(--vl-border)] bg-[var(--vl-elevated)] px-3 text-xs text-[var(--vl-text)] shadow-[var(--vl-elevated-shadow)] placeholder:text-[var(--vl-text-dim)] transition focus:border-[var(--vl-accent)] focus:shadow-[0_0_0_3px_var(--vl-focus-ring)] focus:outline-none'
+export const FORM_MONO_INPUT_CLASS = `${FORM_INPUT_CLASS} font-mono placeholder:font-sans`
+export const COMPACT_MONO_INPUT_CLASS =
+  'h-8 rounded-lg border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2.5 font-mono text-xs text-[var(--vl-text)] placeholder:font-sans placeholder:text-[var(--vl-text-dim)] transition focus:border-[var(--vl-accent)] focus:shadow-[0_0_0_3px_var(--vl-focus-ring)] focus:outline-none'
+
 export interface FormState extends JumpHostFields {
   id?: string
   name: string
@@ -151,6 +157,10 @@ export function buildConnectInputFromForm(
       : form.hasSavedPassword && !form.password,
     trustHostFingerprint: opts?.overrideTrust ?? opts?.trustedFingerprint
   }
+}
+
+export function profileToConnectInput(profile: ServerProfile): ConnectInput {
+  return buildConnectInputFromForm(profileToFormState(profile))
 }
 
 export function buildSaveProfileInputFromForm(form: FormState): ProfileSaveInput {

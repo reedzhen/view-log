@@ -153,8 +153,7 @@ export class SSHConnection {
   private readonly knownHosts: KnownHostsStore
   private readonly activeStreams = new Set<ClientChannel>()
   private readonly slotCancels = new Map<string, (reason?: RemoteCancelReason) => void>()
-  private readonly activeExecCancels = new Set<(reason?: RemoteCancelReason) => void>()
-  private readonly pendingConnectCancels = new Set<() => void>()
+  private readonly activeCancels = new Set<(reason?: RemoteCancelReason) => void>()
   private closeGeneration = 0
   private connectingPromise: Promise<void> | null = null
 
@@ -247,7 +246,7 @@ export class SSHConnection {
       const finishReject = (err: Error): void => {
         if (settled) return
         settled = true
-        this.pendingConnectCancels.delete(abortPending)
+        this.activeCancels.delete(abortPending)
         destroyClient(client)
         reject(err)
       }
@@ -255,12 +254,12 @@ export class SSHConnection {
       const abortPending = (): void => {
         finishReject(new RemoteExecCancelledError('closed'))
       }
-      this.pendingConnectCancels.add(abortPending)
+      this.activeCancels.add(abortPending)
 
       client.on('ready', () => {
         if (settled) return
         settled = true
-        this.pendingConnectCancels.delete(abortPending)
+        this.activeCancels.delete(abortPending)
         resolve(client)
       })
 
@@ -412,84 +411,62 @@ export class SSHConnection {
   ): Promise<ExecResult> {
     const slot = options?.slot
     const keepStdoutBuffer = Boolean(options?.keepStdoutBuffer)
-    let cancelledBeforeExec = false
-    let earlyCancelReason: RemoteCancelReason = 'superseded'
-    const earlyCancel = (reason: RemoteCancelReason = 'superseded'): void => {
-      cancelledBeforeExec = true
-      earlyCancelReason = reason
+    let cancelledReason: RemoteCancelReason | null = null
+    let rejectExec: ((err: Error) => void) | null = null
+    let timer: NodeJS.Timeout | null = null
+    let finished = false
+    let activeStream: ClientChannel | null = null
+
+    const terminateStream = (): void => {
+      destroyChannel(activeStream)
     }
+
+    const cleanup = (): void => {
+      this.activeCancels.delete(cancelExec)
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+      if (activeStream) {
+        this.activeStreams.delete(activeStream)
+      }
+      if (slot && this.slotCancels.get(slot) === cancelExec) {
+        this.slotCancels.delete(slot)
+      }
+    }
+
+    const cancelExec = (reason: RemoteCancelReason = 'superseded'): void => {
+      if (finished) return
+      finished = true
+      cancelledReason = reason
+      cleanup()
+      if (activeStream) {
+        terminateStream()
+      }
+      rejectExec?.(new RemoteExecCancelledError(reason))
+    }
+
+    this.activeCancels.add(cancelExec)
     if (slot) {
       this.cancelSlot(slot, 'superseded')
-      this.slotCancels.set(slot, earlyCancel)
+      this.slotCancels.set(slot, cancelExec)
     }
 
     let client: Client
     try {
       client = await this.ensureConnected()
     } catch (err) {
-      if (slot && this.slotCancels.get(slot) === earlyCancel) {
-        this.slotCancels.delete(slot)
-      }
+      cleanup()
       throw err
     }
 
-    if (cancelledBeforeExec) {
-      if (slot && this.slotCancels.get(slot) === earlyCancel) {
-        this.slotCancels.delete(slot)
-      }
-      throw new RemoteExecCancelledError(earlyCancelReason)
+    if (cancelledReason) {
+      cleanup()
+      throw new RemoteExecCancelledError(cancelledReason)
     }
 
     return new Promise<ExecResult>((resolve, reject) => {
-      let timer: NodeJS.Timeout | null = null
-      let finished = false
-      let activeStream: ClientChannel | null = null
-
-      const terminateStream = (): void => {
-        destroyChannel(activeStream)
-      }
-
-      const cancelExec = (reason: RemoteCancelReason = 'superseded'): void => {
-        if (finished) return
-        finished = true
-        this.activeExecCancels.delete(cancelExec)
-        if (timer) {
-          clearTimeout(timer)
-          timer = null
-        }
-        if (activeStream) {
-          this.activeStreams.delete(activeStream)
-          terminateStream()
-        }
-        if (slot && this.slotCancels.get(slot) === cancelExec) {
-          this.slotCancels.delete(slot)
-        }
-        reject(new RemoteExecCancelledError(reason))
-      }
-
-      this.activeExecCancels.add(cancelExec)
-      if (slot) {
-        if (this.slotCancels.get(slot) !== earlyCancel) {
-          cancelExec('superseded')
-          return
-        }
-        this.slotCancels.set(slot, cancelExec)
-      }
-
-      const cleanup = (): void => {
-        this.activeExecCancels.delete(cancelExec)
-        if (timer) {
-          clearTimeout(timer)
-          timer = null
-        }
-        if (activeStream) {
-          this.activeStreams.delete(activeStream)
-        }
-        if (slot && this.slotCancels.get(slot) === cancelExec) {
-          this.slotCancels.delete(slot)
-        }
-      }
-
+      rejectExec = reject
       client.exec(command, (err, stream) => {
         if (err) {
           if (!finished) {
@@ -597,13 +574,13 @@ export class SSHConnection {
       const cancelPending = (reason: RemoteCancelReason = 'closed'): void => {
         if (aborted) return
         aborted = true
-        this.activeExecCancels.delete(cancelPending)
+        this.activeCancels.delete(cancelPending)
         reject(new RemoteExecCancelledError(reason))
       }
-      this.activeExecCancels.add(cancelPending)
+      this.activeCancels.add(cancelPending)
 
       client.exec(command, (err, stream) => {
-        this.activeExecCancels.delete(cancelPending)
+        this.activeCancels.delete(cancelPending)
         if (err) {
           if (!aborted) reject(err)
           return
@@ -673,30 +650,16 @@ export class SSHConnection {
 
   close(): void {
     this.closeGeneration++
-    for (const abortConnect of Array.from(this.pendingConnectCancels)) {
-      try {
-        abortConnect()
-      } catch {
-        // ignore
-      }
-    }
-    this.pendingConnectCancels.clear()
-    for (const cancel of Array.from(this.slotCancels.values())) {
-      try {
-        cancel('closed')
-      } catch {
-        // ignore
-      }
-    }
+    const cancels = new Set([...this.slotCancels.values(), ...this.activeCancels])
     this.slotCancels.clear()
-    for (const cancel of Array.from(this.activeExecCancels)) {
+    this.activeCancels.clear()
+    for (const cancel of cancels) {
       try {
         cancel('closed')
       } catch {
         // ignore
       }
     }
-    this.activeExecCancels.clear()
     for (const stream of this.activeStreams) {
       destroyChannel(stream)
     }

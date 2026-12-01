@@ -17,23 +17,11 @@ import { buildTimelineStats } from '../src/shared/timeline'
 
 describe('file date extraction and grouping', () => {
   it('extracts YYYY-MM-DD and YYYYMMDD from filenames and falls back to mtime', () => {
-    expect(extractDateFromFilename('2026-11-26.log', 0)).toEqual({
-      date: '2026-11-26',
-      dateSource: 'filename'
-    })
-    expect(extractDateFromFilename('error-20261126.log', 0)).toEqual({
-      date: '2026-11-26',
-      dateSource: 'filename'
-    })
-    expect(extractDateFromFilename('app_2026_11_24.log.gz', 0)).toEqual({
-      date: '2026-11-24',
-      dateSource: 'filename'
-    })
+    expect(extractDateFromFilename('2026-11-26.log', 0)).toBe('2026-11-26')
+    expect(extractDateFromFilename('error-20261126.log', 0)).toBe('2026-11-26')
+    expect(extractDateFromFilename('app_2026_11_24.log.gz', 0)).toBe('2026-11-24')
     const mtime = new Date(2026, 10, 20, 12, 0, 0).getTime()
-    expect(extractDateFromFilename('runtime.log', mtime)).toEqual({
-      date: '2026-11-20',
-      dateSource: 'mtime'
-    })
+    expect(extractDateFromFilename('runtime.log', mtime)).toBe('2026-11-20')
   })
 
   it('groups files by date descending and puts error logs before service logs', () => {
@@ -45,7 +33,6 @@ describe('file date extraction and grouping', () => {
     ])
     expect(groups).toHaveLength(2)
     expect(groups[0].date).toBe('2026-11-26')
-    expect(groups[0].totalSize).toBe(1620)
     expect(groups[0].files.map((f) => f.name)).toEqual([
       'error-20261126.log',
       '2026-11-26.log',
@@ -241,8 +228,6 @@ describe('structured and generic log parser', () => {
       http: {
         statusCode: 200,
         method: 'POST',
-        scheme: 'https',
-        host: 'api.example.com',
         path: '/api/auth/mini-phone-login',
         clientIp: '198.51.100.40',
         bizCode: '1008',
@@ -424,7 +409,6 @@ describe('structured and generic log parser', () => {
       http: {
         statusCode: 200,
         method: 'GET',
-        host: 'api.example.com:443',
         path: '/health',
         clientIp: '10.0.0.8'
       }

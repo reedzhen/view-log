@@ -1,9 +1,16 @@
 import { useCallback, useDeferredValue, useMemo, useRef, useState, type RefObject } from 'react'
 import { getEntryRawText, isValidRegex } from '../../../shared/logEntry'
 import {
+  appendExcludeTerm,
+  appendPositiveTerm,
+  buildRemoteSearchTerms,
+  formatPositiveQuery,
+  matchesAllTerms,
   matchesExcludeTerms,
   parseSearchQuery,
-  removeExcludeTermFromQuery
+  removeExcludeTermFromQuery,
+  type FieldPickMode,
+  type SearchCondition
 } from '../../../shared/searchQuery'
 import { isEntryInTimeRange } from '../../../shared/timeline'
 import {
@@ -20,7 +27,7 @@ import { cleanIpcError } from '../utils/format'
 const CHUNK_SIZE = 256 * 1024
 export const MAX_BROWSE_ENTRIES = 1500
 
-export interface ChunkMeta {
+interface ChunkMeta {
   startOffset: number
   hasMoreBefore: boolean
   startLine: number
@@ -33,6 +40,7 @@ interface UseLogWorkspaceOptions {
   defaultSortOrder: 'asc' | 'desc'
   logListRef: RefObject<VirtualLogListHandle | null>
   setViewError: (msg: string | null) => void
+  onRecordRecentSearch: (cond: SearchCondition) => void
 }
 
 export function useLogWorkspace({
@@ -41,7 +49,8 @@ export function useLogWorkspace({
   tailEntries,
   defaultSortOrder,
   logListRef,
-  setViewError
+  setViewError,
+  onRecordRecentSearch
 }: UseLogWorkspaceOptions) {
   const [chunkMeta, setChunkMeta] = useState<ChunkMeta | null>(null)
   const [browseState, setBrowseState] = useState<{ entries: LogEntry[]; trimmedNewer: boolean }>({
@@ -52,7 +61,7 @@ export function useLogWorkspace({
   const [loadingEarlier, setLoadingEarlier] = useState(false)
 
   const [query, setQuery] = useState('')
-  const [submittedQuery, setSubmittedQuery] = useState('')
+  const [submittedHighlight, setSubmittedHighlight] = useState<string | string[]>('')
   const deferredQuery = useDeferredValue(query)
   const [isRegex, setIsRegex] = useState(false)
   const [caseSensitive, setCaseSensitive] = useState(false)
@@ -88,7 +97,7 @@ export function useLogWorkspace({
       searchReqSeqRef.current++
       setSearching(false)
       setSearchResult(null)
-      setSubmittedQuery('')
+      setSubmittedHighlight('')
       setActiveTimeBucket(null)
       if (clearInputs) {
         setQuery('')
@@ -179,30 +188,35 @@ export function useLogWorkspace({
       const rx = override?.isRegex ?? cur.isRegex
       const cs = override?.caseSensitive ?? cur.caseSensitive
       const order = override?.sortOrder ?? cur.sortOrder
-      const { query: q, excludeTerms: excludes } = parseSearchQuery(rawQ, rx)
+      const { parsed, query: primary, extraTerms, excludeTerms } = buildRemoteSearchTerms(rawQ, rx)
 
       const reqSeq = ++searchReqSeqRef.current
       setActiveTimeBucket(null)
-      if (!q && lvls.length === 0 && excludes.length === 0) {
+      if (!primary && lvls.length === 0 && !excludeTerms) {
         setSearchResult(null)
-        setSubmittedQuery('')
+        setSubmittedHighlight('')
         setSearching(false)
         reloadTailChunkIfEmpty(targetFile)
         return null
       }
-      if (q && rx && !isValidRegex(q)) {
+      if (primary && rx && !isValidRegex(primary)) {
         setSearching(false)
         return null
       }
 
+      if (primary || excludeTerms) {
+        onRecordRecentSearch({ query: rawQ, isRegex: rx, caseSensitive: cs })
+      }
+
       setSearching(true)
       setViewError(null)
-      setSubmittedQuery(q)
+      setSubmittedHighlight(rx ? primary : parsed.positiveTerms)
       try {
         const res = await window.viewLog.searchLogs({
           file: targetFile.relativePath,
-          query: q,
-          excludeTerms: excludes.length > 0 ? excludes : undefined,
+          query: primary,
+          extraTerms,
+          excludeTerms,
           isRegex: rx,
           caseSensitive: cs,
           levels: lvls,
@@ -229,7 +243,7 @@ export function useLogWorkspace({
         if (reqSeq === searchReqSeqRef.current) setSearching(false)
       }
     },
-    [logListRef, reloadTailChunkIfEmpty, setViewError]
+    [logListRef, onRecordRecentSearch, reloadTailChunkIfEmpty, setViewError]
   )
 
   const handleLoadEarlier = useCallback(async (): Promise<void> => {
@@ -344,33 +358,79 @@ export function useLogWorkspace({
     }
   }, [])
 
+  const recordRecentIfValid = useCallback(
+    (rawQuery: string, rx: boolean, cs: boolean): void => {
+      const q = rawQuery.trim()
+      if (!q) return
+      const parsed = parseSearchQuery(q, rx)
+      if (!parsed.query && parsed.excludeTerms.length === 0) return
+      if (rx && !isValidRegex(q)) return
+      onRecordRecentSearch({ query: q, isRegex: rx, caseSensitive: cs })
+    },
+    [onRecordRecentSearch]
+  )
+
   const applyPresetSearch = useCallback(
-    (keyword: string, opts: { caseSensitive: boolean; levels?: LogLevel[] }): void => {
+    (
+      keyword: string,
+      opts: { caseSensitive: boolean; isRegex?: boolean; levels?: LogLevel[] }
+    ): void => {
+      const rx = opts.isRegex ?? false
       setQuery(keyword)
-      setIsRegex(false)
+      setIsRegex(rx)
       setCaseSensitive(opts.caseSensitive)
       if (opts.levels) setSelectedLevels(opts.levels)
       setActiveTimeBucket(null)
       if (!latestRef.current.tailMode) {
         void executeRemoteSearch({
           query: keyword,
-          isRegex: false,
+          isRegex: rx,
           caseSensitive: opts.caseSensitive,
           levels: opts.levels
         })
+      } else {
+        recordRecentIfValid(keyword, rx, opts.caseSensitive)
       }
     },
-    [executeRemoteSearch]
+    [executeRemoteSearch, recordRecentIfValid]
   )
 
-  const handleFilterKeywordInFile = useCallback(
-    (keyword: string) => applyPresetSearch(keyword, { caseSensitive: true }),
+  const handlePickFieldValue = useCallback(
+    (term: string, mode: FieldPickMode = 'replace') => {
+      const cur = latestRef.current
+      if (mode === 'exclude') {
+        applyPresetSearch(appendExcludeTerm(cur.query, cur.isRegex, term), {
+          caseSensitive: cur.caseSensitive
+        })
+      } else if (mode === 'append') {
+        applyPresetSearch(appendPositiveTerm(cur.query, cur.isRegex, term), {
+          caseSensitive: cur.caseSensitive
+        })
+      } else {
+        applyPresetSearch(formatPositiveQuery(term), { caseSensitive: true })
+      }
+    },
     [applyPresetSearch]
   )
 
+  const handleApplySavedSearch = useCallback(
+    (item: SearchCondition) =>
+      applyPresetSearch(item.query, { caseSensitive: item.caseSensitive, isRegex: item.isRegex }),
+    [applyPresetSearch]
+  )
+
+  const handleSubmitSearch = useCallback(() => {
+    const cur = latestRef.current
+    if (cur.tailMode) {
+      recordRecentIfValid(cur.query, cur.isRegex, cur.caseSensitive)
+      return
+    }
+    void executeRemoteSearch()
+  }, [executeRemoteSearch, recordRecentIfValid])
+
   const handleApplyIssueFilter = useCallback(
     (keyword: string, level: LogLevel) =>
-      applyPresetSearch(keyword, { caseSensitive: false, levels: [level] }),
+      applyPresetSearch(formatPositiveQuery(keyword), { caseSensitive: false, levels: [level] }),
     [applyPresetSearch]
   )
 
@@ -441,6 +501,7 @@ export function useLogWorkspace({
     let base: LogEntry[]
     if (tailMode) {
       const q = parsedDeferredQuery.query
+      const positiveTerms = parsedDeferredQuery.positiveTerms
       const excludes = parsedDeferredQuery.excludeTerms
       const levelSet = selectedLevels.length > 0 ? new Set(selectedLevels) : null
       let compiledRx: RegExp | null = null
@@ -452,7 +513,6 @@ export function useLogWorkspace({
           return []
         }
       }
-      const lowerQ = !isRegex && !caseSensitive && q ? q.toLowerCase() : ''
 
       base = tailEntries.filter((entry) => {
         if (levelSet && !levelSet.has(entry.level)) return false
@@ -463,7 +523,7 @@ export function useLogWorkspace({
         }
         if (!q) return true
         if (compiledRx) return compiledRx.test(fullText)
-        return caseSensitive ? fullText.includes(q) : fullText.toLowerCase().includes(lowerQ)
+        return matchesAllTerms(fullText, positiveTerms, caseSensitive)
       })
     } else if (searchResult) {
       base = searchResult.entries
@@ -507,13 +567,18 @@ export function useLogWorkspace({
     sparklineSourceEntries,
     displayedEntries,
     tailInvalidRegex,
-    activeHighlightQuery: tailMode ? parsedDeferredQuery.query : submittedQuery,
+    activeHighlightQuery: tailMode
+      ? isRegex
+        ? parsedDeferredQuery.query
+        : parsedDeferredQuery.positiveTerms
+      : submittedHighlight,
     clearSearch,
     cancelPendingRequests,
     setBrowseEntries,
     resetAllWorkspaceLogs,
     loadFileTailChunk,
     executeRemoteSearch,
+    handleSubmitSearch,
     handleLoadEarlier,
     handleClearSearch,
     handleToggleLevel,
@@ -521,8 +586,9 @@ export function useLogWorkspace({
     handleToggleCaseSensitive,
     handleRemoveExcludeTerm,
     handleToggleSortOrder,
-    handleFilterKeywordInFile,
     handleApplyIssueFilter,
+    handlePickFieldValue,
+    handleApplySavedSearch,
     applySearchForFile,
     handleSelectTimeBucket
   }

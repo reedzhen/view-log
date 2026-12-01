@@ -278,7 +278,8 @@ export async function buildDebugBrief(
       const ctxRes = await fetchContextWithTimeout(provider, {
         file,
         line: sample.startLine,
-        radius: 8
+        before: 8,
+        after: 8
       })
       if (ctxRes && ctxRes.entries.length > 1) {
         contextIncluded = true

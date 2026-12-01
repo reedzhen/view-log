@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   buildIdeUrl,
   openCodeLocationInIde,
-  parseCodeLocation,
   resolveLocalCodeFile,
   toIdeUriPath
 } from '../src/main/ideOpener'
@@ -34,9 +33,32 @@ import {
 } from '../src/shared/sentinel'
 import { enUS } from '../src/renderer/src/i18n/en-US'
 import { zhCN } from '../src/renderer/src/i18n/zh-CN'
-import { findStackLocationSpan } from '../src/shared/codeLocation'
+import { findStackLocationSpan, parseCodeLocation } from '../src/shared/codeLocation'
 import { getActiveLocale, pickLocaleText, setActiveLocale } from '../src/shared/locale'
-import { buildTimelineStats, isEntryInTimeRange } from '../src/shared/timeline'
+import {
+  buildTimelineStats,
+  computeFieldTopN,
+  diffParsedTimestampMs,
+  formatElapsedMs,
+  isEntryInTimeRange,
+  parseEntryTimestampMs
+} from '../src/shared/timeline'
+import {
+  appendExcludeTerm,
+  appendPositiveTerm,
+  fieldSearchTerm,
+  findSavedSearch,
+  formatPositiveQuery,
+  matchesAllTerms,
+  MAX_RECENT_SEARCHES,
+  MAX_SAVED_SEARCHES,
+  parseSearchQuery,
+  pickPrimarySearchTerm,
+  pushRecentSearch,
+  upsertSavedSearch,
+  type SavedSearch,
+  type SearchCondition
+} from '../src/shared/searchQuery'
 import {
   DEFAULT_IDLE_POLICY,
   isCancelledIpcError,
@@ -370,6 +392,176 @@ describe('Feature 2: Timeline Sparkline bucketizer', () => {
 
     const filtered = entries.filter((e) => isEntryInTimeRange(e, spikeBucket))
     expect(filtered.map((e) => e.id)).toEqual(['3', '4'])
+  })
+})
+
+describe('Field distribution, field search and saved searches', () => {
+  it('counts Top-N field values over loaded entries with normalized paths and skips missing fields', () => {
+    const http = (statusCode: number, path: string, clientIp?: string) => ({
+      statusCode,
+      method: 'GET',
+      path,
+      ...(clientIp ? { clientIp } : {})
+    })
+    const entries: LogEntry[] = [
+      mkEntry({ id: '1', http: http(200, '/api/orders/101?x=1', '10.0.0.1'), ctx: 'worker-1' }),
+      mkEntry({ id: '2', http: http(500, '/api/orders/102', '10.0.0.1') }),
+      mkEntry({ id: '3', http: http(500, '/api/cart') }),
+      mkEntry({ id: '4', ctx: 'worker-1' }),
+      mkEntry({ id: '5' })
+    ]
+
+    expect(computeFieldTopN(entries, 'status')).toEqual({
+      withField: 3,
+      items: [
+        { value: '500', count: 2 },
+        { value: '200', count: 1 }
+      ]
+    })
+    expect(computeFieldTopN(entries, 'path').items[0]).toEqual({ value: '/api/orders/:id', count: 2 })
+    expect(computeFieldTopN(entries, 'clientIp').withField).toBe(2)
+    expect(computeFieldTopN(entries, 'ctx')).toEqual({
+      withField: 2,
+      items: [{ value: 'worker-1', count: 2 }]
+    })
+    expect(computeFieldTopN(entries, 'bizCode')).toEqual({ withField: 0, items: [] })
+    expect(computeFieldTopN(entries, 'status', 1).items).toHaveLength(1)
+  })
+
+  it('turns picked values into literal search and exclude terms', () => {
+    expect(fieldSearchTerm('10.0.0.1')).toBe('10.0.0.1')
+    expect(fieldSearchTerm('/api/v2/orders/:id/items/:uuid')).toBe('/api/v2/orders/')
+    expect(fieldSearchTerm('/api/cart')).toBe('/api/cart')
+    expect(fieldSearchTerm('/:id')).toBe('')
+
+    expect(formatPositiveQuery('-1001')).toBe('"-1001"')
+    expect(parseSearchQuery(formatPositiveQuery('-1001'), false)).toEqual({
+      query: '-1001',
+      positiveTerms: ['-1001'],
+      excludeTerms: []
+    })
+    expect(parseSearchQuery(formatPositiveQuery('foo -bar'), false)).toEqual({
+      query: 'foo -bar',
+      positiveTerms: ['foo -bar'],
+      excludeTerms: []
+    })
+    expect(formatPositiveQuery('http-nio-8080')).toBe('http-nio-8080')
+    expect(formatPositiveQuery('order not found')).toBe('"order not found"')
+    expect(formatPositiveQuery('code="500"')).toBe('code="500"')
+    expect(parseSearchQuery(formatPositiveQuery('-"flag"'), false)).toEqual({
+      query: '-flag',
+      positiveTerms: ['-flag'],
+      excludeTerms: []
+    })
+
+    // Multi-term AND parsing, selective primary term pick, and Shift-append helper
+    expect(parseSearchQuery('500 /api/v2/orders/ "upstream error" -health', false)).toEqual({
+      query: '500 /api/v2/orders/ upstream error',
+      positiveTerms: ['500', '/api/v2/orders/', 'upstream error'],
+      excludeTerms: ['health']
+    })
+    expect(pickPrimarySearchTerm(['500', '/api/v2/orders/', '10001'])).toEqual({
+      primary: '/api/v2/orders/',
+      extra: ['500', '10001']
+    })
+    expect(matchesAllTerms('POST /api/v2/orders/ 500 timeout', ['/api/v2/orders/', '500'])).toBe(true)
+    expect(matchesAllTerms('POST /api/v2/orders/ 200 ok', ['/api/v2/orders/', '500'])).toBe(false)
+    expect(appendPositiveTerm('/api/orders/', false, '500')).toBe('/api/orders/ 500')
+    expect(appendPositiveTerm('/api/orders/ 500', false, '500')).toBe('/api/orders/ 500')
+    expect(appendPositiveTerm('/api/orders/', false, 'upstream timeout')).toBe(
+      '/api/orders/ "upstream timeout"'
+    )
+    expect(appendPositiveTerm('a.*b', true, '500')).toBe('500')
+
+    // Multi-term highlight matches every positive term simultaneously
+    const multiRx = compileHighlightRegex(['500', '/api/orders/'], { caseSensitive: false })
+    const segs = splitHighlightWithRegex('POST /api/orders/ status=500', multiRx)
+    expect(segs.filter((s) => s.highlighted).map((s) => s.text)).toEqual(['/api/orders/', '500'])
+
+    // Trace step-duration timestamp parser & concise elapsed formatter
+    const e1 = mkEntry({ id: 't1', timestamp: '2026-11-30 10:00:00.120', displayTime: '10:00:00.120' })
+    const e2 = mkEntry({ id: 't2', timestamp: '2026-11-30 10:00:02.960', displayTime: '10:00:02.960' })
+    const eTimeOnly = mkEntry({ id: 't4', timestamp: '', displayTime: '10:00:05.000' })
+    const ts1 = parseEntryTimestampMs(e1)!
+    const ts2 = parseEntryTimestampMs(e2)!
+    const tsTimeOnly = parseEntryTimestampMs(eTimeOnly)!
+    expect(ts1.hasDate).toBe(true)
+    expect(tsTimeOnly.hasDate).toBe(false)
+    expect(diffParsedTimestampMs(ts1, ts2)).toBe(2840)
+    expect(diffParsedTimestampMs(ts2, ts1)).toBeNull()
+    expect(diffParsedTimestampMs(tsTimeOnly, ts2)).toBeNull()
+    expect(parseEntryTimestampMs(mkEntry({ id: 't3', timestamp: '', displayTime: '+12ms' }))).toBeNull()
+    expect(formatElapsedMs(0)).toBe('0ms')
+    expect(formatElapsedMs(14)).toBe('+14ms')
+    expect(formatElapsedMs(2840)).toBe('+2.84s')
+    expect(formatElapsedMs(2840, false)).toBe('2.84s')
+    expect(formatElapsedMs(72_000)).toBe('+1m 12s')
+
+    expect(appendExcludeTerm('ERROR', false, '10.0.0.1')).toBe('ERROR -10.0.0.1')
+    expect(appendExcludeTerm('ERROR -10.0.0.1', false, '10.0.0.1')).toBe('ERROR -10.0.0.1')
+    expect(appendExcludeTerm('ERROR -"http-nio exec"', false, 'HTTP-NIO EXEC')).toBe(
+      'ERROR -"http-nio exec"'
+    )
+    expect(appendExcludeTerm('', false, 'http-nio exec')).toBe('-"http-nio exec"')
+    expect(appendExcludeTerm('a.*b', true, 'worker-1')).toBe('-worker-1')
+    expect(appendExcludeTerm('/api/v2/orders/', false, fieldSearchTerm('worker-1'))).toBe(
+      '/api/v2/orders/ -worker-1'
+    )
+  })
+
+  it('upserts saved searches newest first, replaces same condition and caps the list', () => {
+    const mk = (id: string, query: string, isRegex = false): SavedSearch => ({
+      id,
+      name: id,
+      query,
+      isRegex,
+      caseSensitive: false
+    })
+    let list = upsertSavedSearch([], mk('a', '  ERROR  '))
+    expect(list[0].query).toBe('ERROR')
+    expect(upsertSavedSearch(list, mk('blank', '   '))).toEqual(list)
+    list = upsertSavedSearch(list, mk('b', 'timeout'))
+    list = upsertSavedSearch(list, mk('c', 'ERROR'))
+    expect(list.map((s) => s.id)).toEqual(['c', 'b'])
+    expect(findSavedSearch(list, { query: ' ERROR ', isRegex: false, caseSensitive: false })?.id).toBe('c')
+    expect(findSavedSearch(list, { query: 'ERROR', isRegex: true, caseSensitive: false })).toBeUndefined()
+
+    for (let i = 0; i < MAX_SAVED_SEARCHES + 5; i++) list = upsertSavedSearch(list, mk(`q${i}`, `q${i}`))
+    expect(list).toHaveLength(MAX_SAVED_SEARCHES)
+    expect(list[0].id).toBe(`q${MAX_SAVED_SEARCHES + 4}`)
+  })
+
+  it('records recent searches newest first, deduplicates by query+flags and caps length', () => {
+    const cond = (query: string, isRegex = false, caseSensitive = false): SearchCondition => ({
+      query,
+      isRegex,
+      caseSensitive
+    })
+    let recent = pushRecentSearch([], cond('  ORD-8804  '))
+    expect(recent).toEqual([cond('ORD-8804')])
+    expect(pushRecentSearch(recent, cond('   '))).toBe(recent)
+    expect(pushRecentSearch(recent, cond('ORD-8804'))).toBe(recent)
+
+    recent = pushRecentSearch(recent, cond('timeout'))
+    recent = pushRecentSearch(recent, cond('ORD-8804', true))
+    expect(recent.map((r) => `${r.query}:${r.isRegex}`)).toEqual([
+      'ORD-8804:true',
+      'timeout:false',
+      'ORD-8804:false'
+    ])
+
+    recent = pushRecentSearch(recent, cond('ORD-8804', false))
+    expect(recent.map((r) => `${r.query}:${r.isRegex}`)).toEqual([
+      'ORD-8804:false',
+      'ORD-8804:true',
+      'timeout:false'
+    ])
+
+    for (let i = 0; i < MAX_RECENT_SEARCHES + 4; i++) {
+      recent = pushRecentSearch(recent, cond(`term-${i}`))
+    }
+    expect(recent).toHaveLength(MAX_RECENT_SEARCHES)
+    expect(recent[0].query).toBe(`term-${MAX_RECENT_SEARCHES + 3}`)
   })
 })
 

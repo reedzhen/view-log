@@ -13,6 +13,7 @@ import { filterDateGroupsByDays } from '../../../shared/utils'
 import { useI18n } from '../i18n'
 import { formatBytes, formatFriendlyDate } from '../utils/format'
 import { CompactSelect } from './LogToolbar'
+import { SegmentedPicker } from './SlideOverDrawer'
 
 type SidebarViewMode = 'date' | 'directory'
 
@@ -256,30 +257,16 @@ export const DateFileSidebar = memo(function DateFileSidebar({
 
         <div className="flex items-center justify-between gap-2">
           {hasSubdirectories ? (
-            <div className="inline-flex h-7 shrink-0 items-center rounded-md bg-[var(--vl-surface-2)] p-0.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setViewMode('date')}
-                className={`flex h-full items-center rounded px-2 whitespace-nowrap transition ${
-                  viewMode === 'date'
-                    ? 'bg-[var(--vl-bg)] font-medium text-[var(--vl-text)] shadow-2xs'
-                    : 'text-[var(--vl-text-muted)] hover:text-[var(--vl-text)]'
-                }`}
-              >
-                {t('sidebar.view.date')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('directory')}
-                className={`flex h-full items-center rounded px-2 whitespace-nowrap transition ${
-                  viewMode === 'directory'
-                    ? 'bg-[var(--vl-bg)] font-medium text-[var(--vl-text)] shadow-2xs'
-                    : 'text-[var(--vl-text-muted)] hover:text-[var(--vl-text)]'
-                }`}
-              >
-                {t('sidebar.view.directory')}
-              </button>
-            </div>
+            <SegmentedPicker
+              value={viewMode}
+              className="h-7 shrink-0 items-center rounded-md border-0 bg-[var(--vl-surface-2)] text-[11px]"
+              buttonClassName="flex h-full items-center rounded px-2 whitespace-nowrap"
+              options={[
+                { id: 'date', label: t('sidebar.view.date') },
+                { id: 'directory', label: t('sidebar.view.directory') }
+              ]}
+              onSelect={setViewMode}
+            />
           ) : (
             <span className="truncate px-1 text-[11px] font-medium text-[var(--vl-text-muted)]">
               {t('sidebar.logDirectory')}
@@ -313,23 +300,48 @@ export const DateFileSidebar = memo(function DateFileSidebar({
             <CalendarBlank size={22} className="mb-2 opacity-50" />
             <p>{groups.length === 0 ? t('sidebar.noFiles') : t('sidebar.noMatchingFiles')}</p>
           </div>
-        ) : viewMode === 'date' || !hasSubdirectories ? (
+        ) : (
           <div className="space-y-1">
-            {filteredDateGroups.map((group, idx) => {
-              const key = `date:${group.date}`
-              const containsActive = group.files.some(
-                (f) => f.relativePath === selectedFile?.relativePath
+            {(viewMode === 'date' || !hasSubdirectories
+              ? filteredDateGroups.map((group, idx) => {
+                  const { label, tag } = formatFriendlyDate(group.date, friendlyDateLabels)
+                  const fullDateGroup = dateGroupMap.get(group.date) ?? group
+                  return {
+                    key: `date:${group.date}`,
+                    defaultOpen: idx === 0,
+                    isDirectory: false,
+                    label,
+                    tag,
+                    items: group.files.map((file) => ({
+                      file,
+                      dateGroup: fullDateGroup,
+                      showDir: hasSubdirectories
+                    }))
+                  }
+                })
+              : directoryGroups.map((dirGroup, idx) => ({
+                  key: `dir:${dirGroup.directory}`,
+                  defaultOpen: idx === 0,
+                  isDirectory: true,
+                  label: dirGroup.directory,
+                  tag: undefined,
+                  items: dirGroup.files.map(({ file, dateGroup }) => ({
+                    file,
+                    dateGroup,
+                    showDir: false
+                  }))
+                }))
+            ).map((section) => {
+              const containsActive = section.items.some(
+                ({ file }) => file.relativePath === selectedFile?.relativePath
               )
-              const defaultOpen = idx === 0 || containsActive
-              const expanded = isGroupExpanded(key, defaultOpen)
-              const { label, tag } = formatFriendlyDate(group.date, friendlyDateLabels)
-              const fullDateGroup = dateGroupMap.get(group.date) ?? group
-
+              const defaultOpen = section.defaultOpen || containsActive
+              const expanded = isGroupExpanded(section.key, defaultOpen)
               return (
-                <div key={group.date}>
+                <div key={section.key}>
                   <button
                     type="button"
-                    onClick={() => toggleGroup(key, defaultOpen)}
+                    onClick={() => toggleGroup(section.key, defaultOpen)}
                     className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left transition ${
                       containsActive && !expanded
                         ? 'bg-[var(--vl-accent-soft)] text-[var(--vl-accent-text)]'
@@ -342,75 +354,31 @@ export const DateFileSidebar = memo(function DateFileSidebar({
                       ) : (
                         <CaretRight size={11} className="shrink-0 text-[var(--vl-text-dim)]" />
                       )}
-                      <span className="font-mono text-xs font-medium text-[var(--vl-text)]">
-                        {label}
+                      {section.isDirectory && (
+                        <Folder size={14} className="shrink-0 text-[var(--vl-accent-text)]" />
+                      )}
+                      <span
+                        className={`font-mono text-xs font-medium text-[var(--vl-text)] ${
+                          section.isDirectory ? 'truncate' : ''
+                        }`}
+                      >
+                        {section.label}
                       </span>
-                      {tag && (
+                      {section.tag && (
                         <span className="rounded bg-[var(--vl-accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--vl-accent-text)]">
-                          {tag}
+                          {section.tag}
                         </span>
                       )}
                     </div>
                     <span className="shrink-0 font-mono text-[10px] text-[var(--vl-text-dim)]">
-                      {group.files.length}
+                      {section.items.length}
                     </span>
                   </button>
 
                   {expanded && (
                     <div className="mt-0.5 space-y-0.5 pl-2">
-                      {group.files.map((file) =>
-                        renderFileItem(file, fullDateGroup, hasSubdirectories)
-                      )}
-                    </div>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-        ) : (
-          <div className="space-y-1">
-            {directoryGroups.map((dirGroup, idx) => {
-              const key = `dir:${dirGroup.directory}`
-              const containsActive = dirGroup.files.some(
-                ({ file }) => file.relativePath === selectedFile?.relativePath
-              )
-              const defaultOpen = idx === 0 || containsActive
-              const expanded = isGroupExpanded(key, defaultOpen)
-
-              return (
-                <div key={dirGroup.directory}>
-                  <button
-                    type="button"
-                    onClick={() => toggleGroup(key, defaultOpen)}
-                    className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left transition ${
-                      containsActive && !expanded
-                        ? 'bg-[var(--vl-accent-soft)] text-[var(--vl-accent-text)]'
-                        : 'hover:bg-[var(--vl-hover)]'
-                    }`}
-                  >
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      {expanded ? (
-                        <CaretDown size={11} className="shrink-0 text-[var(--vl-text-dim)]" />
-                      ) : (
-                        <CaretRight size={11} className="shrink-0 text-[var(--vl-text-dim)]" />
-                      )}
-                      <Folder
-                        size={14}
-                        className="shrink-0 text-[var(--vl-accent-text)]"
-                      />
-                      <span className="truncate font-mono text-xs font-medium text-[var(--vl-text)]">
-                        {dirGroup.directory}
-                      </span>
-                    </div>
-                    <span className="shrink-0 font-mono text-[10px] text-[var(--vl-text-dim)]">
-                      {dirGroup.files.length}
-                    </span>
-                  </button>
-
-                  {expanded && (
-                    <div className="mt-0.5 space-y-0.5 pl-2">
-                      {dirGroup.files.map(({ file, dateGroup }) =>
-                        renderFileItem(file, dateGroup, false)
+                      {section.items.map(({ file, dateGroup, showDir }) =>
+                        renderFileItem(file, dateGroup, showDir)
                       )}
                     </div>
                   )}

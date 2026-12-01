@@ -6,6 +6,13 @@ import {
   saveSidebarWidth
 } from '../../../shared/layout'
 import {
+  MAX_RECENT_SEARCHES,
+  MAX_SAVED_SEARCHES,
+  pushRecentSearch,
+  type SavedSearch,
+  type SearchCondition
+} from '../../../shared/searchQuery'
+import {
   DEFAULT_IDLE_POLICY,
   normalizeIdlePolicy,
   type DefaultDateRange,
@@ -36,7 +43,60 @@ function loadSavedDefaultDateRange(): DefaultDateRange {
   return '7d'
 }
 
-export function useAppLayout(syncOverlayDeps: { connected: boolean; homeOpen: boolean }) {
+function loadStoredSearchList<T>(
+  storageKey: string,
+  maxItems: number,
+  parseItem: (raw: Record<string, unknown>, query: string, isRegex: boolean, caseSensitive: boolean) => T | null
+): T[] {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(storageKey) ?? '[]')
+    if (!Array.isArray(parsed)) return []
+    const out: T[] = []
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue
+      const rec = item as Record<string, unknown>
+      if (
+        typeof rec.query !== 'string' ||
+        typeof rec.isRegex !== 'boolean' ||
+        typeof rec.caseSensitive !== 'boolean'
+      ) {
+        continue
+      }
+      const query = rec.query.trim()
+      if (!query) continue
+      const normalized = parseItem(rec, query, rec.isRegex, rec.caseSensitive)
+      if (!normalized) continue
+      out.push(normalized)
+      if (out.length >= maxItems) break
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
+function loadSavedSearches(): SavedSearch[] {
+  return loadStoredSearchList(
+    'viewlog-saved-searches',
+    MAX_SAVED_SEARCHES,
+    (rec, query, isRegex, caseSensitive) => {
+      if (typeof rec.id !== 'string' || typeof rec.name !== 'string') return null
+      const id = rec.id.trim()
+      if (!id) return null
+      return { id, name: rec.name.trim() || query, query, isRegex, caseSensitive }
+    }
+  )
+}
+
+function loadRecentSearches(): SearchCondition[] {
+  return loadStoredSearchList(
+    'viewlog-recent-searches',
+    MAX_RECENT_SEARCHES,
+    (_rec, query, isRegex, caseSensitive) => ({ query, isRegex, caseSensitive })
+  )
+}
+
+export function useAppLayout() {
   const [theme, setTheme] = useState<ThemeId>(() => {
     const saved = localStorage.getItem('viewlog-theme')
     return getThemeOption(saved).id
@@ -54,6 +114,8 @@ export function useAppLayout(syncOverlayDeps: { connected: boolean; homeOpen: bo
   const [logSyntaxHighlight, setLogSyntaxHighlightState] = useState<boolean>(
     () => localStorage.getItem('viewlog-log-syntax-highlight') !== 'false'
   )
+  const [savedSearches, setSavedSearches] = useState<SavedSearch[]>(loadSavedSearches)
+  const [recentSearches, setRecentSearches] = useState<SearchCondition[]>(loadRecentSearches)
   const [systemDark, setSystemDark] = useState<boolean>(() =>
     window.matchMedia('(prefers-color-scheme: dark)').matches
   )
@@ -89,6 +151,27 @@ export function useAppLayout(syncOverlayDeps: { connected: boolean; homeOpen: bo
   const setLogSyntaxHighlight = useCallback((enabled: boolean) => {
     setLogSyntaxHighlightState(enabled)
     localStorage.setItem('viewlog-log-syntax-highlight', String(enabled))
+  }, [])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('viewlog-saved-searches', JSON.stringify(savedSearches))
+    } catch {
+      // Ignore storage quota / privacy-mode failures
+    }
+  }, [savedSearches])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('viewlog-recent-searches', JSON.stringify(recentSearches))
+    } catch {
+      // Ignore storage quota / privacy-mode failures
+    }
+  }, [recentSearches])
+
+  const recordRecentSearch = useCallback((cond: SearchCondition) => {
+    if (!cond.query.trim()) return
+    setRecentSearches((prev) => pushRecentSearch(prev, cond))
   }, [])
 
   const preferredSidebarWidthRef = useRef(preferredSidebarWidth)
@@ -156,7 +239,7 @@ export function useAppLayout(syncOverlayDeps: { connected: boolean; homeOpen: bo
       void window.viewLog.syncTitleBarOverlay?.({ color, symbolColor })
     })
     return () => cancelAnimationFrame(rafId)
-  }, [theme, resolvedMode, syncOverlayDeps.connected, syncOverlayDeps.homeOpen])
+  }, [theme, resolvedMode])
 
   const effectiveSidebarWidth = useMemo(
     () => clampSidebarWidth(preferredSidebarWidth, windowWidth),
@@ -204,6 +287,11 @@ export function useAppLayout(syncOverlayDeps: { connected: boolean; homeOpen: bo
     setDefaultDateRange,
     logSyntaxHighlight,
     setLogSyntaxHighlight,
+    savedSearches,
+    setSavedSearches,
+    recentSearches,
+    setRecentSearches,
+    recordRecentSearch,
     isFullScreen,
     sidebarOpen,
     toggleSidebar,

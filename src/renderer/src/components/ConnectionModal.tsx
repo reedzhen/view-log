@@ -22,6 +22,8 @@ import { useI18n } from '../i18n'
 import { cleanIpcError } from '../utils/format'
 import {
   EMPTY_FORM,
+  FORM_INPUT_CLASS,
+  FORM_MONO_INPUT_CLASS,
   applySshConfigToForm,
   buildConnectInputFromForm,
   buildSaveProfileInputFromForm,
@@ -33,12 +35,9 @@ import {
 import { IdeMappingSection } from './connection/IdeMappingSection'
 import { JumpHostSection } from './connection/JumpHostSection'
 import { ProfileListSidebar } from './connection/ProfileListSidebar'
+import { SegmentedPicker } from './SlideOverDrawer'
 
 export type ConnectionModalIntent = 'new' | null
-
-const INPUT_BASE_CLASS =
-  'h-[34px] w-full rounded-lg border border-[var(--vl-border)] bg-[var(--vl-elevated)] px-3 text-xs text-[var(--vl-text)] shadow-[var(--vl-elevated-shadow)] placeholder:text-[var(--vl-text-dim)] transition focus:border-[var(--vl-accent)] focus:shadow-[0_0_0_3px_var(--vl-focus-ring)] focus:outline-none'
-const MONO_INPUT_CLASS = `${INPUT_BASE_CLASS} font-mono placeholder:font-sans`
 
 interface ConnectionModalProps {
   open: boolean
@@ -69,7 +68,6 @@ export function ConnectionModal({
   const isWin = window.viewLog?.platform === 'win32'
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
   const [showPassword, setShowPassword] = useState(false)
-  const [showJumpPassword, setShowJumpPassword] = useState(false)
   const [jumpSectionOpen, setJumpSectionOpen] = useState(false)
   const [ideSectionOpen, setIdeSectionOpen] = useState(false)
   const ideSectionRef = useRef<HTMLDivElement | null>(null)
@@ -310,28 +308,21 @@ export function ConnectionModal({
                 {form.id ? t('conn.editConnection') : t('conn.newConnection')}
               </h2>
 
-              <div className="inline-grid shrink-0 grid-cols-2 gap-0.5 rounded-lg border border-[var(--vl-border)] bg-[var(--vl-surface)] p-0.5">
-                {(['ssh', 'local'] as const).map((mode) => {
-                  const active = form.mode === mode
-                  return (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => {
-                        setForm((prev) => ({ ...prev, mode }))
-                        resetTransientFeedback()
-                      }}
-                      className={`rounded-md px-3 py-1 text-[11.5px] transition ${
-                        active
-                          ? 'bg-[var(--vl-elevated)] font-medium text-[var(--vl-text)] shadow-[var(--vl-elevated-shadow)]'
-                          : 'text-[var(--vl-text-muted)] hover:text-[var(--vl-text)]'
-                      }`}
-                    >
-                      {mode === 'ssh' ? t('conn.modeSsh') : t('conn.modeLocal')}
-                    </button>
-                  )
-                })}
-              </div>
+              <SegmentedPicker
+                colsClass="grid-cols-2"
+                value={form.mode}
+                elevatedActive
+                className="shrink-0"
+                buttonClassName="px-3 py-1 text-[11.5px]"
+                options={[
+                  { id: 'ssh', label: t('conn.modeSsh') },
+                  { id: 'local', label: t('conn.modeLocal') }
+                ]}
+                onSelect={(mode) => {
+                  setForm((prev) => ({ ...prev, mode }))
+                  resetTransientFeedback()
+                }}
+              />
 
               {form.mode === 'ssh' && sshConfigHosts.length > 0 && (
                 <div ref={sshConfigMenuRef} className="relative">
@@ -401,7 +392,7 @@ export function ConnectionModal({
                       }}
                       placeholder={t('conn.namePlaceholderSsh')}
                       style={invalidFields.name ? { borderColor: 'var(--vl-erro)' } : undefined}
-                      className={INPUT_BASE_CLASS}
+                      className={FORM_INPUT_CLASS}
                     />
                   </div>
                   <div className="col-span-6 space-y-1.5">
@@ -417,7 +408,7 @@ export function ConnectionModal({
                       }}
                       placeholder="192.168.1.100"
                       style={invalidFields.host ? { borderColor: 'var(--vl-erro)' } : undefined}
-                      className={MONO_INPUT_CLASS}
+                      className={FORM_MONO_INPUT_CLASS}
                     />
                   </div>
                   <div className="col-span-2 space-y-1.5">
@@ -428,7 +419,7 @@ export function ConnectionModal({
                       type="number"
                       value={form.port}
                       onChange={(e) => setForm((prev) => ({ ...prev, port: e.target.value }))}
-                      className={MONO_INPUT_CLASS}
+                      className={FORM_MONO_INPUT_CLASS}
                     />
                   </div>
                 </div>
@@ -447,7 +438,7 @@ export function ConnectionModal({
                       }}
                       placeholder="root"
                       style={invalidFields.username ? { borderColor: 'var(--vl-erro)' } : undefined}
-                      className={MONO_INPUT_CLASS}
+                      className={FORM_MONO_INPUT_CLASS}
                     />
                   </div>
 
@@ -455,25 +446,18 @@ export function ConnectionModal({
                     <label className="block text-xs text-[var(--vl-text-muted)]">
                       {t('conn.authTypeLabel')}
                     </label>
-                    <div className="grid h-[34px] grid-cols-2 gap-0.5 rounded-lg border border-[var(--vl-border)] bg-[var(--vl-surface)] p-0.5">
-                      {(['password', 'privateKey'] as const).map((auth) => {
-                        const active = form.authType === auth
-                        return (
-                          <button
-                            key={auth}
-                            type="button"
-                            onClick={() => setForm((prev) => ({ ...prev, authType: auth }))}
-                            className={`flex items-center justify-center rounded-md text-xs transition ${
-                              active
-                                ? 'bg-[var(--vl-elevated)] font-medium text-[var(--vl-text)] shadow-[var(--vl-elevated-shadow)]'
-                                : 'text-[var(--vl-text-muted)] hover:text-[var(--vl-text)]'
-                            }`}
-                          >
-                            {auth === 'password' ? t('conn.authPassword') : t('conn.authPrivateKey')}
-                          </button>
-                        )
-                      })}
-                    </div>
+                    <SegmentedPicker
+                      colsClass="grid-cols-2"
+                      value={form.authType}
+                      elevatedActive
+                      className="grid h-[34px] w-full"
+                      buttonClassName="flex items-center justify-center text-xs"
+                      options={[
+                        { id: 'password', label: t('conn.authPassword') },
+                        { id: 'privateKey', label: t('conn.authPrivateKey') }
+                      ]}
+                      onSelect={(authType) => setForm((prev) => ({ ...prev, authType }))}
+                    />
                   </div>
 
                   <div className="col-span-5 space-y-1.5">
@@ -502,7 +486,7 @@ export function ConnectionModal({
                         style={
                           invalidFields.password ? { borderColor: 'var(--vl-erro)' } : undefined
                         }
-                        className={`${MONO_INPUT_CLASS} pr-8`}
+                        className={`${FORM_MONO_INPUT_CLASS} pr-8`}
                       />
                       <button
                         type="button"
@@ -534,7 +518,7 @@ export function ConnectionModal({
                             ? { borderColor: 'var(--vl-erro)' }
                             : undefined
                         }
-                        className={`${MONO_INPUT_CLASS} min-w-0 flex-1`}
+                        className={`${FORM_MONO_INPUT_CLASS} min-w-0 flex-1`}
                       />
                       <button
                         type="button"
@@ -590,16 +574,14 @@ export function ConnectionModal({
                     }}
                     placeholder="/var/log/app"
                     style={invalidFields.logDir ? { borderColor: 'var(--vl-erro)' } : undefined}
-                    className={MONO_INPUT_CLASS}
+                    className={FORM_MONO_INPUT_CLASS}
                   />
                 </div>
 
                 <JumpHostSection
                   fields={form}
                   open={jumpSectionOpen}
-                  showPassword={showJumpPassword}
                   onToggleOpen={() => setJumpSectionOpen((v) => !v)}
-                  onToggleShowPassword={() => setShowJumpPassword((v) => !v)}
                   onChange={(patch) => setForm((prev) => ({ ...prev, ...patch }))}
                   onBrowseKeyFile={() => void handlePickKeyFile('jumpPrivateKeyPath')}
                 />
@@ -619,7 +601,7 @@ export function ConnectionModal({
                     }}
                     placeholder={t('conn.namePlaceholderLocal')}
                     style={invalidFields.name ? { borderColor: 'var(--vl-erro)' } : undefined}
-                    className={INPUT_BASE_CLASS}
+                    className={FORM_INPUT_CLASS}
                   />
                 </div>
                 <div className="col-span-7 space-y-1.5">
@@ -636,7 +618,7 @@ export function ConnectionModal({
                       }}
                       placeholder={isWin ? 'C:\\logs\\app' : '/path/to/logs'}
                       style={invalidFields.logDir ? { borderColor: 'var(--vl-erro)' } : undefined}
-                      className={`${MONO_INPUT_CLASS} min-w-0 flex-1`}
+                      className={`${FORM_MONO_INPUT_CLASS} min-w-0 flex-1`}
                     />
                     <button
                       type="button"

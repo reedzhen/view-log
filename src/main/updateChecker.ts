@@ -32,7 +32,6 @@ interface CachedReleaseInfo {
   version: string
   releaseUrl: string
   releaseNotes?: string
-  publishedAt?: string
 }
 
 interface StoredUpdateConfig {
@@ -196,8 +195,7 @@ export class UpdateChecker {
             version: normalizeVersionTag(cached.version),
             releaseUrl: cached.releaseUrl,
             releaseNotes:
-              typeof cached.releaseNotes === 'string' ? cached.releaseNotes : undefined,
-            publishedAt: typeof cached.publishedAt === 'string' ? cached.publishedAt : undefined
+              typeof cached.releaseNotes === 'string' ? cached.releaseNotes : undefined
           }
         : undefined
     return {
@@ -246,12 +244,9 @@ export class UpdateChecker {
     const cached = this.config.cachedLatest
     if (cached) {
       state.latestVersion = cached.version
-      state.releaseUrl = cached.releaseUrl
       if (cached.releaseNotes) state.releaseNotes = cached.releaseNotes
-      if (cached.publishedAt) state.publishedAt = cached.publishedAt
     }
     if (this.config.dismissedVersion) state.dismissedVersion = this.config.dismissedVersion
-    if (this.config.lastCheckedAt) state.lastCheckedAt = this.config.lastCheckedAt
     if (this.error) state.error = this.error
     return state
   }
@@ -374,16 +369,11 @@ export class UpdateChecker {
             ? payload.html_url
             : this.fallbackReleasePageUrl
         const releaseNotes = summarizeReleaseNotes(payload.body)
-        const publishedAt =
-          typeof payload.published_at === 'string' && payload.published_at.trim()
-            ? payload.published_at
-            : undefined
 
         this.config.cachedLatest = {
           version: tag,
           releaseUrl,
-          releaseNotes,
-          publishedAt
+          releaseNotes
         }
         if (
           this.config.dismissedVersion &&

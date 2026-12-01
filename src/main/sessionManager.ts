@@ -63,8 +63,7 @@ export class SessionManager {
   private tailStartSeq = 0
   private activeGlobalSearch: { superseded: boolean; userCancelled: boolean } | null = null
   private reconnectingPromise: Promise<ConnectionStatus> | null = null
-  private prefetchedFiles: { groups: DateGroup[]; expiresAt: number } | null = null
-  private lastListedFiles: { groups: DateGroup[]; at: number } | null = null
+  private fileListCache: { groups: DateGroup[]; at: number; prefetched: boolean } | null = null
 
   constructor(
     knownHosts: KnownHostsStore,
@@ -94,14 +93,10 @@ export class SessionManager {
     }
   }
 
-  getIdlePolicy(): IdleDisconnectPolicy {
-    return { ...this.idlePolicy }
-  }
-
   setIdlePolicy(next: Partial<IdleDisconnectPolicy>): IdleDisconnectPolicy {
     this.idlePolicy = normalizeIdlePolicy(next, this.idlePolicy)
     this.scheduleIdleTimer()
-    return this.getIdlePolicy()
+    return { ...this.idlePolicy }
   }
 
   touchActivity(): void {
@@ -149,8 +144,7 @@ export class SessionManager {
     }
     this.stopTail(true)
     this.abortGlobalSearch()
-    this.prefetchedFiles = null
-    this.lastListedFiles = null
+    this.fileListCache = null
     try {
       this.source?.close()
     } catch {
@@ -158,8 +152,7 @@ export class SessionManager {
     }
     this.status = {
       ...this.status,
-      idleDisconnected: true,
-      idleDisconnectedAt: Date.now()
+      idleDisconnected: true
     }
     this.emitStatusChange()
   }
@@ -187,6 +180,7 @@ export class SessionManager {
       preferredIde: profile.preferredIde,
       customIdeUrl: profile.customIdeUrl
     }
+    this.emitStatusChange()
   }
 
   private resolveSecret(
@@ -355,10 +349,7 @@ export class SessionManager {
       }
       this.disconnectInternal(false)
       this.source = nextSource
-      this.prefetchedFiles = testRes.groups
-        ? { groups: testRes.groups, expiresAt: Date.now() + 3000 }
-        : null
-      this.rememberFiles(testRes.groups)
+      this.rememberFiles(testRes.groups, true)
       const sessionId = crypto.randomUUID()
       const isTemporary = Boolean(input.temporary)
       const savedProfile =
@@ -392,8 +383,7 @@ export class SessionManager {
         logDir: input.logDir.trim(),
         localProjectDir: input.localProjectDir?.trim() || savedProfile?.localProjectDir,
         preferredIde: input.preferredIde ?? savedProfile?.preferredIde,
-        customIdeUrl: input.customIdeUrl?.trim() || savedProfile?.customIdeUrl,
-        fingerprint: testRes.fingerprint
+        customIdeUrl: input.customIdeUrl?.trim() || savedProfile?.customIdeUrl
       }
       if (!isTemporary && input.profileId) {
         this.profiles.touchLastConnected(input.profileId)
@@ -432,15 +422,10 @@ export class SessionManager {
         if (seq !== this.connectSeq || this.source !== targetSource) {
           throw new RemoteExecCancelledError('superseded')
         }
-        this.prefetchedFiles = testRes.groups
-          ? { groups: testRes.groups, expiresAt: Date.now() + 3000 }
-          : null
-        this.rememberFiles(testRes.groups)
+        this.rememberFiles(testRes.groups, true)
         this.status = {
           ...this.status,
-          idleDisconnected: false,
-          idleDisconnectedAt: undefined,
-          fingerprint: testRes.fingerprint ?? this.status.fingerprint
+          idleDisconnected: false
         }
         if (this.status.profileId) {
           this.profiles.touchLastConnected(this.status.profileId)
@@ -474,8 +459,7 @@ export class SessionManager {
     this.clearIdleTimer()
     this.stopTail(true)
     this.abortGlobalSearch()
-    this.prefetchedFiles = null
-    this.lastListedFiles = null
+    this.fileListCache = null
     this.reconnectingPromise = null
     if (this.source) {
       this.source.close()
@@ -520,16 +504,17 @@ export class SessionManager {
 
   async listFiles(): Promise<DateGroup[]> {
     const source = this.requireSource()
-    const cached = this.prefetchedFiles
-    this.prefetchedFiles = null
-    if (cached && cached.expiresAt > Date.now()) {
-      this.rememberFiles(cached.groups)
-      this.touchActivity()
-      return cached.groups
+    const cached = this.fileListCache
+    if (cached?.prefetched) {
+      cached.prefetched = false
+      if (Date.now() - cached.at < 3000) {
+        this.touchActivity()
+        return cached.groups
+      }
     }
     const res = await source.listFiles()
     if (this.source === source && !this.status.idleDisconnected) {
-      this.rememberFiles(res)
+      this.rememberFiles(res, false)
       this.touchActivity()
     }
     return res
@@ -547,8 +532,8 @@ export class SessionManager {
     return this.withSource((s) => s.search(req))
   }
 
-  private rememberFiles(groups: DateGroup[] | undefined): void {
-    this.lastListedFiles = groups ? { groups, at: Date.now() } : null
+  private rememberFiles(groups: DateGroup[] | undefined, prefetched: boolean): void {
+    this.fileListCache = groups ? { groups, at: Date.now(), prefetched } : null
   }
 
   private abortGlobalSearch(): void {
@@ -567,7 +552,7 @@ export class SessionManager {
     this.activeGlobalSearch = token
     try {
       // File sizes decide tail sampling and scan budgets, so refresh a stale list
-      const cached = this.lastListedFiles
+      const cached = this.fileListCache
       const groups =
         cached && Date.now() - cached.at < FILE_LIST_REUSE_MS ? cached.groups : await this.listFiles()
       if (token.superseded) {

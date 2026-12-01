@@ -1,6 +1,7 @@
-import type { ReactNode } from 'react'
-import { X } from '@phosphor-icons/react'
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
+import { Check, X } from '@phosphor-icons/react'
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence'
+import { useI18n } from '../i18n'
 
 interface SlideOverDrawerProps {
   open: boolean
@@ -94,13 +95,227 @@ export function SwitchToggle({
       disabled={disabled}
       onClick={onChange}
       className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50"
-      style={{ backgroundColor: checked ? activeColor : 'var(--vl-surface-3)' }}
+      style={{ backgroundColor: checked ? activeColor : 'var(--vl-border)' }}
     >
       <span
         className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
           checked ? 'translate-x-[18px]' : 'translate-x-[3px]'
         }`}
       />
+    </button>
+  )
+}
+
+export function SegmentedPicker<T extends string | number>({
+  colsClass,
+  value,
+  accentActive = false,
+  elevatedActive = false,
+  className = '',
+  buttonClassName = 'px-3 py-1 text-xs',
+  options,
+  onSelect
+}: {
+  colsClass?: string
+  value: T
+  accentActive?: boolean
+  elevatedActive?: boolean
+  className?: string
+  buttonClassName?: string
+  options: Array<{ id: T; label: ReactNode; testId?: string; title?: string; disabled?: boolean }>
+  onSelect: (id: T) => void
+}): React.JSX.Element {
+  const activeClass = accentActive
+    ? 'bg-[var(--vl-accent)] font-medium text-[var(--vl-accent-fg)] shadow-2xs'
+    : elevatedActive
+      ? 'bg-[var(--vl-elevated)] font-medium text-[var(--vl-text)] shadow-[var(--vl-elevated-shadow)]'
+      : 'bg-[var(--vl-bg)] font-medium text-[var(--vl-text)] shadow-2xs'
+
+  return (
+    <div
+      className={`${colsClass ? `inline-grid ${colsClass} gap-0.5` : 'inline-flex'} rounded-lg border border-[var(--vl-border)] bg-[var(--vl-surface)] p-0.5 ${className}`}
+    >
+      {options.map((opt) => {
+        const active = opt.id === value
+        return (
+          <button
+            key={String(opt.id)}
+            type="button"
+            data-testid={opt.testId}
+            title={opt.title}
+            disabled={opt.disabled}
+            onClick={() => onSelect(opt.id)}
+            className={`rounded-md transition disabled:opacity-50 ${buttonClassName} ${
+              active ? activeClass : 'text-[var(--vl-text-muted)] hover:text-[var(--vl-text)]'
+            }`}
+          >
+            {opt.label}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+export function useConfirmDelete(timeoutMs = 3500): {
+  confirmDeleteId: string | null
+  setConfirmDeleteId: (id: string | null) => void
+} {
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  useEffect(() => {
+    if (!confirmDeleteId) return
+    const timer = window.setTimeout(() => setConfirmDeleteId(null), timeoutMs)
+    return () => window.clearTimeout(timer)
+  }, [confirmDeleteId, timeoutMs])
+  return { confirmDeleteId, setConfirmDeleteId }
+}
+
+export function ConfirmDeleteButtons({
+  disabled,
+  compact = false,
+  confirmTestId,
+  onConfirm,
+  onCancel
+}: {
+  disabled?: boolean
+  compact?: boolean
+  confirmTestId?: string
+  onConfirm: () => void
+  onCancel: () => void
+}): React.JSX.Element {
+  const { t } = useI18n()
+  const padClass = compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-1 text-[11px]'
+  return (
+    <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={onConfirm}
+        data-testid={confirmTestId}
+        className={`rounded-md font-medium text-white transition hover:opacity-90 disabled:opacity-50 ${padClass}`}
+        style={{ backgroundColor: 'var(--vl-erro)' }}
+      >
+        {t('welcome.confirmDelete')}
+      </button>
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={onCancel}
+        className={`rounded-md border border-[var(--vl-border)] text-[var(--vl-text-secondary)] transition hover:bg-[var(--vl-hover)] ${padClass}`}
+      >
+        {t('welcome.cancelDelete')}
+      </button>
+    </div>
+  )
+}
+
+export interface LevelBadgeItem {
+  lvl: 'ERRO' | 'WARN'
+  other: 'ERRO' | 'WARN'
+  count: number
+  label?: string
+  canToggle: boolean
+  title?: string
+  testId?: string
+}
+
+export function LevelCountBadges({
+  items,
+  activeFilter,
+  onToggle
+}: {
+  items: readonly LevelBadgeItem[]
+  activeFilter: 'ALL' | 'ERRO' | 'WARN'
+  onToggle: (lvl: 'ERRO' | 'WARN') => void
+}): React.JSX.Element {
+  return (
+    <>
+      {items.map((b) => {
+        const isErr = b.lvl === 'ERRO'
+        const style = {
+          backgroundColor: isErr ? 'var(--vl-erro-bg)' : 'var(--vl-warn-bg)',
+          color: isErr ? 'var(--vl-erro)' : 'var(--vl-warn)'
+        }
+        const ring = isErr ? 'ring-[var(--vl-erro)]' : 'ring-[var(--vl-warn)]'
+        const text = b.label ?? `${b.lvl} ${b.count}`
+        return b.canToggle ? (
+          <button
+            key={b.lvl}
+            type="button"
+            data-testid={b.testId}
+            onClick={() => onToggle(b.lvl)}
+            title={b.title}
+            className={`rounded px-1.5 py-0.5 font-mono font-semibold transition ${
+              activeFilter === b.other ? 'opacity-45 hover:opacity-80' : ''
+            } ${activeFilter === b.lvl ? `ring-1 ${ring}` : ''}`}
+            style={style}
+          >
+            {text}
+          </button>
+        ) : (
+          <span
+            key={b.lvl}
+            data-testid={b.testId}
+            title={b.title}
+            className="rounded px-1.5 py-0.5 font-mono font-semibold"
+            style={style}
+          >
+            {text}
+          </span>
+        )
+      })}
+    </>
+  )
+}
+
+export function CopyFeedbackButton({
+  copied,
+  icon,
+  label,
+  copiedLabel,
+  checkSize = 13,
+  checkColor,
+  disabled,
+  title,
+  testId,
+  className,
+  style,
+  onClick
+}: {
+  copied: boolean
+  icon: ReactNode
+  label: string
+  copiedLabel: string
+  checkSize?: number
+  checkColor?: string
+  disabled?: boolean
+  title?: string
+  testId?: string
+  className: string
+  style?: CSSProperties
+  onClick: () => void
+}): React.JSX.Element {
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      disabled={disabled}
+      onClick={onClick}
+      title={title}
+      className={className}
+      style={style}
+    >
+      {copied ? (
+        <>
+          <Check size={checkSize} weight="bold" style={checkColor ? { color: checkColor } : undefined} />
+          <span>{copiedLabel}</span>
+        </>
+      ) : (
+        <>
+          {icon}
+          <span>{label}</span>
+        </>
+      )}
     </button>
   )
 }

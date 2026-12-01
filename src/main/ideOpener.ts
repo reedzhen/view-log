@@ -6,8 +6,6 @@ import { parseCodeLocation } from '../shared/codeLocation'
 import { pickLocaleText } from '../shared/locale'
 import type { IdeType, OpenInIdeResult } from '../shared/types'
 
-export { parseCodeLocation }
-
 const SKIP_DIRS = new Set([
   '.git',
   'node_modules',

@@ -1,4 +1,5 @@
 import type { LogEntry } from './types'
+import { normalizeHttpPathForCluster } from './utils'
 
 export interface TimelineBucket {
   key: string
@@ -21,9 +22,75 @@ interface TimelineStats {
 }
 
 const TIME_RE = /(\d{2}):(\d{2}):(\d{2})/
+const FULL_TS_RE =
+  /(\d{4})[-/](\d{2})[-/](\d{2})[T\s]+(\d{2}):(\d{2}):(\d{2})(?:[.,](\d{1,6}))?/
+const TIME_MS_RE = /(\d{2}):(\d{2}):(\d{2})(?:[.,](\d{1,6}))?/
 const entrySecondsCache = new WeakMap<LogEntry, number | null>()
 
-function parseEntrySecondsOfDay(entry: LogEntry): number | null {
+function parseFracMs(frac: string | undefined): number {
+  if (!frac) return 0
+  return Number(frac.slice(0, 3).padEnd(3, '0'))
+}
+
+export interface ParsedTimestampMs {
+  ms: number
+  /** True when parsed from a full date+time (Unix epoch ms); false for time-of-day ms only. */
+  hasDate: boolean
+}
+
+/**
+ * Parse a log entry's timestamp to milliseconds for relative step-duration diffs in Trace view.
+ * Distinguishes full date+time (epoch ms) from time-of-day ms so mixed-format traces never subtract across scales.
+ */
+export function parseEntryTimestampMs(entry: LogEntry): ParsedTimestampMs | null {
+  const fullSrc = entry.timestamp || ''
+  if (fullSrc && !fullSrc.startsWith('+') && !fullSrc.includes('未校准')) {
+    const m = FULL_TS_RE.exec(fullSrc)
+    if (m) {
+      const y = Number(m[1])
+      const mo = Number(m[2])
+      const d = Number(m[3])
+      const h = Number(m[4])
+      const mi = Number(m[5])
+      const s = Number(m[6])
+      if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && h <= 23 && mi <= 59 && s <= 59) {
+        return { ms: Date.UTC(y, mo - 1, d, h, mi, s, parseFracMs(m[7])), hasDate: true }
+      }
+    }
+  }
+  const timeSrc = entry.displayTime || fullSrc
+  if (!timeSrc || timeSrc.startsWith('+') || fullSrc.includes('未校准')) return null
+  const tm = TIME_MS_RE.exec(timeSrc)
+  if (!tm) return null
+  const h = Number(tm[1])
+  const mi = Number(tm[2])
+  const s = Number(tm[3])
+  if (h > 23 || mi > 59 || s > 59) return null
+  return { ms: (h * 3600 + mi * 60 + s) * 1000 + parseFracMs(tm[4]), hasDate: false }
+}
+
+/** Non-negative millisecond gap between two parsed timestamps of the same scale; returns null if incompatible or inverted. */
+export function diffParsedTimestampMs(
+  prev: ParsedTimestampMs,
+  cur: ParsedTimestampMs
+): number | null {
+  if (prev.hasDate !== cur.hasDate || cur.ms < prev.ms) return null
+  return cur.ms - prev.ms
+}
+
+/** Format an elapsed millisecond duration concisely (`+12ms`, `+2.84s`, `+1m 12s`). */
+export function formatElapsedMs(ms: number, withPlus = true): string {
+  const safe = Math.max(0, Math.round(ms))
+  const prefix = withPlus && safe > 0 ? '+' : ''
+  if (safe < 1000) return `${prefix}${safe}ms`
+  if (safe < 10_000) return `${prefix}${(safe / 1000).toFixed(2)}s`
+  if (safe < 60_000) return `${prefix}${(safe / 1000).toFixed(1)}s`
+  const mins = Math.floor(safe / 60_000)
+  const secs = Math.floor((safe % 60_000) / 1000)
+  return secs > 0 ? `${prefix}${mins}m ${secs}s` : `${prefix}${mins}m`
+}
+
+export function parseEntrySecondsOfDay(entry: LogEntry): number | null {
   if (entrySecondsCache.has(entry)) {
     return entrySecondsCache.get(entry) ?? null
   }
@@ -160,4 +227,47 @@ export function isEntryInTimeRange(
   const sec = parseEntrySecondsOfDay(entry)
   if (sec === null) return false
   return sec >= range.startSec && sec <= range.endSec
+}
+
+export const STATS_FIELDS = ['status', 'path', 'method', 'clientIp', 'bizCode', 'ctx'] as const
+export type StatsField = (typeof STATS_FIELDS)[number]
+
+function pickStatsField(entry: LogEntry, field: StatsField): string | undefined {
+  const http = entry.http
+  switch (field) {
+    case 'status':
+      return http ? String(http.statusCode) : undefined
+    case 'path':
+      return http ? normalizeHttpPathForCluster(http.path) || undefined : undefined
+    case 'method':
+      return http?.method
+    case 'clientIp':
+      return http?.clientIp
+    case 'bizCode':
+      return http?.bizCode
+    case 'ctx':
+      return entry.ctx
+  }
+}
+
+/**
+ * Top-N value distribution of one field over already loaded entries; entries without the field are skipped.
+ */
+export function computeFieldTopN(
+  entries: readonly LogEntry[],
+  field: StatsField,
+  limit = 10
+): { withField: number; items: { value: string; count: number }[] } {
+  const counts = new Map<string, number>()
+  let withField = 0
+  for (const entry of entries) {
+    const value = pickStatsField(entry, field)
+    if (!value) continue
+    withField++
+    counts.set(value, (counts.get(value) ?? 0) + 1)
+  }
+  const items = Array.from(counts, ([value, count]) => ({ value, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, limit)
+  return { withField, items }
 }

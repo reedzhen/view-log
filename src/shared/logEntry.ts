@@ -162,13 +162,21 @@ export function isValidRegex(pattern: string): boolean {
  * can reuse it without recompiling per cell.
  */
 export function compileHighlightRegex(
-  query: string,
+  query: string | readonly string[],
   options: { isRegex?: boolean; caseSensitive?: boolean } = {}
 ): RegExp | null {
-  const q = query.trim()
-  if (!q) return null
+  const flags = options.caseSensitive ? 'g' : 'gi'
   try {
-    const flags = options.caseSensitive ? 'g' : 'gi'
+    if (Array.isArray(query)) {
+      const terms = Array.from(new Set(query.map((t) => t.trim()).filter(Boolean))).sort(
+        (a, b) => b.length - a.length
+      )
+      if (terms.length === 0) return null
+      const pattern = terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
+      return new RegExp(pattern, flags)
+    }
+    const q = (query as string).trim()
+    if (!q) return null
     const pattern = options.isRegex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     return new RegExp(pattern, flags)
   } catch {

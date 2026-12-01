@@ -32,7 +32,13 @@ import type {
 } from '../../../shared/types'
 import { useCopyFeedback } from '../hooks/useCopyFeedback'
 import { useI18n } from '../i18n'
-import { SlideOverDrawer } from './SlideOverDrawer'
+import { useLogViewerContext } from './LogEntryRow'
+import {
+  CopyFeedbackButton,
+  LevelCountBadges,
+  SlideOverDrawer,
+  type LevelBadgeItem
+} from './SlideOverDrawer'
 
 interface IssueSummaryDrawerProps {
   open: boolean
@@ -42,17 +48,14 @@ interface IssueSummaryDrawerProps {
   sampleMode: AnalyzeSampleMode
   sourceLabel?: string
   date?: string
-  yesterdayCandidate?: LogFileItem | null
-  baselineDiff?: IssueBaselineDiff | null
-  comparingYesterday?: boolean
-  canWatchRegression?: boolean
-  canOpenInIde?: boolean
-  preferredIdeLabel?: string
-  onOpenCodeLocation?: (codeLocation: string) => void
-  onChangeSampleMode?: (mode: AnalyzeSampleMode) => void
-  onCompareYesterday?: () => void
-  onWatchRegression?: (cluster: IssueCluster) => void
-  onCopyForAi?: (cluster: IssueCluster) => Promise<boolean>
+  yesterdayCandidate: LogFileItem | null
+  baselineDiff: IssueBaselineDiff | null
+  comparingYesterday: boolean
+  canWatchRegression: boolean
+  onChangeSampleMode: (mode: AnalyzeSampleMode) => void
+  onCompareYesterday: () => void
+  onWatchRegression: (cluster: IssueCluster) => void
+  onCopyForAi: (cluster: IssueCluster) => Promise<boolean>
   onClose: () => void
   onJumpToIssue: (cluster: IssueCluster) => void
 }
@@ -65,13 +68,10 @@ export function IssueSummaryDrawer({
   sampleMode,
   sourceLabel,
   date,
-  yesterdayCandidate = null,
-  baselineDiff = null,
-  comparingYesterday = false,
-  canWatchRegression = false,
-  canOpenInIde = false,
-  preferredIdeLabel = 'IDE',
-  onOpenCodeLocation,
+  yesterdayCandidate,
+  baselineDiff,
+  comparingYesterday,
+  canWatchRegression,
   onChangeSampleMode,
   onCompareYesterday,
   onWatchRegression,
@@ -80,6 +80,7 @@ export function IssueSummaryDrawer({
   onJumpToIssue
 }: IssueSummaryDrawerProps): React.JSX.Element | null {
   const { locale, t } = useI18n()
+  const { canOpenInIde, preferredIdeLabel, onOpenCodeLocation } = useLogViewerContext()
   const { copiedKey: copiedId, copy: copyFeedback, markCopied } =
     useCopyFeedback<string>(1600)
   const [buildingAiId, setBuildingAiId] = useState<string | null>(null)
@@ -115,9 +116,7 @@ export function IssueSummaryDrawer({
   }
 
   const hasBothLevels = Boolean(data && data.errorCount > 0 && data.warnCount > 0)
-  const showSampleSwitch = Boolean(
-    data && onChangeSampleMode && (data.truncated || sampleMode === 'tail')
-  )
+  const showSampleSwitch = Boolean(data && (data.truncated || sampleMode === 'tail'))
   const newClusterIdSet = useMemo(
     () => new Set(baselineDiff?.newClusterIds ?? []),
     [baselineDiff]
@@ -134,31 +133,35 @@ export function IssueSummaryDrawer({
     return list
   }, [data, hasBothLevels, levelFilter, onlyNewFilter, baselineDiff, newClusterIdSet])
 
-  const levelBadges = data
-    ? ([
+  const levelBadges: LevelBadgeItem[] = data
+    ? [
         {
           lvl: 'ERRO' as const,
           other: 'WARN' as const,
           count: data.errorCount,
-          plus: data.truncated && data.warnCount === 0,
-          bg: 'var(--vl-erro-bg)',
-          fg: 'var(--vl-erro)',
-          ring: 'ring-[var(--vl-erro)]',
-          filterTestId: 'issue-filter-erro',
-          badgeTestId: 'issue-badge-erro'
+          label: `ERRO ${data.errorCount}${data.truncated && data.warnCount === 0 ? '+' : ''}`,
+          canToggle: hasBothLevels,
+          title: hasBothLevels
+            ? t('issues.filterByLevelTitle', { level: 'ERRO' })
+            : data.truncated
+              ? t('issues.truncatedBadgeTitle')
+              : undefined,
+          testId: hasBothLevels ? 'issue-filter-erro' : 'issue-badge-erro'
         },
         {
           lvl: 'WARN' as const,
           other: 'ERRO' as const,
           count: data.warnCount,
-          plus: data.truncated && data.errorCount === 0,
-          bg: 'var(--vl-warn-bg)',
-          fg: 'var(--vl-warn)',
-          ring: 'ring-[var(--vl-warn)]',
-          filterTestId: 'issue-filter-warn',
-          badgeTestId: 'issue-badge-warn'
+          label: `WARN ${data.warnCount}${data.truncated && data.errorCount === 0 ? '+' : ''}`,
+          canToggle: hasBothLevels,
+          title: hasBothLevels
+            ? t('issues.filterByLevelTitle', { level: 'WARN' })
+            : data.truncated
+              ? t('issues.truncatedBadgeTitle')
+              : undefined,
+          testId: hasBothLevels ? 'issue-filter-warn' : 'issue-badge-warn'
         }
-      ] as const).filter((b) => b.count > 0)
+      ].filter((b) => b.count > 0)
     : []
 
   return (
@@ -186,34 +189,11 @@ export function IssueSummaryDrawer({
 
           {data && (
             <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
-              {levelBadges.map((b) => {
-                const label = `${b.lvl} ${b.count}${b.plus ? '+' : ''}`
-                return hasBothLevels ? (
-                  <button
-                    key={b.lvl}
-                    type="button"
-                    data-testid={b.filterTestId}
-                    onClick={() => setLevelFilter((prev) => (prev === b.lvl ? 'ALL' : b.lvl))}
-                    title={t('issues.filterByLevelTitle', { level: b.lvl })}
-                    className={`rounded px-1.5 py-0.5 font-mono font-semibold transition ${
-                      levelFilter === b.other ? 'opacity-45 hover:opacity-80' : ''
-                    } ${levelFilter === b.lvl ? `ring-1 ${b.ring}` : ''}`}
-                    style={{ backgroundColor: b.bg, color: b.fg }}
-                  >
-                    {label}
-                  </button>
-                ) : (
-                  <span
-                    key={b.lvl}
-                    data-testid={b.badgeTestId}
-                    title={data.truncated ? t('issues.truncatedBadgeTitle') : undefined}
-                    className="rounded px-1.5 py-0.5 font-mono font-semibold"
-                    style={{ backgroundColor: b.bg, color: b.fg }}
-                  >
-                    {label}
-                  </span>
-                )
-              })}
+              <LevelCountBadges
+                items={levelBadges}
+                activeFilter={levelFilter}
+                onToggle={(lvl) => setLevelFilter((prev) => (prev === lvl ? 'ALL' : lvl))}
+              />
 
               {data.truncated && hasBothLevels && (
                 <span
@@ -328,9 +308,15 @@ export function IssueSummaryDrawer({
       headerRight={
         data ? (
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              data-testid="issue-copy-shift-brief-btn"
+            <CopyFeedbackButton
+              testId="issue-copy-shift-brief-btn"
+              copied={copiedId === '__SHIFT_BRIEF__'}
+              icon={<ClipboardText size={13} />}
+              label={t('issues.shiftBrief')}
+              copiedLabel={t('issues.shiftBriefCopied')}
+              checkColor="var(--vl-ctx)"
+              title={t('issues.shiftBriefTitle')}
+              className="flex h-7 items-center gap-1.5 rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2.5 text-xs font-medium text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] hover:text-[var(--vl-text)]"
               onClick={() =>
                 copyText(
                   '__SHIFT_BRIEF__',
@@ -342,62 +328,31 @@ export function IssueSummaryDrawer({
                   })
                 )
               }
-              title={t('issues.shiftBriefTitle')}
-              className="flex h-7 items-center gap-1.5 rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2.5 text-xs font-medium text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] hover:text-[var(--vl-text)]"
-            >
-              {copiedId === '__SHIFT_BRIEF__' ? (
-                <>
-                  <Check size={13} weight="bold" style={{ color: 'var(--vl-ctx)' }} />
-                  <span>{t('issues.shiftBriefCopied')}</span>
-                </>
-              ) : (
-                <>
-                  <ClipboardText size={13} />
-                  <span>{t('issues.shiftBrief')}</span>
-                </>
-              )}
-            </button>
+            />
 
             {data.clusters.length > 0 && (
               <div className="inline-flex overflow-hidden rounded-md border border-[var(--vl-border)]">
-                <button
-                  type="button"
-                  onClick={() => copyText('__ALL_RAW__', getReportRawText(data))}
+                <CopyFeedbackButton
+                  copied={copiedId === '__ALL_RAW__'}
+                  icon={<Copy size={13} />}
+                  label={t('issues.copy')}
+                  copiedLabel={t('issues.copied')}
+                  checkColor="var(--vl-ctx)"
                   title={t('issues.copyAllRawTitle')}
                   className="flex h-7 items-center gap-1.5 bg-[var(--vl-bg)] px-2.5 text-xs font-medium text-[var(--vl-text-secondary)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
-                >
-                  {copiedId === '__ALL_RAW__' ? (
-                    <>
-                      <Check size={13} weight="bold" style={{ color: 'var(--vl-ctx)' }} />
-                      <span>{t('issues.copied')}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy size={13} />
-                      <span>{t('issues.copy')}</span>
-                    </>
-                  )}
-                </button>
+                  onClick={() => copyText('__ALL_RAW__', getReportRawText(data))}
+                />
                 <div className="w-px bg-[var(--vl-border)]" />
-                <button
-                  type="button"
-                  onClick={() => copyText('__ALL_MASKED__', getReportMaskedText(data))}
+                <CopyFeedbackButton
+                  copied={copiedId === '__ALL_MASKED__'}
+                  icon={<Eraser size={13} />}
+                  label={t('issues.maskedCopy')}
+                  copiedLabel={t('issues.copiedMasked')}
                   title={t('issues.copyAllMaskedTitle')}
                   className="flex h-7 items-center gap-1.5 px-2.5 text-xs font-medium transition hover:opacity-90"
                   style={{ backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }}
-                >
-                  {copiedId === '__ALL_MASKED__' ? (
-                    <>
-                      <Check size={13} weight="bold" />
-                      <span>{t('issues.copiedMasked')}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Eraser size={13} />
-                      <span>{t('issues.maskedCopy')}</span>
-                    </>
-                  )}
-                </button>
+                  onClick={() => copyText('__ALL_MASKED__', getReportMaskedText(data))}
+                />
               </div>
             )}
           </div>
@@ -461,6 +416,7 @@ export function IssueSummaryDrawer({
               : cluster.httpEndpoint
             const isNewCluster = Boolean(baselineDiff && newClusterIdSet.has(cluster.id))
             const countDelta = baselineDiff?.countDeltaById[cluster.id]
+            const hourlyMax = Math.max(...cluster.hourly)
 
             return (
               <div
@@ -543,6 +499,31 @@ export function IssueSummaryDrawer({
                           : `${cluster.firstSeen} ~ ${cluster.lastSeen}`}
                       </span>
                     )}
+                    {hourlyMax > 0 && (
+                      <span
+                        data-testid="issue-hourly-spark"
+                        className="flex h-4 w-[120px] shrink-0 items-end gap-px border-l border-[var(--vl-border-subtle)] pl-2"
+                      >
+                        {cluster.hourly.map((count, hour) => (
+                          <span
+                            key={hour}
+                            title={t('issues.hourlyBar', {
+                              hour: String(hour).padStart(2, '0'),
+                              count
+                            })}
+                            className="flex-1 rounded-[1px]"
+                            style={
+                              count > 0
+                                ? {
+                                    height: `${Math.max(20, Math.round((count / hourlyMax) * 100))}%`,
+                                    backgroundColor: isErr ? 'var(--vl-erro)' : 'var(--vl-warn)'
+                                  }
+                                : { height: '2px', backgroundColor: 'var(--vl-border)' }
+                            }
+                          />
+                        ))}
+                      </span>
+                    )}
                   </div>
 
                   <p className="break-words text-[13px] font-medium leading-snug text-[var(--vl-text)]">
@@ -562,35 +543,28 @@ export function IssueSummaryDrawer({
                     <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                       {cluster.codeLocation && (
                         <div className="inline-flex items-center overflow-hidden rounded bg-[var(--vl-bg)]">
-                          {onOpenCodeLocation ? (
-                            <button
-                              type="button"
-                              onClick={() => onOpenCodeLocation(cluster.codeLocation!)}
-                              title={
-                                canOpenInIde
-                                  ? t('issues.openInIde', {
-                                      ide: preferredIdeLabel,
-                                      loc: cluster.codeLocation!
-                                    })
-                                  : t('issues.bindIdeFirst', { loc: cluster.codeLocation! })
-                              }
-                              className="inline-flex items-center gap-1 px-2 py-0.5 font-mono text-[11px] text-[var(--vl-text-secondary)] transition hover:bg-[var(--vl-accent-soft)] hover:text-[var(--vl-accent-text)]"
-                            >
-                              <Code size={12} style={{ color: 'var(--vl-path)' }} />
-                              <span className="underline decoration-dotted underline-offset-2">
-                                {cluster.codeLocation}
-                              </span>
-                              <ArrowSquareOut
-                                size={11}
-                                className={canOpenInIde ? 'opacity-75' : 'opacity-45'}
-                              />
-                            </button>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 font-mono text-[11px] text-[var(--vl-text-secondary)]">
-                              <Code size={12} style={{ color: 'var(--vl-path)' }} />
-                              <span>{cluster.codeLocation}</span>
+                          <button
+                            type="button"
+                            onClick={() => onOpenCodeLocation(cluster.codeLocation!)}
+                            title={
+                              canOpenInIde
+                                ? t('issues.openInIde', {
+                                    ide: preferredIdeLabel,
+                                    loc: cluster.codeLocation!
+                                  })
+                                : t('issues.bindIdeFirst', { loc: cluster.codeLocation! })
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 font-mono text-[11px] text-[var(--vl-text-secondary)] transition hover:bg-[var(--vl-accent-soft)] hover:text-[var(--vl-accent-text)]"
+                          >
+                            <Code size={12} style={{ color: 'var(--vl-path)' }} />
+                            <span className="underline decoration-dotted underline-offset-2">
+                              {cluster.codeLocation}
                             </span>
-                          )}
+                            <ArrowSquareOut
+                              size={11}
+                              className={canOpenInIde ? 'opacity-75' : 'opacity-45'}
+                            />
+                          </button>
                           <button
                             type="button"
                             onClick={() => copyText(`loc:${cluster.id}`, cluster.codeLocation!)}
@@ -683,9 +657,12 @@ export function IssueSummaryDrawer({
                       )}
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => copyText(`mask:${cluster.id}`, getClusterMaskedText(cluster))}
+                    <CopyFeedbackButton
+                      copied={copiedId === `mask:${cluster.id}`}
+                      icon={<Eraser size={11} />}
+                      label={t('issues.maskedShort')}
+                      copiedLabel={t('issues.copiedMaskedShort')}
+                      checkSize={11}
                       title={t('issues.copyCardMaskedTitle')}
                       className="flex h-6 items-center gap-1 rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2 text-[11px] font-medium text-[var(--vl-text-secondary)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
                       style={
@@ -697,52 +674,29 @@ export function IssueSummaryDrawer({
                             }
                           : undefined
                       }
-                    >
-                      {copiedId === `mask:${cluster.id}` ? (
-                        <>
-                          <Check size={11} weight="bold" />
-                          <span>{t('issues.copiedMaskedShort')}</span>
-                        </>
-                      ) : (
-                        <>
-                          <Eraser size={11} />
-                          <span>
-                            {onCopyForAi ? t('issues.maskedShort') : t('issues.maskedCopy')}
-                          </span>
-                        </>
-                      )}
-                    </button>
+                      onClick={() => copyText(`mask:${cluster.id}`, getClusterMaskedText(cluster))}
+                    />
 
-                    {onCopyForAi && (
-                      <button
-                        type="button"
-                        data-testid="issue-copy-ai-btn"
-                        disabled={buildingAiId === cluster.id}
-                        onClick={() => void handleCopyClusterForAi(cluster)}
-                        title={t('issues.copyForAiTitle')}
-                        className="flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition hover:opacity-90 disabled:opacity-55"
-                        style={
-                          copiedId === `ai:${cluster.id}`
-                            ? { backgroundColor: 'var(--vl-ctx-bg)', color: 'var(--vl-ctx)' }
-                            : {
-                                backgroundColor: 'var(--vl-accent-soft)',
-                                color: 'var(--vl-accent-text)'
-                              }
-                        }
-                      >
-                        {copiedId === `ai:${cluster.id}` ? (
-                          <>
-                            <Check size={11} weight="bold" />
-                            <span>{t('issues.copiedForAi')}</span>
-                          </>
-                        ) : (
-                          <>
-                            <FileCode size={12} />
-                            <span>{t('issues.copyForAi')}</span>
-                          </>
-                        )}
-                      </button>
-                    )}
+                    <CopyFeedbackButton
+                      testId="issue-copy-ai-btn"
+                      copied={copiedId === `ai:${cluster.id}`}
+                      disabled={buildingAiId === cluster.id}
+                      icon={<FileCode size={12} />}
+                      label={t('issues.copyForAi')}
+                      copiedLabel={t('issues.copiedForAi')}
+                      checkSize={11}
+                      title={t('issues.copyForAiTitle')}
+                      className="flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition hover:opacity-90 disabled:opacity-55"
+                      style={
+                        copiedId === `ai:${cluster.id}`
+                          ? { backgroundColor: 'var(--vl-ctx-bg)', color: 'var(--vl-ctx)' }
+                          : {
+                              backgroundColor: 'var(--vl-accent-soft)',
+                              color: 'var(--vl-accent-text)'
+                            }
+                      }
+                      onClick={() => void handleCopyClusterForAi(cluster)}
+                    />
                   </div>
                 </div>
 

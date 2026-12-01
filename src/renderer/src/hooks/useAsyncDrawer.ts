@@ -2,7 +2,7 @@ import { useCallback, useRef, useState } from 'react'
 import { isCancelledIpcError } from '../../../shared/types'
 import { cleanIpcError } from '../utils/format'
 
-export interface AsyncDrawerState<T> {
+interface AsyncDrawerState<T> {
   open: boolean
   loading: boolean
   data: T | null

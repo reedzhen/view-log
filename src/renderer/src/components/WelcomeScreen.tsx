@@ -16,6 +16,7 @@ import {
 } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { AppLogo } from './AppLogo'
+import { ConfirmDeleteButtons, SegmentedPicker, useConfirmDelete } from './SlideOverDrawer'
 
 interface WelcomeScreenProps {
   profiles: ServerProfile[]
@@ -49,16 +50,8 @@ export function WelcomeScreen({
   const { t } = useI18n()
   const [search, setSearch] = useState('')
   const [modeFilter, setModeFilter] = useState<ModeFilter>('all')
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const { confirmDeleteId, setConfirmDeleteId } = useConfirmDelete()
   const [deletingId, setDeletingId] = useState<string | null>(null)
-
-  useEffect(() => {
-    if (!confirmDeleteId) return
-    const timer = window.setTimeout(() => {
-      setConfirmDeleteId(null)
-    }, 3500)
-    return () => window.clearTimeout(timer)
-  }, [confirmDeleteId])
 
   useEffect(() => {
     if (profiles.length === 0) {
@@ -253,32 +246,17 @@ export function WelcomeScreen({
                 </button>
               )}
 
-              <div className="flex shrink-0 items-center rounded-lg border border-[var(--vl-border)] bg-[var(--vl-surface)] p-0.5 text-[11px]">
-                {(
-                  [
-                    ['all', t('welcome.filterAll')],
-                    ['ssh', t('welcome.filterSsh')],
-                    ['local', t('welcome.filterLocal')]
-                  ] as const
-                ).map(([id, label]) => {
-                  const active = modeFilter === id
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => setModeFilter(id)}
-                      className={`rounded-md px-2 py-0.5 font-medium transition ${
-                        active
-                          ? 'text-[var(--vl-text)] shadow-2xs'
-                          : 'text-[var(--vl-text-muted)] hover:text-[var(--vl-text)]'
-                      }`}
-                      style={active ? { backgroundColor: cardBg } : undefined}
-                    >
-                      {label}
-                    </button>
-                  )
-                })}
-              </div>
+              <SegmentedPicker
+                value={modeFilter}
+                className="shrink-0 text-[11px]"
+                buttonClassName="px-2 py-0.5 font-medium"
+                options={[
+                  { id: 'all', label: t('welcome.filterAll') },
+                  { id: 'ssh', label: t('welcome.filterSsh') },
+                  { id: 'local', label: t('welcome.filterLocal') }
+                ]}
+                onSelect={setModeFilter}
+              />
             </div>
           )}
 
@@ -420,26 +398,12 @@ export function WelcomeScreen({
                           {t('welcome.connecting')}
                         </span>
                       ) : confirming ? (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            disabled={deleting}
-                            onClick={() => void handleConfirmDelete(p)}
-                            data-testid={`welcome-confirm-delete-${p.id}`}
-                            className="rounded-md px-2 py-1 text-[11px] font-medium text-white transition hover:opacity-90 disabled:opacity-50"
-                            style={{ backgroundColor: 'var(--vl-erro)' }}
-                          >
-                            {t('welcome.confirmDelete')}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={deleting}
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="rounded-md border border-[var(--vl-border)] px-2 py-1 text-[11px] text-[var(--vl-text-secondary)] transition hover:bg-[var(--vl-hover)]"
-                          >
-                            {t('welcome.cancelDelete')}
-                          </button>
-                        </div>
+                        <ConfirmDeleteButtons
+                          disabled={deleting}
+                          confirmTestId={`welcome-confirm-delete-${p.id}`}
+                          onConfirm={() => void handleConfirmDelete(p)}
+                          onCancel={() => setConfirmDeleteId(null)}
+                        />
                       ) : (
                         <>
                           {relativeTime && (

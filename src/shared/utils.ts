@@ -93,3 +93,38 @@ export function filterDateGroupsByDays(
 export function matchesGlobalSearchDir(fileDir: string, filter: string): boolean {
   return !filter || fileDir === (filter === GLOBAL_SEARCH_ROOT_DIR ? '' : filter)
 }
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const HEX_ID_RE = /^[0-9a-f]{16,64}$/i
+const PURE_INT_RE = /^\d+$/
+
+/**
+ * Strip query string and hash from a URL path so cards show a clean endpoint
+ * without long dynamic query parameters.
+ */
+export function stripHttpQuery(rawPath: string): string {
+  const qIdx = rawPath.indexOf('?')
+  const hIdx = rawPath.indexOf('#')
+  let end = rawPath.length
+  if (qIdx !== -1 && qIdx < end) end = qIdx
+  if (hIdx !== -1 && hIdx < end) end = hIdx
+  return rawPath.slice(0, end)
+}
+
+/**
+ * Normalize dynamic path segments (numeric IDs, UUIDs, long hex tokens) for clustering keys.
+ */
+export function normalizeHttpPathForCluster(rawPath: string): string {
+  const clean = stripHttpQuery(rawPath)
+  if (!clean) return ''
+  return clean
+    .split('/')
+    .map((seg) => {
+      if (!seg) return seg
+      if (UUID_RE.test(seg)) return ':uuid'
+      if (PURE_INT_RE.test(seg)) return ':id'
+      if (HEX_ID_RE.test(seg)) return ':hex'
+      return seg
+    })
+    .join('/')
+}

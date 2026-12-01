@@ -1,18 +1,28 @@
-import type { ReactNode, RefObject } from 'react'
+import { useRef, useState, type ReactNode, type RefObject } from 'react'
 import {
   ArrowsInLineVertical,
   ArrowsOutLineVertical,
   Broadcast,
   CaretDown,
+  ClockCounterClockwise,
   MagnifyingGlass,
   SortAscending,
   SortDescending,
+  Star,
   Stop,
   TextAa,
   WarningCircle,
   X
 } from '@phosphor-icons/react'
+import {
+  findSavedSearch,
+  MAX_SAVED_SEARCHES,
+  upsertSavedSearch,
+  type SavedSearch,
+  type SearchCondition
+} from '../../../shared/searchQuery'
 import type { LogFileItem, LogLevel } from '../../../shared/types'
+import { usePopoverDismiss } from '../hooks/useAnimatedPresence'
 import { useI18n } from '../i18n'
 import { LEVEL_CHIPS } from '../utils/constants'
 
@@ -20,7 +30,7 @@ export function LogSearchForm({
   inputRef,
   inputTestId,
   formClassName = 'relative flex min-w-[180px] flex-1 items-center',
-  inputClassName = 'h-7 pl-7 pr-[116px]',
+  fieldHeightClass = 'h-7',
   controlHeightClass = 'h-5',
   query,
   placeholder,
@@ -29,6 +39,11 @@ export function LogSearchForm({
   caseSensitive,
   clearOnEscape = false,
   action,
+  savedSearches,
+  recentSearches,
+  onSavedSearchesChange,
+  onRecentSearchesChange,
+  onApplySavedSearch,
   onQueryChange,
   onClear,
   onToggleCaseSensitive,
@@ -38,7 +53,7 @@ export function LogSearchForm({
   inputRef: RefObject<HTMLInputElement | null>
   inputTestId?: string
   formClassName?: string
-  inputClassName?: string
+  fieldHeightClass?: string
   controlHeightClass?: string
   query: string
   placeholder: string
@@ -47,6 +62,11 @@ export function LogSearchForm({
   caseSensitive: boolean
   clearOnEscape?: boolean
   action?: ReactNode
+  savedSearches: SavedSearch[]
+  recentSearches: SearchCondition[]
+  onSavedSearchesChange: (next: SavedSearch[]) => void
+  onRecentSearchesChange: (next: SearchCondition[]) => void
+  onApplySavedSearch: (item: SearchCondition) => void
   onQueryChange: (val: string) => void
   onClear: () => void
   onToggleCaseSensitive: () => void
@@ -54,80 +74,340 @@ export function LogSearchForm({
   onSubmit: () => void
 }): React.JSX.Element {
   const { t } = useI18n()
+  const formRef = useRef<HTMLFormElement | null>(null)
+  const [focused, setFocused] = useState(false)
+  const [listDismissed, setListDismissed] = useState(false)
+  const [draftName, setDraftName] = useState<string | null>(null)
+
+  const trimmedQuery = query.trim()
+  const canSave = Boolean(trimmedQuery) && !invalidRegex
+  const savedMatch = findSavedSearch(savedSearches, { query, isRegex, caseSensitive })
+  const showSavePopover = draftName !== null && canSave && !savedMatch
+  // Saved & recent searches show while the empty input has focus; typing or picking one hides the list
+  const showList =
+    focused &&
+    !trimmedQuery &&
+    !listDismissed &&
+    !showSavePopover &&
+    (savedSearches.length > 0 || recentSearches.length > 0)
+
+  const renderFlagBadges = (item: Pick<SearchCondition, 'isRegex' | 'caseSensitive'>) => (
+    <>
+      {item.isRegex && (
+        <span className="shrink-0 rounded bg-[var(--vl-accent-soft)] px-1 font-mono text-[10px] text-[var(--vl-accent-text)]">
+          .*
+        </span>
+      )}
+      {item.caseSensitive && (
+        <span className="shrink-0 rounded bg-[var(--vl-accent-soft)] px-1 font-mono text-[10px] text-[var(--vl-accent-text)]">
+          Aa
+        </span>
+      )}
+    </>
+  )
+
+  usePopoverDismiss(showList || showSavePopover, [formRef], () => {
+    setListDismissed(true)
+    setDraftName(null)
+  })
+
+  const commitSave = (): void => {
+    if (!canSave || draftName === null) return
+    onSavedSearchesChange(
+      upsertSavedSearch(savedSearches, {
+        id: crypto.randomUUID(),
+        name: draftName.trim() || trimmedQuery,
+        query: trimmedQuery,
+        isRegex,
+        caseSensitive
+      })
+    )
+    setDraftName(null)
+  }
+
   return (
     <form
+      ref={formRef}
       onSubmit={(e) => {
         e.preventDefault()
         onSubmit()
       }}
       className={formClassName}
     >
-      <MagnifyingGlass
-        size={13}
-        className="pointer-events-none absolute left-2.5 text-[var(--vl-text-dim)]"
-      />
-      <input
-        ref={inputRef}
-        data-testid={inputTestId}
-        type="text"
-        value={query}
-        onChange={(e) => onQueryChange(e.target.value)}
-        onKeyDown={
-          clearOnEscape
-            ? (e) => {
-                if (e.key === 'Escape' && query) {
-                  e.preventDefault()
-                  onClear()
-                }
-              }
-            : undefined
-        }
-        aria-invalid={invalidRegex || undefined}
-        title={invalidRegex ? t('toolbar.invalidRegex') : undefined}
-        placeholder={placeholder}
+      <div
         style={invalidRegex ? { borderColor: 'var(--vl-erro)' } : undefined}
-        className={`w-full rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] font-mono text-xs text-[var(--vl-text)] placeholder:font-sans placeholder:text-[var(--vl-text-dim)] focus:border-[var(--vl-accent)] focus:outline-none ${inputClassName}`}
-      />
+        className={`flex w-full items-center gap-1.5 rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] pr-1 pl-2.5 focus-within:border-[var(--vl-accent)] ${fieldHeightClass}`}
+      >
+        <MagnifyingGlass size={13} className="shrink-0 text-[var(--vl-text-dim)]" />
+        <input
+          ref={inputRef}
+          data-testid={inputTestId}
+          type="text"
+          value={query}
+          onChange={(e) => {
+            if (!e.target.value.trim()) setListDismissed(false)
+            if (draftName !== null) setDraftName(null)
+            onQueryChange(e.target.value)
+          }}
+          onFocus={() => {
+            setFocused(true)
+            setListDismissed(false)
+          }}
+          onClick={() => setListDismissed(false)}
+          onBlur={() => setFocused(false)}
+          onKeyDown={
+            clearOnEscape
+              ? (e) => {
+                  if (e.key === 'Escape' && query) {
+                    e.preventDefault()
+                    setDraftName(null)
+                    onClear()
+                  }
+                }
+              : undefined
+          }
+          aria-invalid={invalidRegex || undefined}
+          title={invalidRegex ? t('toolbar.invalidRegex') : undefined}
+          placeholder={placeholder}
+          className="h-full min-w-0 flex-1 bg-transparent font-mono text-xs text-[var(--vl-text)] placeholder:font-sans placeholder:text-[var(--vl-text-dim)] focus:outline-none"
+        />
 
-      <div className="absolute right-1 flex items-center gap-0.5">
-        {query && (
+        <div className="flex shrink-0 items-center gap-0.5">
+          {query && (
+            <button
+              type="button"
+              onClick={() => {
+                setDraftName(null)
+                onClear()
+              }}
+              title={t('toolbar.clearEsc')}
+              className={`flex w-5 items-center justify-center rounded text-[var(--vl-text-muted)] hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)] ${controlHeightClass}`}
+            >
+              <X size={12} />
+            </button>
+          )}
           <button
             type="button"
-            onClick={onClear}
-            title={t('toolbar.clearEsc')}
-            className={`flex w-5 items-center justify-center rounded text-[var(--vl-text-muted)] hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)] ${controlHeightClass}`}
+            data-testid="saved-search-star"
+            disabled={!savedMatch && !canSave}
+            onClick={() => {
+              if (savedMatch) {
+                onSavedSearchesChange(savedSearches.filter((s) => s !== savedMatch))
+                setDraftName(null)
+              } else {
+                setDraftName((prev) => (prev === null ? trimmedQuery.slice(0, 40) : null))
+              }
+            }}
+            title={savedMatch ? t('savedSearch.remove') : t('savedSearch.save')}
+            className={`flex w-5 items-center justify-center rounded transition enabled:hover:bg-[var(--vl-hover)] disabled:opacity-35 ${controlHeightClass}`}
+            style={{ color: savedMatch ? 'var(--vl-warn)' : 'var(--vl-text-muted)' }}
           >
-            <X size={12} />
+            <Star size={13} weight={savedMatch ? 'fill' : 'regular'} />
           </button>
-        )}
-        <button
-          type="button"
-          onClick={onToggleCaseSensitive}
-          title={t('toolbar.caseSensitive')}
-          className={`flex w-6 items-center justify-center rounded text-xs transition hover:bg-[var(--vl-hover)] ${controlHeightClass}`}
-          style={
-            caseSensitive
-              ? { backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }
-              : { color: 'var(--vl-text-muted)' }
-          }
-        >
-          <TextAa size={13} weight="bold" />
-        </button>
-        <button
-          type="button"
-          onClick={onToggleRegex}
-          title={t('toolbar.regexMode')}
-          className={`flex items-center justify-center rounded px-1.5 font-mono text-[11px] font-semibold transition hover:bg-[var(--vl-hover)] ${controlHeightClass}`}
-          style={
-            isRegex
-              ? { backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }
-              : { color: 'var(--vl-text-muted)' }
-          }
-        >
-          .*
-        </button>
-        {action}
+          <button
+            type="button"
+            onClick={() => {
+              setDraftName(null)
+              onToggleCaseSensitive()
+            }}
+            title={t('toolbar.caseSensitive')}
+            className={`flex w-6 items-center justify-center rounded text-xs transition hover:bg-[var(--vl-hover)] ${controlHeightClass}`}
+            style={
+              caseSensitive
+                ? { backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }
+                : { color: 'var(--vl-text-muted)' }
+            }
+          >
+            <TextAa size={13} weight="bold" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setDraftName(null)
+              onToggleRegex()
+            }}
+            title={t('toolbar.regexMode')}
+            className={`flex items-center justify-center rounded px-1.5 font-mono text-[11px] font-semibold transition hover:bg-[var(--vl-hover)] ${controlHeightClass}`}
+            style={
+              isRegex
+                ? { backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }
+                : { color: 'var(--vl-text-muted)' }
+            }
+          >
+            .*
+          </button>
+          {action}
+        </div>
       </div>
+
+      {showList && (
+        <div
+          // Keep input focus while clicking inside the list
+          onMouseDown={(e) => e.preventDefault()}
+          className="absolute top-full right-0 left-0 z-50 mt-1 max-h-[340px] overflow-y-auto rounded-lg border border-[var(--vl-border)] bg-[var(--vl-surface)] pb-1 shadow-2xl"
+        >
+          {savedSearches.length > 0 && (
+            <>
+              <div className="flex items-center justify-between px-3 pt-2 pb-1 text-[10.5px] text-[var(--vl-text-dim)]">
+                <span>{t('savedSearch.listTitle')}</span>
+                <span>{t('savedSearch.limitHint', { max: MAX_SAVED_SEARCHES })}</span>
+              </div>
+              {savedSearches.map((item) => (
+                <div
+                  key={item.id}
+                  className="group flex items-center gap-2 px-3 py-1.5 hover:bg-[var(--vl-hover)]"
+                >
+                  <Star
+                    size={12}
+                    weight="fill"
+                    className="shrink-0"
+                    style={{ color: 'var(--vl-warn)' }}
+                  />
+                  <button
+                    type="button"
+                    data-testid="saved-search-item"
+                    onClick={() => onApplySavedSearch(item)}
+                    className="min-w-0 flex-1 text-left"
+                  >
+                    <p className="truncate text-xs text-[var(--vl-text)]">{item.name}</p>
+                    {item.name !== item.query && (
+                      <p className="truncate font-mono text-[10.5px] text-[var(--vl-text-muted)]">
+                        {item.query}
+                      </p>
+                    )}
+                  </button>
+                  {renderFlagBadges(item)}
+                  <button
+                    type="button"
+                    title={t('savedSearch.delete')}
+                    onClick={() => onSavedSearchesChange(savedSearches.filter((s) => s !== item))}
+                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--vl-text-dim)] opacity-0 transition group-hover:opacity-100 hover:bg-[var(--vl-surface-2)] hover:text-[var(--vl-text)]"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              ))}
+            </>
+          )}
+
+          {recentSearches.length > 0 && (
+            <>
+              <div
+                className={`flex items-center justify-between px-3 pt-2 pb-1 text-[10.5px] text-[var(--vl-text-dim)] ${
+                  savedSearches.length > 0 ? 'mt-1 border-t border-[var(--vl-border-subtle)]' : ''
+                }`}
+              >
+                <span>{t('recentSearch.listTitle')}</span>
+                <button
+                  type="button"
+                  data-testid="recent-search-clear"
+                  onClick={() => onRecentSearchesChange([])}
+                  className="transition hover:text-[var(--vl-text)]"
+                >
+                  {t('recentSearch.clear')}
+                </button>
+              </div>
+              {recentSearches.map((item, idx) => {
+                const alreadySaved = Boolean(findSavedSearch(savedSearches, item))
+                return (
+                  <div
+                    key={`${item.query}-${item.isRegex ? 1 : 0}-${item.caseSensitive ? 1 : 0}-${idx}`}
+                    className="group flex items-center gap-2 px-3 py-1.5 hover:bg-[var(--vl-hover)]"
+                  >
+                    <ClockCounterClockwise
+                      size={12}
+                      className="shrink-0 text-[var(--vl-text-dim)]"
+                    />
+                    <button
+                      type="button"
+                      data-testid="recent-search-item"
+                      onClick={() => onApplySavedSearch(item)}
+                      className="min-w-0 flex-1 truncate text-left font-mono text-[11.5px] text-[var(--vl-text)]"
+                    >
+                      {item.query}
+                    </button>
+                    {renderFlagBadges(item)}
+                    <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+                      {!alreadySaved && (
+                        <button
+                          type="button"
+                          data-testid="recent-search-pin"
+                          title={t('savedSearch.save')}
+                          onClick={() =>
+                            onSavedSearchesChange(
+                              upsertSavedSearch(savedSearches, {
+                                id: crypto.randomUUID(),
+                                name: item.query.slice(0, 40),
+                                ...item
+                              })
+                            )
+                          }
+                          className="flex h-5 w-5 items-center justify-center rounded text-[var(--vl-text-dim)] hover:bg-[var(--vl-surface-2)] hover:text-[var(--vl-warn)]"
+                        >
+                          <Star size={11} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        title={t('recentSearch.remove')}
+                        onClick={() =>
+                          onRecentSearchesChange(recentSearches.filter((r) => r !== item))
+                        }
+                        className="flex h-5 w-5 items-center justify-center rounded text-[var(--vl-text-dim)] hover:bg-[var(--vl-surface-2)] hover:text-[var(--vl-text)]"
+                      >
+                        <X size={11} />
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </>
+          )}
+        </div>
+      )}
+
+      {showSavePopover && (
+        <div className="absolute top-full right-0 z-50 mt-1.5 w-[280px] rounded-xl border border-[var(--vl-border)] bg-[var(--vl-surface)] p-3 shadow-2xl">
+          <p className="mb-1.5 text-[11px] font-medium text-[var(--vl-text-muted)]">
+            {t('savedSearch.save')}
+          </p>
+          <input
+            type="text"
+            autoFocus
+            data-testid="saved-search-name-input"
+            value={draftName}
+            onChange={(e) => setDraftName(e.target.value)}
+            onKeyDown={(e) => {
+              // Enter would otherwise submit the surrounding search form
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                commitSave()
+              }
+            }}
+            className="h-7 w-full rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2 text-xs text-[var(--vl-text)] focus:border-[var(--vl-accent)] focus:outline-none"
+          />
+          <p className="mt-1.5 truncate font-mono text-[10.5px] text-[var(--vl-text-dim)]">
+            {trimmedQuery}
+          </p>
+          <div className="mt-2.5 flex justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => setDraftName(null)}
+              className="h-6 rounded border border-[var(--vl-border)] px-2.5 text-[11px] text-[var(--vl-text-secondary)] hover:bg-[var(--vl-hover)]"
+            >
+              {t('savedSearch.cancel')}
+            </button>
+            <button
+              type="button"
+              onClick={commitSave}
+              className="h-6 rounded px-2.5 text-[11px] font-medium transition hover:opacity-90"
+              style={{ backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }}
+            >
+              {t('savedSearch.confirm')}
+            </button>
+          </div>
+        </div>
+      )}
     </form>
   )
 }
@@ -315,12 +595,16 @@ interface LogToolbarProps {
   selectedLevels: LogLevel[]
   sortOrder: 'asc' | 'desc'
   allStacksExpanded: boolean | null
-  isSearchActive: boolean
   searching: boolean
   searchStats?: { totalHits: number; durationMs: number; engine: string; truncated: boolean }
+  savedSearches: SavedSearch[]
+  recentSearches: SearchCondition[]
+  onSavedSearchesChange: (next: SavedSearch[]) => void
+  onRecentSearchesChange: (next: SearchCondition[]) => void
+  onApplySavedSearch: (item: SearchCondition) => void
   tailMode: boolean
   onQueryChange: (val: string) => void
-  onRemoveExcludeTerm?: (term: string) => void
+  onRemoveExcludeTerm: (term: string) => void
   onSubmitSearch: () => void
   onClearSearch: () => void
   onToggleRegex: () => void
@@ -343,9 +627,13 @@ export function LogToolbar({
   selectedLevels,
   sortOrder,
   allStacksExpanded,
-  isSearchActive,
   searching,
   searchStats,
+  savedSearches,
+  recentSearches,
+  onSavedSearchesChange,
+  onRecentSearchesChange,
+  onApplySavedSearch,
   tailMode,
   onQueryChange,
   onRemoveExcludeTerm,
@@ -367,7 +655,6 @@ export function LogToolbar({
       <div className="flex flex-wrap items-center gap-2">
         <LogSearchForm
           inputRef={searchInputRef}
-          inputClassName={`h-7 pl-7 ${tailMode ? 'pr-[72px]' : 'pr-[116px]'}`}
           query={query}
           placeholder={
             tailMode ? t('toolbar.searchPlaceholderTail') : t('toolbar.searchPlaceholder')
@@ -380,6 +667,11 @@ export function LogToolbar({
           onToggleCaseSensitive={onToggleCaseSensitive}
           onToggleRegex={onToggleRegex}
           onSubmit={onSubmitSearch}
+          savedSearches={savedSearches}
+          recentSearches={recentSearches}
+          onSavedSearchesChange={onSavedSearchesChange}
+          onRecentSearchesChange={onRecentSearchesChange}
+          onApplySavedSearch={onApplySavedSearch}
           action={
             !tailMode ? (
               <button
@@ -472,7 +764,7 @@ export function LogToolbar({
       />
 
       {/* Search result banner (only shown during active search) */}
-      {isSearchActive && searchStats && !tailMode && (
+      {searchStats && !tailMode && (
         <div
           className="mt-1.5 flex items-center justify-between rounded-md px-2.5 py-1 text-[11px]"
           style={{

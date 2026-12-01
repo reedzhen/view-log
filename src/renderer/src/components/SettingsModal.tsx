@@ -14,16 +14,16 @@ import type {
   IdleDisconnectPolicy,
   IdleTimeoutMinutes,
   Locale,
-  McpConfigPatch,
   McpRuntimeState,
   ThemeId,
   ThemeMode
 } from '../../../shared/types'
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence'
 import { useI18n, type MessageKey } from '../i18n'
+import { cleanIpcError } from '../utils/format'
 import { THEME_OPTIONS, getThemeOption } from '../utils/themes'
 import { McpSettingsPanel } from './McpSettingsPanel'
-import { SwitchToggle } from './SlideOverDrawer'
+import { SegmentedPicker, SwitchToggle } from './SlideOverDrawer'
 
 export type SettingsTab = 'general' | 'connection' | 'mcp'
 
@@ -45,11 +45,7 @@ interface SettingsModalProps {
   onChangeDefaultSortOrder: (order: 'asc' | 'desc') => void
   onChangeDefaultDateRange: (range: DefaultDateRange) => void
   onChangeLogSyntaxHighlight: (enabled: boolean) => void
-  onUpdateMcpConfig: (patch: McpConfigPatch) => Promise<void>
-  onRegenerateMcpToken: () => Promise<void>
-  onCheckForUpdates: () => Promise<void>
-  onSetUpdateAutoCheck: (enabled: boolean) => Promise<void>
-  onOpenUpdateDownload: () => Promise<void>
+  showToast: (kind: 'info' | 'error', text: string) => void
   onSelectTab: (tab: SettingsTab) => void
   onClose: () => void
 }
@@ -111,47 +107,6 @@ function ModeThumbnail({ mode }: { mode: ThemeMode }): React.JSX.Element {
   )
 }
 
-function SegmentedPicker<T extends string | number>({
-  colsClass,
-  value,
-  accentActive = false,
-  options,
-  onSelect
-}: {
-  colsClass: string
-  value: T
-  accentActive?: boolean
-  options: Array<{ id: T; label: string; testId: string }>
-  onSelect: (id: T) => void
-}): React.JSX.Element {
-  return (
-    <div
-      className={`inline-grid ${colsClass} gap-1 rounded-lg border border-[var(--vl-border)] bg-[var(--vl-surface)] p-0.5`}
-    >
-      {options.map((opt) => {
-        const active = opt.id === value
-        return (
-          <button
-            key={String(opt.id)}
-            type="button"
-            data-testid={opt.testId}
-            onClick={() => onSelect(opt.id)}
-            className={`rounded-md px-3 py-1 text-xs transition ${
-              active
-                ? accentActive
-                  ? 'bg-[var(--vl-accent)] font-medium text-[var(--vl-accent-fg)] shadow-2xs'
-                  : 'bg-[var(--vl-bg)] font-medium text-[var(--vl-text)] shadow-2xs'
-                : 'text-[var(--vl-text-muted)] hover:text-[var(--vl-text)]'
-            }`}
-          >
-            {opt.label}
-          </button>
-        )
-      })}
-    </div>
-  )
-}
-
 export function SettingsModal({
   open,
   activeTab = 'general',
@@ -170,15 +125,14 @@ export function SettingsModal({
   onChangeDefaultSortOrder,
   onChangeDefaultDateRange,
   onChangeLogSyntaxHighlight,
-  onUpdateMcpConfig,
-  onRegenerateMcpToken,
-  onCheckForUpdates,
-  onSetUpdateAutoCheck,
-  onOpenUpdateDownload,
+  showToast,
   onSelectTab,
   onClose
 }: SettingsModalProps): React.JSX.Element | null {
   const { locale, setLocale, t } = useI18n()
+  const runUpdateIpc = (fn: () => Promise<unknown>): void => {
+    void fn().catch((err) => showToast('error', cleanIpcError(err)))
+  }
   const { mounted, visible } = useAnimatedPresence(open, 180)
   const [offset, setOffset] = useState<DialogOffset>({ x: 0, y: 0 })
   const [dragging, setDragging] = useState(false)
@@ -551,7 +505,7 @@ export function SettingsModal({
                         <button
                           type="button"
                           data-testid="settings-update-download-btn"
-                          onClick={() => void onOpenUpdateDownload()}
+                          onClick={() => runUpdateIpc(() => window.viewLog.openUpdateDownload())}
                           className="inline-flex items-center gap-1 rounded-md bg-[var(--vl-accent)] px-2.5 py-1.5 text-xs font-medium text-[var(--vl-accent-fg)] transition hover:opacity-90"
                         >
                           <span>{t('settings.update.download')}</span>
@@ -562,7 +516,7 @@ export function SettingsModal({
                         type="button"
                         data-testid="settings-update-check-btn"
                         disabled={checkingUpdate}
-                        onClick={() => void onCheckForUpdates()}
+                        onClick={() => runUpdateIpc(() => window.viewLog.checkForUpdates())}
                         className="rounded-md border border-[var(--vl-border)] bg-[var(--vl-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--vl-text)] transition hover:bg-[var(--vl-hover)] disabled:opacity-50"
                       >
                         {checkingUpdate
@@ -584,7 +538,11 @@ export function SettingsModal({
                     <SwitchToggle
                       checked={updateState?.autoCheck ?? true}
                       testId="settings-update-auto-toggle"
-                      onChange={() => void onSetUpdateAutoCheck(!(updateState?.autoCheck ?? true))}
+                      onChange={() =>
+                        runUpdateIpc(() =>
+                          window.viewLog.setUpdateAutoCheck(!(updateState?.autoCheck ?? true))
+                        )
+                      }
                     />
                   </div>
                 </div>
@@ -639,11 +597,7 @@ export function SettingsModal({
             )}
 
             {activeTab === 'mcp' && (
-              <McpSettingsPanel
-                state={mcpState}
-                onUpdateConfig={onUpdateMcpConfig}
-                onRegenerateToken={onRegenerateMcpToken}
-              />
+              <McpSettingsPanel state={mcpState} showToast={showToast} />
             )}
           </div>
         </div>

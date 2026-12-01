@@ -1,6 +1,6 @@
-import type { ConnectInput, IdeType, LogLevel, ServerProfile } from '../../../shared/types'
+import type { IdeType, LogLevel } from '../../../shared/types'
 
-export interface LevelChipSpec {
+interface LevelChipSpec {
   level: LogLevel
   label: string
   colorVar: string
@@ -16,7 +16,7 @@ export const LEVEL_CHIPS: readonly LevelChipSpec[] = [
 
 export const SENTINEL_WATCH_LEVELS: readonly LevelChipSpec[] = LEVEL_CHIPS.slice(0, 3)
 
-export interface IdeDescriptor {
+interface IdeDescriptor {
   value: IdeType
   shortLabel?: string
   displayLabel?: string
@@ -41,33 +41,4 @@ export function getIdeDisplayLabel(
   if (ide === 'system') return localized.system
   if (ide === 'custom') return localized.custom
   return IDE_DESCRIPTORS.find((item) => item.value === ide)?.displayLabel ?? 'IDE'
-}
-
-export function profileToConnectInput(profile: ServerProfile): ConnectInput {
-  return {
-    profileId: profile.id,
-    profileName: profile.name,
-    mode: profile.mode,
-    host: profile.host,
-    port: profile.port,
-    username: profile.username,
-    authType: profile.authType,
-    privateKeyPath: profile.privateKeyPath,
-    jumpHost: profile.jumpHost?.enabled
-      ? {
-          enabled: true,
-          host: profile.jumpHost.host,
-          port: profile.jumpHost.port,
-          username: profile.jumpHost.username,
-          authType: profile.jumpHost.authType,
-          privateKeyPath: profile.jumpHost.privateKeyPath,
-          useSavedPassword: profile.jumpHost.hasSavedPassword
-        }
-      : undefined,
-    logDir: profile.logDir,
-    localProjectDir: profile.localProjectDir,
-    preferredIde: profile.preferredIde,
-    customIdeUrl: profile.customIdeUrl,
-    useSavedPassword: profile.hasSavedPassword
-  }
 }

@@ -74,7 +74,7 @@ export type ThemeId =
   | 'vercel'
   | 'xcode'
 
-export interface JumpHostProfile {
+interface JumpHostProfile {
   enabled: boolean
   host: string
   port: number
@@ -84,7 +84,7 @@ export interface JumpHostProfile {
   hasSavedPassword?: boolean
 }
 
-export interface JumpHostConnectInput {
+interface JumpHostConnectInput {
   enabled: boolean
   host: string
   port: number
@@ -112,7 +112,6 @@ export interface SshConfigHostEntry {
 
 export interface OpenInIdeRequest {
   codeLocation: string
-  ide?: IdeType
 }
 
 export interface OpenInIdeResult {
@@ -206,7 +205,6 @@ export interface ConnectionStatus {
   temporary?: boolean
   /** True when remote SSH socket was closed due to inactivity while keeping the workspace logs readable. */
   idleDisconnected?: boolean
-  idleDisconnectedAt?: number
   sessionId?: string
   mode?: ConnectionMode
   profileId?: string
@@ -218,7 +216,6 @@ export interface ConnectionStatus {
   localProjectDir?: string
   preferredIde?: IdeType
   customIdeUrl?: string
-  fingerprint?: string
 }
 
 export interface LogFileItem {
@@ -226,24 +223,19 @@ export interface LogFileItem {
   directory: string
   name: string
   date: string
-  dateSource: 'filename' | 'mtime'
   category: FileCategory
   size: number
-  mtimeMs: number
   isGzip: boolean
 }
 
 export interface DateGroup {
   date: string
-  totalSize: number
   files: LogFileItem[]
 }
 
 export interface HttpErrorMeta {
   statusCode: number
   method: string
-  scheme?: string
-  host?: string
   path: string
   clientIp?: string
   bizCode?: string
@@ -282,9 +274,7 @@ export interface ChunkResponse {
   entries: LogEntry[]
   startOffset: number
   endOffset: number
-  totalSize: number
   hasMoreBefore: boolean
-  hasMoreAfter: boolean
   startLine: number
 }
 
@@ -293,6 +283,8 @@ export type AnalyzeSampleMode = 'head' | 'tail'
 export interface SearchRequest {
   file: string
   query: string
+  /** Additional literal AND terms (non-regex mode); all must appear in the matched entry. */
+  extraTerms?: string[]
   excludeTerms?: string[]
   isRegex?: boolean
   caseSensitive?: boolean
@@ -312,7 +304,6 @@ export interface SearchResponse {
 
 export interface TraceSearchRequest {
   traceId: string
-  date?: string
   files: string[]
 }
 
@@ -335,6 +326,8 @@ export type GlobalSearchTruncatedReason =
 export interface GlobalSearchRequest {
   searchId: string
   query: string
+  /** Additional literal AND terms (non-regex mode); all must appear in the matched entry. */
+  extraTerms?: string[]
   excludeTerms?: string[]
   isRegex?: boolean
   caseSensitive?: boolean
@@ -376,10 +369,14 @@ export interface GlobalSearchResponse {
   engine: 'rg' | 'grep' | 'local'
 }
 
+export const MAX_CONTEXT_SIDE_LINES = 200
+
 export interface ContextRequest {
   file: string
   line: number
-  radius?: number
+  /** Lines to read above / below `line` (default 30, at most `MAX_CONTEXT_SIDE_LINES` each). */
+  before?: number
+  after?: number
 }
 
 export interface ContextResponse {
@@ -425,6 +422,8 @@ export interface IssueCluster {
   affectedCtx: string[]
   searchKeyword: string
   sampleEntry: LogEntry
+  /** Occurrences per hour of day (24 slots); entries without a parsable time are not counted. */
+  hourly: number[]
 }
 
 export interface FileIssueReport {
@@ -555,11 +554,8 @@ export interface AppUpdateState {
   autoCheck: boolean
   status: UpdateCheckStatus
   latestVersion?: string
-  releaseUrl?: string
   releaseNotes?: string
-  publishedAt?: string
   dismissedVersion?: string
-  lastCheckedAt?: string
   error?: string
 }
 

@@ -25,8 +25,14 @@ function isHeadlessContinuationEntry(entry: LogEntry): boolean {
   return !entry.isJson && !entry.timestamp && (entry.level === 'RAW' || Boolean(entry.stackLines))
 }
 
+function trimTailEntries(entries: LogEntry[]): LogEntry[] {
+  return entries.length > MAX_TAIL_ENTRIES
+    ? entries.slice(entries.length - MAX_TAIL_ENTRIES)
+    : entries
+}
+
 function mergeIncomingTailEntries(prev: LogEntry[], incoming: LogEntry[]): LogEntry[] {
-  if (prev.length === 0 || incoming.length === 0) return [...prev, ...incoming]
+  if (prev.length === 0 || incoming.length === 0) return trimTailEntries([...prev, ...incoming])
   const last = prev[prev.length - 1]
   const canAttachToLast =
     !last.isJson &&
@@ -38,7 +44,7 @@ function mergeIncomingTailEntries(prev: LogEntry[], incoming: LogEntry[]): LogEn
     incoming[0].startLine <= last.endLine + 2 &&
     isHeadlessContinuationEntry(incoming[0])
 
-  if (!canAttachToLast) return [...prev, ...incoming]
+  if (!canAttachToLast) return trimTailEntries([...prev, ...incoming])
 
   const extraLines: string[] = [...(last.stackLines ?? [])]
   let endLine = last.endLine
@@ -57,7 +63,7 @@ function mergeIncomingTailEntries(prev: LogEntry[], incoming: LogEntry[]): LogEn
   }
 
   const updatedLast: LogEntry = { ...last, endLine, stackLines: extraLines }
-  return [...prev.slice(0, -1), updatedLast, ...incoming.slice(idx)]
+  return trimTailEntries([...prev.slice(0, -1), updatedLast, ...incoming.slice(idx)])
 }
 
 interface UseLiveTailOptions {
@@ -102,17 +108,21 @@ export function useLiveTail({
     }
   }, [])
 
+  const flashFocusedEntry = useCallback((entryId: string) => {
+    setFocusedEntryId(entryId)
+    if (focusTimerRef.current !== null) window.clearTimeout(focusTimerRef.current)
+    focusTimerRef.current = window.setTimeout(() => {
+      focusTimerRef.current = null
+      setFocusedEntryId((prev) => (prev === entryId ? null : prev))
+    }, 2600)
+  }, [])
+
   const focusLogEntryById = useCallback(
     (entryId: string) => {
-      setFocusedEntryId(entryId)
       logListRef.current?.scrollToEntryId(entryId)
-      if (focusTimerRef.current !== null) window.clearTimeout(focusTimerRef.current)
-      focusTimerRef.current = window.setTimeout(() => {
-        focusTimerRef.current = null
-        setFocusedEntryId((prev) => (prev === entryId ? null : prev))
-      }, 2600)
+      flashFocusedEntry(entryId)
     },
-    [logListRef]
+    [logListRef, flashFocusedEntry]
   )
 
   useEffect(() => {
@@ -133,18 +143,9 @@ export function useLiveTail({
         }
 
         if (cur.tailPaused && !isInitialBatch) {
-          const merged = mergeIncomingTailEntries(pausedQueueRef.current, incoming)
-          pausedQueueRef.current =
-            merged.length > MAX_TAIL_ENTRIES
-              ? merged.slice(merged.length - MAX_TAIL_ENTRIES)
-              : merged
+          pausedQueueRef.current = mergeIncomingTailEntries(pausedQueueRef.current, incoming)
         } else {
-          setTailEntries((prev) => {
-            const merged = mergeIncomingTailEntries(prev, incoming)
-            return merged.length > MAX_TAIL_ENTRIES
-              ? merged.slice(merged.length - MAX_TAIL_ENTRIES)
-              : merged
-          })
+          setTailEntries((prev) => mergeIncomingTailEntries(prev, incoming))
         }
 
         if (!isInitialBatch) {
@@ -162,14 +163,7 @@ export function useLiveTail({
               summary: formatSentinelSummary(m)
             }))
             setSentinelHits((prev) => [...newHits.reverse(), ...prev].slice(0, 50))
-            if (!cur.tailPaused) {
-              setFocusedEntryId(latest.id)
-              if (focusTimerRef.current !== null) window.clearTimeout(focusTimerRef.current)
-              focusTimerRef.current = window.setTimeout(() => {
-                focusTimerRef.current = null
-                setFocusedEntryId((prev) => (prev === latest.id ? null : prev))
-              }, 2600)
-            }
+            if (!cur.tailPaused) flashFocusedEntry(latest.id)
 
             if (now - lastSentinelNotifyAtRef.current >= Math.max(1, cfg.cooldownSec) * 1000) {
               lastSentinelNotifyAtRef.current = now
@@ -213,7 +207,7 @@ export function useLiveTail({
         cur.onError(cur.t('app.tailError', { error: event.error }))
       }
     })
-  }, [logListRef])
+  }, [logListRef, flashFocusedEntry])
 
   const updateTailPaused = useCallback(
     (next: boolean | ((prev: boolean) => boolean)) => {
@@ -223,12 +217,7 @@ export function useLiveTail({
           const queued = pausedQueueRef.current
           pausedQueueRef.current = []
           if (queued.length > 0) {
-            setTailEntries((entries) => {
-              const merged = mergeIncomingTailEntries(entries, queued)
-              return merged.length > MAX_TAIL_ENTRIES
-                ? merged.slice(merged.length - MAX_TAIL_ENTRIES)
-                : merged
-            })
+            setTailEntries((entries) => mergeIncomingTailEntries(entries, queued))
           }
           logListRef.current?.scrollToBottom()
         }
@@ -262,9 +251,7 @@ export function useLiveTail({
   const exitTailModeKeepingSnapshot = useCallback((): LogEntry[] => {
     const queued = pausedQueueRef.current
     const base = liveRef.current.tailEntries
-    const merged = queued.length > 0 ? mergeIncomingTailEntries(base, queued) : base
-    const snapshot =
-      merged.length > MAX_TAIL_ENTRIES ? merged.slice(merged.length - MAX_TAIL_ENTRIES) : merged
+    const snapshot = queued.length > 0 ? mergeIncomingTailEntries(base, queued) : trimTailEntries(base)
     clearTailRuntime(true, false)
     return snapshot
   }, [clearTailRuntime])

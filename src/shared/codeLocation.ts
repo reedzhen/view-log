@@ -1,4 +1,4 @@
-export interface ParsedCodeLocation {
+interface ParsedCodeLocation {
   rawPath: string
   line: number
   column?: number
@@ -10,7 +10,7 @@ interface StackLocationSpan {
   index: number
 }
 
-export const SUPPORTED_CODE_EXTS =
+const SUPPORTED_CODE_EXTS =
   'go|ts|tsx|js|jsx|mjs|cjs|py|java|kt|kts|scala|rs|rb|php|c|cc|cpp|cxx|h|hpp|swift|cs|dart|ex|exs|lua|sh|vue|svelte|m|mm'
 
 const COLON_LOC_RE = new RegExp(

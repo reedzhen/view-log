@@ -19,28 +19,12 @@ function formatLocalDate(mtimeMs: number): string {
   return formatLocalYmd(d)
 }
 
-export function extractDateFromFilename(
-  name: string,
-  mtimeMs: number
-): { date: string; dateSource: 'filename' | 'mtime' } {
+export function extractDateFromFilename(name: string, mtimeMs: number): string {
   const sepMatch = DATE_SEP_REGEX.exec(name)
-  if (sepMatch) {
-    return {
-      date: `${sepMatch[1]}-${sepMatch[2]}-${sepMatch[3]}`,
-      dateSource: 'filename'
-    }
-  }
+  if (sepMatch) return `${sepMatch[1]}-${sepMatch[2]}-${sepMatch[3]}`
   const compactMatch = DATE_COMPACT_REGEX.exec(name)
-  if (compactMatch) {
-    return {
-      date: `${compactMatch[1]}-${compactMatch[2]}-${compactMatch[3]}`,
-      dateSource: 'filename'
-    }
-  }
-  return {
-    date: formatLocalDate(mtimeMs),
-    dateSource: 'mtime'
-  }
+  if (compactMatch) return `${compactMatch[1]}-${compactMatch[2]}-${compactMatch[3]}`
+  return formatLocalDate(mtimeMs)
 }
 
 export function isSupportedLogName(fileName: string): boolean {
@@ -99,16 +83,14 @@ export function groupFilesByDate(rawFiles: RawFileEntry[]): DateGroup[] {
     const segments = cleanRel.split('/')
     const name = segments[segments.length - 1]
     const directory = segments.length > 1 ? segments.slice(0, -1).join('/') : ''
-    const { date, dateSource } = extractDateFromFilename(cleanRel, raw.mtimeMs)
+    const date = extractDateFromFilename(cleanRel, raw.mtimeMs)
     const item: LogFileItem = {
       relativePath: cleanRel,
       directory,
       name,
       date,
-      dateSource,
       category: detectFileCategory(name),
       size: Math.max(0, raw.size),
-      mtimeMs: raw.mtimeMs,
       isGzip: name.toLowerCase().endsWith('.gz')
     }
     const list = groupMap.get(date) ?? []
@@ -126,8 +108,7 @@ export function groupFilesByDate(rawFiles: RawFileEntry[]): DateGroup[] {
       if (catDiff !== 0) return catDiff
       return a.relativePath.localeCompare(b.relativePath)
     })
-    const totalSize = files.reduce((acc, f) => acc + f.size, 0)
-    groups.push({ date, totalSize, files })
+    groups.push({ date, files })
   }
 
   groups.sort((a, b) => b.date.localeCompare(a.date))

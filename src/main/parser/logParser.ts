@@ -10,8 +10,52 @@ export interface NumberedLine {
 }
 
 const TS_PREFIX = String.raw`(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)`
-const KNOWN_ASCII_LEVELS =
-  'ERROR|ERRO|EROR|ERR|FATAL|FATA|FTL|CRIT|CRITICAL|SEVERE|PANIC|EMERGENCY|EMERG|ALERT|WARN|WARNING|WRN|NOTICE|NOTI|INFO|INF|INFORMATION|DEBUG|DEBU|DBG|DBUG|TRACE|TRAC|TRC|TRCE|VERBOSE|FINE|FINER|FINEST|FAIL'
+
+/** Single source of truth for level aliases shared by logParser, LocalLogSource, and remote grep/rg filters. */
+export const LEVEL_TOKEN_GROUPS = {
+  ERRO: {
+    ascii: [
+      'CRITICAL', 'EMERGENCY', 'SEVERE', 'ERROR', 'FATAL', 'PANIC', 'ALERT', 'EMERG',
+      'ERRO', 'EROR', 'FATA', 'CRIT', 'FAIL', 'ERR', 'FTL'
+    ],
+    cjk: ['错误', '致命', '严重', '失败'],
+    bare: ['ERROR', 'FATAL', 'SEVERE', 'CRITICAL', 'PANIC'],
+    dotnet: ['crit', 'fail']
+  },
+  WARN: {
+    ascii: ['WARNING', 'NOTICE', 'WARN', 'NOTI', 'WRN'],
+    cjk: ['警告', '告警', '注意'],
+    bare: ['WARN', 'WARNING'],
+    dotnet: ['warn']
+  },
+  INFO: {
+    ascii: ['INFORMATION', 'INFO', 'INF'],
+    cjk: ['信息', '提示'],
+    bare: ['INFO'],
+    dotnet: ['info']
+  },
+  DEBU: {
+    ascii: ['VERBOSE', 'FINEST', 'DEBUG', 'TRACE', 'FINER', 'DEBU', 'DBUG', 'TRAC', 'TRCE', 'FINE', 'DBG', 'TRC'],
+    cjk: ['调试', '跟踪', '追踪', '详细'],
+    bare: ['DEBUG', 'TRACE'],
+    dotnet: ['dbug', 'trce']
+  }
+} as const
+
+const LEVEL_KEYS = Object.keys(LEVEL_TOKEN_GROUPS) as Array<keyof typeof LEVEL_TOKEN_GROUPS>
+const sortLongestFirst = (tokens: readonly string[]): string =>
+  [...tokens].sort((a, b) => b.length - a.length).join('|')
+
+const KNOWN_ASCII_LEVELS = sortLongestFirst(LEVEL_KEYS.flatMap((k) => LEVEL_TOKEN_GROUPS[k].ascii))
+const ALL_LEVEL_TOKENS = sortLongestFirst(
+  LEVEL_KEYS.flatMap((k) => [...LEVEL_TOKEN_GROUPS[k].ascii, ...LEVEL_TOKEN_GROUPS[k].cjk])
+)
+const LEVEL_LOOKUP = new Map<string, LogLevel>(
+  LEVEL_KEYS.flatMap((lvl) => [
+    ...LEVEL_TOKEN_GROUPS[lvl].ascii.map((tok): [string, LogLevel] => [tok, lvl]),
+    ...LEVEL_TOKEN_GROUPS[lvl].cjk.map((tok): [string, LogLevel] => [tok, lvl])
+  ])
+)
 
 // 2026-11-26T09:29:24.218+08:00 [ERRO] {traceId} message
 const STRUCTURED_SERVICE_RE = new RegExp(
@@ -36,8 +80,10 @@ const BROAD_DATE_TS_RE =
 
 // Compact timestamp + bracketed module + glued level without spaces
 // e.g. `2026-11-27 08:34:46[网络]warn连接断开` or `2026-11-27 08:35:17[指标]info任务事件 seq=236`
-const COMPACT_MODULE_LEVEL_RE =
-  /^(\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d{1,9})?)\[([^\]\r\n]{1,32})\](critical|warning|error|fatal|debug|trace|notice|info|warn|erro|crit|debu|err|wrn|inf|dbg|trc|错误|致命|严重|警告|告警|信息|提示|调试|跟踪|追踪)\s*(.*)$/i
+const COMPACT_MODULE_LEVEL_RE = new RegExp(
+  `^(\\d{4}[-/]\\d{2}[-/]\\d{2}[T ]\\d{2}:\\d{2}:\\d{2}(?:[.,]\\d{1,9})?)\\[([^\\]\\r\\n]{1,32})\\](${ALL_LEVEL_TOKENS})\\s*(.*)$`,
+  'i'
+)
 
 // Sequence-prefixed ring-buffer / embedded logs:
 // `#4 2026-11-27 08:21:06 系统/信息 状态文件: ...`
@@ -48,12 +94,16 @@ const SEQ_UPTIME_HEADER_RE =
   /^#\d+\s+((?:时间未校准\s*[·•-]\s*)?开机\s*(\d{2}:\d{2}:\d{2}(?:[.,]\d{1,3})?))\s+(.*)$/
 
 // Leading `module/level` (supports Chinese and English levels, e.g. `网络/信息`, `任务/错误`, `指标/警告`, `net/WARN`)
-const SLASH_MODULE_LEVEL_RE =
-  /^([^\s/]{1,24})\/(信息|提示|警告|告警|注意|错误|致命|严重|失败|调试|跟踪|追踪|详细|CRITICAL|WARNING|ERROR|FATAL|SEVERE|PANIC|NOTICE|INFO|WARN|ERRO|CRIT|DEBU|DEBUG|TRACE|ERR|WRN|INF|DBG|TRC|FTL)(?:\s+(.*)|$)/i
+const SLASH_MODULE_LEVEL_RE = new RegExp(
+  `^([^\\s/]{1,24})\\/(${ALL_LEVEL_TOKENS})(?:\\s+(.*)|$)`,
+  'i'
+)
 
 // Leading `[module] level` when `[module]` is not itself a level tag
-const BRACKET_MODULE_LEVEL_RE =
-  /^\[([^\]\r\n]{1,32})\]\s*(critical|warning|error|fatal|debug|trace|notice|info|warn|erro|crit|debu|err|wrn|inf|dbg|trc|错误|致命|严重|警告|告警|信息|提示|调试|跟踪|追踪)(?:\s+(.*)|(?=[^A-Za-z0-9_])(.*))$/i
+const BRACKET_MODULE_LEVEL_RE = new RegExp(
+  `^\\[([^\\]\\r\\n]{1,32})\\]\\s*(${ALL_LEVEL_TOKENS})(?:\\s+(.*)|(?=[^A-Za-z0-9_])(.*))$`,
+  'i'
+)
 
 // Tomcat / JUL / Apache / Syslog month-name timestamps
 // e.g. `27-Nov-2026 10:04:00.123 SEVERE [main] ...` or `Nov 27 10:04:00 host svc[12]: ...`
@@ -68,11 +118,16 @@ const THREAD_TIME_RE =
 // Serilog / console `[HH:mm:ss ERR] message` or `HH:mm:ss.123 [ERROR] message`
 const BRACKET_TIME_LEVEL_RE =
   /^\[(\d{2}:\d{2}:\d{2}(?:[.,]\d{1,6})?)\s+([A-Za-z]{3,9})\]\s+(.*)$/
-const TIME_ONLY_LEVEL_RE =
-  /^(\d{2}:\d{2}:\d{2}(?:[.,]\d{1,6})?)\s+\[?(ERROR|ERRO|ERR|FATAL|FTL|CRIT|CRITICAL|SEVERE|PANIC|WARN|WARNING|WRN|INFO|INF|DEBUG|DEBU|DBG|TRACE|TRC)\]?[\s:-]+(.*)$/i
+const TIME_ONLY_LEVEL_RE = new RegExp(
+  `^(\\d{2}:\\d{2}:\\d{2}(?:[.,]\\d{1,6})?)\\s+\\[?(${KNOWN_ASCII_LEVELS})\\]?[\\s:-]+(.*)$`,
+  'i'
+)
 
 // ASP.NET Core / Microsoft.Extensions.Logging console prefix: `fail: MyApp.OrderService[0]`
-const DOTNET_LEVEL_RE = /^(crit|fail|warn|info|dbug|trce):\s+(.*)$/i
+const DOTNET_LEVEL_RE = new RegExp(
+  `^(${LEVEL_KEYS.flatMap((k) => LEVEL_TOKEN_GROUPS[k].dotnet).join('|')}):\\s+(.*)$`,
+  'i'
+)
 
 // Leading level extractors after a timestamp
 const PHP_MONOLOG_LEVEL_RE = /^([A-Za-z0-9_-]+)\.(EMERGENCY|ALERT|CRITICAL|ERROR|WARNING|NOTICE|INFO|DEBUG):\s*(.*)$/i
@@ -85,8 +140,7 @@ const FAST_DATE_HEADER_RE =
   /^\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d{1,9})?(?:\s*(?:Z|[+-]\d{2}:?\d{2}))?\s/
 const DISPLAY_TIME_RE = /(?:^|[T \[:])(\d{2}:\d{2}:\d{2}(?:[.,]\d{1,3})?)/
 const BRACED_TRACE_RE = /\{([a-fA-F0-9_-]{8,64})\}/
-const FALLBACK_LEVEL_RE =
-  /\b(ERROR|ERRO|ERR|FATAL|FTL|CRITICAL|CRIT|SEVERE|PANIC|WARNING|WARN|WRN|INFO|DEBUG|DEBU|DBG|TRACE)\b/i
+const FALLBACK_LEVEL_RE = new RegExp(`\\b(${KNOWN_ASCII_LEVELS})\\b`, 'i')
 
 // Standalone timeless exception headers across Java, C#, Python, PHP, Node.js
 const STANDALONE_EXCEPTION_RE =
@@ -131,54 +185,14 @@ const TRACE_IN_TEXT_RE =
 
 const GREP_LINE_RE = /^(\d+)([:-])(.*)$/
 
-export function normalizeLevel(raw: string): LogLevel {
+function normalizeLevel(raw: string): LogLevel {
   const trimmed = raw.trim()
-  if (trimmed === '错误' || trimmed === '致命' || trimmed === '严重' || trimmed === '失败') {
-    return 'ERRO'
-  }
-  if (trimmed === '警告' || trimmed === '告警' || trimmed === '注意') {
-    return 'WARN'
-  }
-  if (trimmed === '信息' || trimmed === '提示') {
-    return 'INFO'
-  }
-  if (trimmed === '调试' || trimmed === '跟踪' || trimmed === '追踪' || trimmed === '详细') {
-    return 'DEBU'
-  }
-
+  const direct = LEVEL_LOOKUP.get(trimmed) ?? LEVEL_LOOKUP.get(trimmed.toUpperCase())
+  if (direct) return direct
   const upper = trimmed.toUpperCase()
-  if (
-    upper.startsWith('ERR') ||
-    upper === 'EROR' ||
-    upper.startsWith('FAT') ||
-    upper === 'FTL' ||
-    upper.startsWith('CRI') ||
-    upper.startsWith('PAN') ||
-    upper.startsWith('SEV') ||
-    upper === 'FAIL' ||
-    upper.startsWith('EMERG') ||
-    upper === 'ALERT'
-  ) {
-    return 'ERRO'
-  }
-  if (upper.startsWith('WAR') || upper === 'WRN' || upper.startsWith('NOT')) {
-    return 'WARN'
-  }
-  if (upper.startsWith('INF')) {
-    return 'INFO'
-  }
-  if (
-    upper.startsWith('DEB') ||
-    upper === 'DBG' ||
-    upper === 'DBUG' ||
-    upper.startsWith('TRA') ||
-    upper === 'TRC' ||
-    upper === 'TRCE' ||
-    upper.startsWith('VERB') ||
-    upper.startsWith('FIN')
-  ) {
-    return 'DEBU'
-  }
+  if (/^(?:ERR|FAT|CRI|PAN|SEV|EMERG)/.test(upper)) return 'ERRO'
+  if (/^(?:WAR|NOT)/.test(upper)) return 'WARN'
+  if (/^(?:DEB|TRA|VERB|FIN)/.test(upper)) return 'DEBU'
   return 'INFO'
 }
 
@@ -206,91 +220,29 @@ function normalizeClfTimestamp(raw: string): string {
   return `${year}-${month}-${day} ${hms}`
 }
 
-/**
- * O(N) strict logfmt tokenizer. Returns null if the line contains unkeyed prose or invalid syntax.
- */
+const LOGFMT_PAIR_RE =
+  /[ \t]*([A-Za-z_@][A-Za-z0-9_.:@-]*)=("(?:\\.|[^"\\])*"|'[^']*'|(?:[^ \t"'][^ \t]*)?)(?=[ \t]|$)/y
+const LOGFMT_ESC_MAP: Record<string, string> = { n: '\n', r: '\r', t: '\t' }
+
+/** Strict logfmt tokenizer. Returns null if the line contains unkeyed prose or unclosed quotes. */
 function parseLogfmtPairs(line: string): Array<[string, string]> | null {
-  const len = line.length
-  let i = 0
   const pairs: Array<[string, string]> = []
-  while (i < len) {
-    while (i < len && (line.charCodeAt(i) === 32 || line.charCodeAt(i) === 9)) i++
-    if (i >= len) break
-
-    const keyStart = i
-    const firstCode = line.charCodeAt(i)
-    const validFirst =
-      (firstCode >= 65 && firstCode <= 90) ||
-      (firstCode >= 97 && firstCode <= 122) ||
-      firstCode === 95 ||
-      firstCode === 64
-    if (!validFirst) return null
-
-    while (i < len) {
-      const c = line.charCodeAt(i)
-      const isKeyChar =
-        (c >= 65 && c <= 90) ||
-        (c >= 97 && c <= 122) ||
-        (c >= 48 && c <= 57) ||
-        c === 95 ||
-        c === 46 ||
-        c === 45 ||
-        c === 58 ||
-        c === 64
-      if (!isKeyChar) break
-      i++
+  LOGFMT_PAIR_RE.lastIndex = 0
+  while (LOGFMT_PAIR_RE.lastIndex < line.length) {
+    const m = LOGFMT_PAIR_RE.exec(line)
+    if (!m) {
+      return /^[ \t]*$/.test(line.slice(LOGFMT_PAIR_RE.lastIndex)) && pairs.length >= 2
+        ? pairs
+        : null
     }
-    if (i === keyStart || i >= len || line.charCodeAt(i) !== 61) return null
-    const key = line.slice(keyStart, i)
-    i++ // skip '='
-
-    let value = ''
-    if (i < len && line.charCodeAt(i) === 34) {
-      // Double-quoted value with backslash escape handling
-      i++
-      let closed = false
-      let segStart = i
-      while (i < len) {
-        const c = line.charCodeAt(i)
-        if (c === 92 && i + 1 < len) {
-          value += line.slice(segStart, i)
-          const next = line[i + 1]
-          if (next === 'n') value += '\n'
-          else if (next === 'r') value += '\r'
-          else if (next === 't') value += '\t'
-          else value += next
-          i += 2
-          segStart = i
-          continue
-        }
-        if (c === 34) {
-          value += line.slice(segStart, i)
-          i++
-          closed = true
-          break
-        }
-        i++
-      }
-      if (!closed) return null
-      if (i < len && line.charCodeAt(i) !== 32 && line.charCodeAt(i) !== 9) return null
-    } else if (i < len && line.charCodeAt(i) === 39) {
-      // Single-quoted value
-      i++
-      const valStart = i
-      const closeIdx = line.indexOf("'", valStart)
-      if (closeIdx === -1) return null
-      value = line.slice(valStart, closeIdx)
-      i = closeIdx + 1
-      if (i < len && line.charCodeAt(i) !== 32 && line.charCodeAt(i) !== 9) return null
-    } else {
-      const valStart = i
-      while (i < len && line.charCodeAt(i) !== 32 && line.charCodeAt(i) !== 9) i++
-      value = line.slice(valStart, i)
-    }
-
-    pairs.push([key, value])
+    const raw = m[2]
+    const value = raw.startsWith('"')
+      ? raw.slice(1, -1).replace(/\\(.)/g, (_, ch: string) => LOGFMT_ESC_MAP[ch] ?? ch)
+      : raw.startsWith("'")
+        ? raw.slice(1, -1)
+        : raw
+    pairs.push([m[1], value])
   }
-
   return pairs.length >= 2 ? pairs : null
 }
 
@@ -353,10 +305,6 @@ function parseHttpMeta(statusStr: string, requestPart: string, tailPart: string)
     statusCode,
     method,
     path: tokens.length >= 5 ? tokens[3] : tokens.length >= 2 ? tokens[1] : ''
-  }
-  if (tokens.length >= 5) {
-    if (tokens[1]) meta.scheme = tokens[1]
-    if (tokens[2]) meta.host = tokens[2]
   }
   const ipMatch = /^\s*[\d.]+\s*,\s*([0-9a-fA-F:.]+)\s*,/.exec(tailPart)
   if (ipMatch?.[1]) {
@@ -440,6 +388,23 @@ const JSON_SUMMARY_SKIP_KEYS = new Set([
   '@x'
 ])
 
+function pushEmbeddedStack(target: string[], rawStack: string): void {
+  const lines = rawStack.replace(/\r\n/g, '\n').split('\n')
+  if (lines[0]?.trim() !== 'Stack:') target.push('Stack:')
+  target.push(...lines)
+}
+
+function resolveStructuredLevel(
+  rawLevel: string | undefined,
+  hasErrorSignal: boolean,
+  isErrFile: boolean,
+  httpLevel?: LogLevel
+): LogLevel {
+  if (rawLevel) return normalizeLevel(rawLevel)
+  if (httpLevel) return httpLevel
+  return hasErrorSignal || isErrFile ? 'ERRO' : 'INFO'
+}
+
 function parseJsonLogLine(line: string, isErrFile: boolean): ParsedHeader | null {
   const trimmed = line.trim()
   if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null
@@ -504,11 +469,7 @@ function parseJsonLogLine(line: string, isErrFile: boolean): ParsedHeader | null
   const embeddedStackLines: string[] = []
   const stackField = obj.stack ?? obj.stacktrace ?? obj.stack_trace ?? obj.exception ?? obj['@x']
   if (typeof stackField === 'string' && stackField.trim()) {
-    const lines = stackField.replace(/\r\n/g, '\n').split('\n')
-    if (lines[0]?.trim() !== 'Stack:') {
-      embeddedStackLines.push('Stack:')
-    }
-    embeddedStackLines.push(...lines)
+    pushEmbeddedStack(embeddedStackLines, stackField)
   }
 
   // Split embedded `Stack:\n...` inside JSON `content`
@@ -558,16 +519,12 @@ function parseJsonLogLine(line: string, isErrFile: boolean): ParsedHeader | null
   const httpSummary = httpBody ? buildHttpSummary(httpBody[1], httpBody[2], httpBody[3], isErrFile) : undefined
   if (httpSummary) message = httpSummary.message
 
-  let level: LogLevel
-  if (rawLevel) {
-    level = normalizeLevel(rawLevel)
-  } else if (httpSummary) {
-    level = httpSummary.level
-  } else if (errVal || embeddedStackLines.length > 0 || isErrFile) {
-    level = 'ERRO'
-  } else {
-    level = 'INFO'
-  }
+  const level = resolveStructuredLevel(
+    rawLevel,
+    Boolean(errVal) || embeddedStackLines.length > 0,
+    isErrFile,
+    httpSummary?.level
+  )
 
   return {
     timestamp,
@@ -595,90 +552,37 @@ function parseRestWithLevel(
   const traceId = extractBracedTraceId(trimmedRest)
   const displayTime = displayTimeOverride ?? extractDisplayTime(timestamp)
 
-  // Device / structured `module/level` prefix: `云端上行/信息 ...`, `维护/错误 ...`, `net/WARN ...`
-  const slashMod = SLASH_MODULE_LEVEL_RE.exec(trimmedRest)
-  if (slashMod) {
-    return {
-      timestamp,
-      displayTime,
-      level: normalizeLevel(slashMod[2]),
-      levelExplicit: true,
-      ctx: extraCtx || slashMod[1],
-      traceId,
-      message: (slashMod[3] ?? '').trimEnd()
+  let rawLevel: string | undefined
+  let ctx = extraCtx
+  let message = trimmedRest
+
+  const modMatch =
+    SLASH_MODULE_LEVEL_RE.exec(trimmedRest) ??
+    PHP_MONOLOG_LEVEL_RE.exec(trimmedRest) ??
+    BRACKET_MODULE_LEVEL_RE.exec(trimmedRest)
+  if (modMatch) {
+    ctx = extraCtx || modMatch[1]
+    rawLevel = modMatch[2]
+    message = modMatch[3] ?? modMatch[4] ?? ''
+  } else {
+    const lvlMatch =
+      LEADING_BRACKET_LEVEL_RE.exec(trimmedRest) ?? LEADING_BARE_LEVEL_RE.exec(trimmedRest)
+    if (lvlMatch) {
+      rawLevel = lvlMatch[1]
+      message = lvlMatch[2]
     }
   }
 
-  // PHP Laravel / Monolog: `production.ERROR: message`
-  const monolog = PHP_MONOLOG_LEVEL_RE.exec(trimmedRest)
-  if (monolog) {
-    return {
-      timestamp,
-      displayTime,
-      level: normalizeLevel(monolog[2]),
-      levelExplicit: true,
-      ctx: extraCtx || monolog[1],
-      traceId,
-      message: monolog[3].trimEnd()
-    }
-  }
-
-  // Leading bracket level: `[ERROR] ...` / `[ERR] ...` / `[WARN] ...`
-  const bracketLvl = LEADING_BRACKET_LEVEL_RE.exec(trimmedRest)
-  if (bracketLvl) {
-    return {
-      timestamp,
-      displayTime,
-      level: normalizeLevel(bracketLvl[1]),
-      levelExplicit: true,
-      ctx: extraCtx,
-      traceId,
-      message: bracketLvl[2].trimEnd()
-    }
-  }
-
-  // Leading `[module] level message`: `[云端接入] warn MQTT 连接断开` or `[main] ERROR Svc - failed`
-  const bracketMod = BRACKET_MODULE_LEVEL_RE.exec(trimmedRest)
-  if (bracketMod) {
-    return {
-      timestamp,
-      displayTime,
-      level: normalizeLevel(bracketMod[2]),
-      levelExplicit: true,
-      ctx: extraCtx || bracketMod[1],
-      traceId,
-      message: (bracketMod[3] ?? bracketMod[4] ?? '').trimEnd()
-    }
-  }
-
-  // Leading bare level: `ERROR 12345 --- [main] c.a.Svc : msg` / `ERROR - mod - msg` / `SEVERE [main] ...`
-  const bareLvl = LEADING_BARE_LEVEL_RE.exec(trimmedRest)
-  if (bareLvl) {
-    return {
-      timestamp,
-      displayTime,
-      level: normalizeLevel(bareLvl[1]),
-      levelExplicit: true,
-      ctx: extraCtx,
-      traceId,
-      message: bareLvl[2].trimEnd()
-    }
-  }
-
-  // Fallback level keyword anywhere in header line
-  const fallbackLvl = FALLBACK_LEVEL_RE.exec(trimmedRest)
+  const fallbackLvl = rawLevel ? null : FALLBACK_LEVEL_RE.exec(trimmedRest)
+  const matchedLevel = rawLevel ?? fallbackLvl?.[1]
   return {
     timestamp,
     displayTime,
-    level: fallbackLvl
-      ? normalizeLevel(fallbackLvl[1])
-      : isErrFile
-        ? 'ERRO'
-        : 'INFO',
-    levelExplicit: Boolean(fallbackLvl),
-    ctx: extraCtx,
+    level: matchedLevel ? normalizeLevel(matchedLevel) : isErrFile ? 'ERRO' : 'INFO',
+    levelExplicit: Boolean(matchedLevel),
+    ctx,
     traceId,
-    message: trimmedRest.trimEnd()
+    message: message.trimEnd()
   }
 }
 
@@ -695,7 +599,7 @@ function parseAccessLogLine(line: string): ParsedHeader | null {
   const m = ACCESS_LOG_RE.exec(line)
   if (!m) return null
 
-  const [, vhost, rawIp, , , rawTs, reqLine, statusStr, bytesStr, extra] = m
+  const [, , rawIp, , , rawTs, reqLine, statusStr, bytesStr, extra] = m
   const timestamp = normalizeClfTimestamp(rawTs)
   const statusCode = Number(statusStr) || 0
 
@@ -723,6 +627,9 @@ function parseAccessLogLine(line: string): ParsedHeader | null {
   const reqSummary = method ? `${method} ${reqPath}` : reqPath
   const message = `${reqSummary} -> ${statusCode}${sizeSuffix}`
 
+  const http: HttpErrorMeta = { statusCode, method, path: reqPath }
+  if (clientIp) http.clientIp = clientIp
+
   return {
     timestamp,
     displayTime: extractDisplayTime(timestamp),
@@ -730,13 +637,7 @@ function parseAccessLogLine(line: string): ParsedHeader | null {
     levelExplicit: statusCode >= 400,
     traceId,
     message,
-    http: {
-      statusCode,
-      method,
-      host: vhost || undefined,
-      path: reqPath,
-      clientIp
-    }
+    http
   }
 }
 
@@ -794,11 +695,7 @@ function parseLogfmtLine(line: string, isErrFile: boolean): ParsedHeader | null 
       continue
     }
     if (embeddedStackLines.length === 0 && LOGFMT_STACK_KEYS.has(low) && val.includes('\n')) {
-      const stackRows = val.replace(/\r\n/g, '\n').split('\n')
-      if (stackRows[0]?.trim() !== 'Stack:') {
-        embeddedStackLines.push('Stack:')
-      }
-      embeddedStackLines.push(...stackRows)
+      pushEmbeddedStack(embeddedStackLines, val)
       continue
     }
     if (val !== '') {
@@ -816,14 +713,11 @@ function parseLogfmtLine(line: string, isErrFile: boolean): ParsedHeader | null 
       ? `${headline} ${extraParts.join(' ')}`
       : headline || extraParts.join(' ') || line.trim()
 
-  let level: LogLevel
-  if (rawLevel) {
-    level = normalizeLevel(rawLevel)
-  } else if (cleanErr || embeddedStackLines.length > 0 || isErrFile) {
-    level = 'ERRO'
-  } else {
-    level = 'INFO'
-  }
+  const level = resolveStructuredLevel(
+    rawLevel,
+    Boolean(cleanErr) || embeddedStackLines.length > 0,
+    isErrFile
+  )
 
   return {
     timestamp,
@@ -857,7 +751,23 @@ function parseHeaderLine(line: string, isErrFile: boolean): ParsedHeader | null 
     return parseJsonLogLine(line, isErrFile)
   }
 
-  // Fast path for digit-leading lines (ISO/slash dates, HTTP logs, time-only, IPv4 Access Log)
+  if (c0 === 35) {
+    const seqDated = SEQ_DATED_HEADER_RE.exec(line)
+    if (seqDated) return parseRestWithLevel(seqDated[1], seqDated[2], isErrFile)
+    const seqUptime = SEQ_UPTIME_HEADER_RE.exec(line)
+    if (seqUptime) {
+      return parseRestWithLevel(
+        seqUptime[1],
+        seqUptime[3],
+        isErrFile,
+        undefined,
+        `+${seqUptime[2].replace(',', '.')}`
+      )
+    }
+    return null
+  }
+
+  // Digit-leading lines: structured service/HTTP, compact module, time-only, or shared date/month/access paths
   if (c0 >= 48 && c0 <= 57) {
     const svc = STRUCTURED_SERVICE_RE.exec(line)
     if (svc) {
@@ -888,9 +798,7 @@ function parseHeaderLine(line: string, isErrFile: boolean): ParsedHeader | null 
     }
 
     const broadDate = BROAD_DATE_TS_RE.exec(line)
-    if (broadDate) {
-      return parseRestWithLevel(broadDate[1], broadDate[2], isErrFile)
-    }
+    if (broadDate) return parseRestWithLevel(broadDate[1], broadDate[2], isErrFile)
 
     const compactMod = COMPACT_MODULE_LEVEL_RE.exec(line)
     if (compactMod) {
@@ -907,9 +815,7 @@ function parseHeaderLine(line: string, isErrFile: boolean): ParsedHeader | null 
     }
 
     const monthTs = MONTH_NAME_TS_RE.exec(line)
-    if (monthTs) {
-      return parseRestWithLevel(monthTs[1], monthTs[2], isErrFile)
-    }
+    if (monthTs) return parseRestWithLevel(monthTs[1], monthTs[2], isErrFile)
 
     const timeOnlyLvl = TIME_ONLY_LEVEL_RE.exec(line)
     if (timeOnlyLvl) {
@@ -925,39 +831,10 @@ function parseHeaderLine(line: string, isErrFile: boolean): ParsedHeader | null 
     return parseAccessLogLine(line)
   }
 
-  // Fast path for `#`-prefixed sequence logs (`#4 2026-11-27 08:21:06 系统/信息 ...`, `#1 时间未校准 · 开机 00:00:20 启动/信息 ...`)
-  // Carefully avoids matching PHP stack frames like `#0 /var/www/app.php(42): ...`
-  if (c0 === 35) {
-    const seqDated = SEQ_DATED_HEADER_RE.exec(line)
-    if (seqDated) {
-      return parseRestWithLevel(seqDated[1], seqDated[2], isErrFile)
-    }
-
-    const seqUptime = SEQ_UPTIME_HEADER_RE.exec(line)
-    if (seqUptime) {
-      return parseRestWithLevel(
-        seqUptime[1],
-        seqUptime[3],
-        isErrFile,
-        undefined,
-        `+${seqUptime[2].replace(',', '.')}`
-      )
-    }
-
-    return null
-  }
-
-  // Fast path for `[`-prefixed lines (`[2026-...]`, `[11:22:43 ERR]`, `[http-nio-...]11:22:43 ...`)
+  // `[`-prefixed lines (`[2026-...]`, `[11:22:43 ERR]`, `[http-nio-...]11:22:43 ...`)
   if (c0 === 91) {
-    const broadDate = BROAD_DATE_TS_RE.exec(line)
-    if (broadDate) {
-      return parseRestWithLevel(broadDate[1], broadDate[2], isErrFile)
-    }
-
-    const monthTs = MONTH_NAME_TS_RE.exec(line)
-    if (monthTs) {
-      return parseRestWithLevel(monthTs[1], monthTs[2], isErrFile)
-    }
+    const dated = BROAD_DATE_TS_RE.exec(line) ?? MONTH_NAME_TS_RE.exec(line)
+    if (dated) return parseRestWithLevel(dated[1], dated[2], isErrFile)
 
     const bracketTimeLvl = BRACKET_TIME_LEVEL_RE.exec(line)
     if (bracketTimeLvl) {
@@ -971,24 +848,12 @@ function parseHeaderLine(line: string, isErrFile: boolean): ParsedHeader | null 
     }
 
     const threadTime = THREAD_TIME_RE.exec(line)
-    if (threadTime) {
-      const [, threadCtx, timeStr, rest] = threadTime
-      return parseRestWithLevel(timeStr, rest, isErrFile, threadCtx)
-    }
-
-    return null
+    return threadTime ? parseRestWithLevel(threadTime[2], threadTime[3], isErrFile, threadTime[1]) : null
   }
 
-  // IPv6 `::1` or `-` Access Log
-  if (c0 === 58 || c0 === 45) {
-    return parseAccessLogLine(line)
-  }
-
-  // Remaining headers: Month-name Syslog (`Nov 27 ...`), ASP.NET (`fail: ...`), vhost Access Log, or logfmt
+  // Remaining headers: Month-name Syslog (`Nov 27 ...`), ASP.NET (`fail: ...`), IPv6/vhost Access Log, or logfmt
   const monthTs = MONTH_NAME_TS_RE.exec(line)
-  if (monthTs) {
-    return parseRestWithLevel(monthTs[1], monthTs[2], isErrFile)
-  }
+  if (monthTs) return parseRestWithLevel(monthTs[1], monthTs[2], isErrFile)
 
   const dotnet = DOTNET_LEVEL_RE.exec(line)
   if (dotnet) {
@@ -1001,12 +866,7 @@ function parseHeaderLine(line: string, isErrFile: boolean): ParsedHeader | null 
     }
   }
 
-  const accessParsed = parseAccessLogLine(line)
-  if (accessParsed) {
-    return accessParsed
-  }
-
-  return parseLogfmtLine(line, isErrFile)
+  return parseAccessLogLine(line) ?? parseLogfmtLine(line, isErrFile)
 }
 
 function parseStandaloneExceptionHeader(line: string): ParsedHeader | null {

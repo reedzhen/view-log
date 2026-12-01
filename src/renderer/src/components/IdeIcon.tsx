@@ -5,7 +5,6 @@ import type { IdeType } from '../../../shared/types'
 interface IdeIconProps {
   ide: IdeType
   size?: number
-  className?: string
 }
 
 interface JetBrainsBadgeSpec {
@@ -72,9 +71,9 @@ const JETBRAINS_BADGES: Partial<Record<IdeType, JetBrainsBadgeSpec>> = {
   }
 }
 
-export function IdeIcon({ ide, size = 14, className = '' }: IdeIconProps): React.JSX.Element {
+export function IdeIcon({ ide, size = 14 }: IdeIconProps): React.JSX.Element {
   const uid = useId().replace(/:/g, '')
-  const baseClass = `shrink-0 ${className}`.trim()
+  const baseClass = 'shrink-0'
 
   const jbSpec = JETBRAINS_BADGES[ide]
   if (jbSpec) {

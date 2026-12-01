@@ -13,14 +13,14 @@ import { DEFAULT_MCP_PORT, type McpConfigPatch, type McpRuntimeState } from '../
 import { MCP_TOOL_NAMES, formatLocalHms } from '../../../shared/utils'
 import { useCopyFeedback } from '../hooks/useCopyFeedback'
 import { useI18n, type MessageKey } from '../i18n'
-import { SwitchToggle } from './SlideOverDrawer'
+import { cleanIpcError } from '../utils/format'
+import { SegmentedPicker, SwitchToggle } from './SlideOverDrawer'
 
 type McpSnippetFormat = 'json' | 'claude' | 'codex' | 'vscode'
 
 interface McpSettingsPanelProps {
   state: McpRuntimeState | null
-  onUpdateConfig: (patch: McpConfigPatch) => Promise<void>
-  onRegenerateToken: () => Promise<void>
+  showToast: (kind: 'info' | 'error', text: string) => void
 }
 
 const FORMAT_HINT_KEYS: Record<McpSnippetFormat, MessageKey> = {
@@ -68,12 +68,24 @@ function buildClientSnippet(format: McpSnippetFormat, endpoint: string, token: s
   ].join('\n')
 }
 
-export function McpSettingsPanel({
-  state,
-  onUpdateConfig,
-  onRegenerateToken
-}: McpSettingsPanelProps): React.JSX.Element {
+export function McpSettingsPanel({ state, showToast }: McpSettingsPanelProps): React.JSX.Element {
   const { t } = useI18n()
+  const onUpdateConfig = async (patch: McpConfigPatch): Promise<void> => {
+    try {
+      const next = await window.viewLog.updateMcpConfig(patch)
+      if (next.error) showToast('error', next.error)
+    } catch (err) {
+      showToast('error', cleanIpcError(err))
+    }
+  }
+  const onRegenerateToken = async (): Promise<void> => {
+    try {
+      await window.viewLog.regenerateMcpToken()
+      showToast('info', t('settings.mcp.tokenRegenerated'))
+    } catch (err) {
+      showToast('error', cleanIpcError(err))
+    }
+  }
   const [portDraft, setPortDraft] = useState(String(state?.config.port ?? DEFAULT_MCP_PORT))
   const [tokenVisible, setTokenVisible] = useState(false)
   const [format, setFormat] = useState<McpSnippetFormat>('json')
@@ -240,30 +252,17 @@ export function McpSettingsPanel({
       <div className={`space-y-3.5 transition-opacity ${enabled ? '' : 'opacity-55'}`}>
         <div className="space-y-2 border-t border-[var(--vl-border-subtle)] pt-3.5">
           <div className="flex items-center justify-between gap-2">
-            <div className="inline-flex rounded-lg border border-[var(--vl-border)] bg-[var(--vl-surface)] p-0.5">
-              {(
-                [
-                  { id: 'json', label: t('settings.mcp.clientJson') },
-                  { id: 'claude', label: 'Claude Code' },
-                  { id: 'codex', label: 'Codex' },
-                  { id: 'vscode', label: 'VS Code' }
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  data-testid={`settings-mcp-client-${tab.id}`}
-                  onClick={() => setFormat(tab.id)}
-                  className={`rounded-md px-2.5 py-1 text-[11.5px] transition ${
-                    format === tab.id
-                      ? 'bg-[var(--vl-bg)] font-medium text-[var(--vl-text)] shadow-2xs'
-                      : 'text-[var(--vl-text-muted)] hover:text-[var(--vl-text)]'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
+            <SegmentedPicker<McpSnippetFormat>
+              value={format}
+              buttonClassName="px-2.5 py-1 text-[11.5px]"
+              options={[
+                { id: 'json', label: t('settings.mcp.clientJson'), testId: 'settings-mcp-client-json' },
+                { id: 'claude', label: 'Claude Code', testId: 'settings-mcp-client-claude' },
+                { id: 'codex', label: 'Codex', testId: 'settings-mcp-client-codex' },
+                { id: 'vscode', label: 'VS Code', testId: 'settings-mcp-client-vscode' }
+              ]}
+              onSelect={setFormat}
+            />
 
             <button
               type="button"

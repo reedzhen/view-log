@@ -251,7 +251,6 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
     // 7. Same-day cross-file TraceId lookup
     const traceRes = await source.traceSearch({
       traceId: '11112222333344445555666677770001',
-      date: '2026-11-26',
       files: ['2026-11-26.log', 'error-20261126.log']
     })
     expect(traceRes.entries).toHaveLength(2)
@@ -264,9 +263,38 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
     const ctx = await source.readContext({
       file: 'error-20261126.log',
       line: 12,
-      radius: 4
+      before: 4,
+      after: 4
     })
     expect(ctx.entries.length).toBeGreaterThan(0)
+    const ctxPaged = await source.readContext({ file: 'error-20261126.log', line: 12, before: 6, after: 5 })
+    expect(ctxPaged.startLine).toBe(6)
+    expect(ctxPaged.entries[0].startLine).toBeGreaterThanOrEqual(6)
+
+    // Trailing blank line at the remote sed window edge must still preserve actual endLine
+    fs.writeFileSync(
+      path.join(logDir, 'blank-edge-2026-11-26.log'),
+      `${[
+        ...Array.from({ length: 14 }, (_, i) => `2026-11-26T10:00:00Z [INFO] line ${i + 1}`),
+        '',
+        '2026-11-26T10:00:01Z [INFO] line 16 after blank'
+      ].join('\n')}\n`,
+      'utf8'
+    )
+    const sshBlankEdge = await source.readContext({
+      file: 'blank-edge-2026-11-26.log',
+      line: 10,
+      before: 5,
+      after: 5
+    })
+    expect(sshBlankEdge.endLine).toBe(15)
+    const sshRealEof = await source.readContext({
+      file: 'blank-edge-2026-11-26.log',
+      line: 12,
+      before: 5,
+      after: 10
+    })
+    expect(sshRealEof.endLine).toBe(16)
 
     // 8b. JSONL file fast search & level filter over SSH
     fs.writeFileSync(
@@ -296,6 +324,50 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
     expect(jsonLevelRes.entries).toHaveLength(1)
     expect(jsonLevelRes.entries[0].ctx).toBe('DEV2026000001')
     expect(jsonLevelRes.entries[0].isJson).toBe(true)
+
+    // 8b2. Multi-term AND search over SSH (both JSONL pipe & multi-line plain+stack post-filter)
+    const jsonAndRes = await source.search({
+      file: 'json-2026-11-26.log',
+      query: 'DEV2026000001',
+      extraTerms: ['设备上报解析失败']
+    })
+    expect(jsonAndRes.entries).toHaveLength(1)
+    expect(jsonAndRes.entries[0].level).toBe('ERRO')
+
+    // Numeric extraTerm in JSONL pipe must not collide with `-n` line-number prefixes and trip `-m` early
+    const jsonLineNoLines: string[] = []
+    for (let i = 1; i <= 45; i++) {
+      jsonLineNoLines.push(
+        JSON.stringify({
+          time: '2026-11-26 08:00:00.000',
+          level: i === 42 ? 'ERRO' : 'INFO',
+          path: '/api/orders',
+          status: i === 42 ? 503 : 200
+        })
+      )
+    }
+    fs.writeFileSync(
+      path.join(logDir, 'json-lineno-2026-11-26.log'),
+      `${jsonLineNoLines.join('\n')}\n`
+    )
+    const jsonNumericAndRes = await source.search({
+      file: 'json-lineno-2026-11-26.log',
+      query: '/api/orders',
+      extraTerms: ['5'],
+      maxMatches: 3
+    })
+    expect(jsonNumericAndRes.entries).toHaveLength(1)
+    expect(jsonNumericAndRes.entries[0].startLine).toBe(42)
+    expect(jsonNumericAndRes.truncated).toBe(false)
+    const plainAndRes = await source.search({
+      file: 'error-20261126.log',
+      query: '1008',
+      extraTerms: ['auth.go']
+    })
+    expect(plainAndRes.entries.length).toBeGreaterThan(0)
+    expect(plainAndRes.entries.every((e) => e.stackLines?.some((l) => l.includes('auth.go')))).toBe(
+      true
+    )
 
     // 8c. SSH analyzeFile head vs tail sampling over real SSH channel
     const sampleLines: string[] = []
@@ -958,10 +1030,8 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
                 directory: '',
                 name: 'link-2020-11-27.log',
                 date: g.date,
-                dateSource: 'filename' as const,
                 category: 'service' as const,
                 size: 128,
-                mtimeMs: g.files[0].mtimeMs,
                 isGzip: false
               },
               {
@@ -969,10 +1039,8 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
                 directory: 'escape-sub',
                 name: 'outside-secret-2020-11-27.log',
                 date: g.date,
-                dateSource: 'filename' as const,
                 category: 'service' as const,
                 size: 128,
-                mtimeMs: g.files[0].mtimeMs,
                 isGzip: false
               }
             ]
@@ -1019,17 +1087,14 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
     const stubGroups = [
       {
         date: '2020-11-27',
-        totalSize: 300 * 1024 * 1024,
         files: [
           {
             relativePath: 'huge-2020-11-27.log',
             directory: '',
             name: 'huge-2020-11-27.log',
             date: '2020-11-27',
-            dateSource: 'filename' as const,
             category: 'service' as const,
             size: 300 * 1024 * 1024,
-            mtimeMs: 1606435200000,
             isGzip: false
           },
           {
@@ -1037,10 +1102,8 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
             directory: '',
             name: 'ok-2020-11-27.log.gz',
             date: '2020-11-27',
-            dateSource: 'filename' as const,
             category: 'service' as const,
             size: 1024,
-            mtimeMs: 1606435200000,
             isGzip: true
           }
         ]
@@ -1104,17 +1167,14 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
     const plainBatchGroups = [
       {
         date: '2020-11-27',
-        totalSize: 2048,
         files: [
           {
             relativePath: 'a-2020-11-27.log',
             directory: '',
             name: 'a-2020-11-27.log',
             date: '2020-11-27',
-            dateSource: 'filename' as const,
             category: 'service' as const,
             size: 1024,
-            mtimeMs: 1606435200000,
             isGzip: false
           },
           {
@@ -1122,10 +1182,8 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
             directory: '',
             name: 'b-2020-11-27.log',
             date: '2020-11-27',
-            dateSource: 'filename' as const,
             category: 'service' as const,
             size: 1024,
-            mtimeMs: 1606435200000,
             isGzip: false
           }
         ]

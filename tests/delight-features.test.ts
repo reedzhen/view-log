@@ -265,14 +265,17 @@ describe('#4 Search Noise-Exclusion (parser + Local + SSH integration)', () => {
   it('parses -term, -"phrase", literal "-flag", and preserves regex mode', () => {
     expect(parseSearchQuery('timeout -health -"kube probe"', false)).toEqual({
       query: 'timeout',
+      positiveTerms: ['timeout'],
       excludeTerms: ['health', 'kube probe']
     })
     expect(parseSearchQuery('"-flag" -noise', false)).toEqual({
       query: '-flag',
+      positiveTerms: ['-flag'],
       excludeTerms: ['noise']
     })
     expect(parseSearchQuery('timeout -health', true)).toEqual({
       query: 'timeout -health',
+      positiveTerms: [],
       excludeTerms: []
     })
 
@@ -400,18 +403,16 @@ describe('#5, #6, #7 Audio Sonar defaults, Compare Yesterday diff, and Shift Bri
       name: path.basename(relativePath),
       directory,
       date,
-      dateSource: 'filename',
       category: 'service',
       size: 100,
-      mtimeMs: Date.now(),
       isGzip: relativePath.endsWith('.gz')
     })
 
     const todayFile = makeFile('api/app-2026-11-27.log', '2026-11-27')
     const olderGzFile = makeFile('api/app-2026-11-25.log.gz', '2026-11-25')
     const groups: DateGroup[] = [
-      { date: '2026-11-27', totalSize: 100, files: [todayFile] },
-      { date: '2026-11-25', totalSize: 100, files: [olderGzFile] }
+      { date: '2026-11-27', files: [todayFile] },
+      { date: '2026-11-25', files: [olderGzFile] }
     ]
 
     expect(findYesterdayCounterpart(todayFile, groups)?.relativePath).toBe('api/app-2026-11-25.log.gz')

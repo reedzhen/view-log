@@ -1,11 +1,22 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Check, Eraser, FileCode, GitBranch } from '@phosphor-icons/react'
+import { Eraser, FileCode, GitBranch } from '@phosphor-icons/react'
 import { compileHighlightRegex, desensitizeText, getEntryRawText } from '../../../shared/logEntry'
+import {
+  diffParsedTimestampMs,
+  formatElapsedMs,
+  parseEntryTimestampMs,
+  type ParsedTimestampMs
+} from '../../../shared/timeline'
 import type { LogEntry, TraceSearchResponse } from '../../../shared/types'
 import { useCopyFeedback } from '../hooks/useCopyFeedback'
 import { useI18n } from '../i18n'
 import { LogEntryRow } from './LogEntryRow'
-import { SlideOverDrawer } from './SlideOverDrawer'
+import {
+  CopyFeedbackButton,
+  LevelCountBadges,
+  SlideOverDrawer,
+  type LevelBadgeItem
+} from './SlideOverDrawer'
 import { VirtualLogList } from './VirtualLogList'
 
 interface TraceDrawerProps {
@@ -15,11 +26,7 @@ interface TraceDrawerProps {
   loading: boolean
   data: TraceSearchResponse | null
   error: string | null
-  syntaxHighlight: boolean
-  canOpenInIde?: boolean
-  preferredIdeLabel?: string
-  onOpenCodeLocation?: (codeLocation: string) => void
-  onCopyForAi?: () => Promise<boolean>
+  onCopyForAi: () => Promise<boolean>
   onClose: () => void
 }
 
@@ -44,10 +51,6 @@ export function TraceDrawer({
   loading,
   data,
   error,
-  syntaxHighlight,
-  canOpenInIde = false,
-  preferredIdeLabel = 'IDE',
-  onOpenCodeLocation,
   onCopyForAi,
   onClose
 }: TraceDrawerProps): React.JSX.Element | null {
@@ -67,47 +70,77 @@ export function TraceDrawer({
     let erroCount = 0
     let warnCount = 0
     const files = new Set<string>()
+    let firstTs: ParsedTimestampMs | null = null
+    let lastTs: ParsedTimestampMs | null = null
+    let timedCount = 0
     for (const e of entries) {
       if (e.level === 'ERRO') erroCount++
       else if (e.level === 'WARN') warnCount++
       if (e.sourceFile) files.add(e.sourceFile)
+      const ts = parseEntryTimestampMs(e)
+      if (ts !== null) {
+        if (firstTs === null) firstTs = ts
+        lastTs = ts
+        timedCount++
+      }
     }
+    const totalElapsedMs =
+      timedCount > 1 && firstTs !== null && lastTs !== null
+        ? diffParsedTimestampMs(firstTs, lastTs)
+        : null
     return {
       total: entries.length,
       erroCount,
       warnCount,
       fileCount: files.size,
-      timeSpan: formatTraceTimeSpan(entries)
+      timeSpan: formatTraceTimeSpan(entries),
+      totalElapsedMs
     }
   }, [data?.entries])
 
-  const levelBadges = useMemo(() => {
-    const items = [
-      {
-        lvl: 'ERRO' as const,
-        other: 'WARN' as const,
-        count: traceMeta.erroCount,
-        bg: 'var(--vl-erro-bg)',
-        fg: 'var(--vl-erro)',
-        ring: 'ring-[var(--vl-erro)]'
-      },
-      {
-        lvl: 'WARN' as const,
-        other: 'ERRO' as const,
-        count: traceMeta.warnCount,
-        bg: 'var(--vl-warn-bg)',
-        fg: 'var(--vl-warn)',
-        ring: 'ring-[var(--vl-warn)]'
-      }
-    ]
-    return items.filter((b) => b.count > 0)
-  }, [traceMeta.erroCount, traceMeta.warnCount])
+  const levelBadges = useMemo<LevelBadgeItem[]>(
+    () =>
+      [
+        {
+          lvl: 'ERRO' as const,
+          other: 'WARN' as const,
+          count: traceMeta.erroCount,
+          canToggle: traceMeta.erroCount < traceMeta.total,
+          title: t('trace.filterByLevelTitle', { level: 'ERRO' })
+        },
+        {
+          lvl: 'WARN' as const,
+          other: 'ERRO' as const,
+          count: traceMeta.warnCount,
+          canToggle: traceMeta.warnCount < traceMeta.total,
+          title: t('trace.filterByLevelTitle', { level: 'WARN' })
+        }
+      ].filter((b) => b.count > 0),
+    [traceMeta.erroCount, traceMeta.warnCount, traceMeta.total, t]
+  )
 
   const visibleEntries = useMemo(() => {
     if (!data) return []
     if (levelFilter === 'ALL') return data.entries
     return data.entries.filter((e) => e.level === levelFilter)
   }, [data, levelFilter])
+
+  // Adjacent step durations between consecutive visible entries (ms); incompatible or inverted gaps are omitted
+  const stepDeltaMsById = useMemo(() => {
+    const map = new Map<string, number>()
+    let prevTs: ParsedTimestampMs | null = null
+    for (const entry of visibleEntries) {
+      const curTs = parseEntryTimestampMs(entry)
+      if (curTs !== null) {
+        const delta = prevTs ? diffParsedTimestampMs(prevTs, curTs) : null
+        if (delta !== null) {
+          map.set(entry.id, delta)
+        }
+        prevTs = curTs
+      }
+    }
+    return map
+  }, [visibleEntries])
 
   const handleCopyMaskedTrace = (): void => {
     if (!data || data.entries.length === 0) return
@@ -129,19 +162,46 @@ export function TraceDrawer({
   }
 
   const renderTraceRow = useCallback(
-    (entry: LogEntry) => (
-      <LogEntryRow
-        entry={entry}
-        highlightRegex={traceRegex}
-        globalExpandStacks={true}
-        syntaxHighlight={syntaxHighlight}
-        showSourceBadge={true}
-        canOpenInIde={canOpenInIde}
-        preferredIdeLabel={preferredIdeLabel}
-        onOpenCodeLocation={onOpenCodeLocation}
-      />
-    ),
-    [traceRegex, syntaxHighlight, canOpenInIde, preferredIdeLabel, onOpenCodeLocation]
+    (entry: LogEntry) => {
+      const deltaMs = stepDeltaMsById.get(entry.id)
+      const isSlow = deltaMs !== undefined && deltaMs >= 500
+      const isVerySlow = deltaMs !== undefined && deltaMs >= 2000
+      return (
+        <div>
+          {deltaMs !== undefined && (
+            <div
+              data-testid="trace-step-delta"
+              className="flex items-center gap-2 bg-[var(--vl-bg)] px-3 py-0.5 font-mono text-[10px] select-none @[740px]:px-3.5"
+            >
+              <span className="w-10 shrink-0 text-right text-[var(--vl-text-dim)] opacity-60">↓</span>
+              <span
+                className={
+                  isSlow ? 'rounded px-1.5 py-px font-semibold tabular-nums' : 'tabular-nums text-[var(--vl-text-dim)]'
+                }
+                style={
+                  isVerySlow
+                    ? { backgroundColor: 'var(--vl-erro-bg)', color: 'var(--vl-erro)' }
+                    : isSlow
+                      ? { backgroundColor: 'var(--vl-warn-bg)', color: 'var(--vl-warn)' }
+                      : undefined
+                }
+              >
+                {formatElapsedMs(deltaMs)}
+              </span>
+              <span className="flex-1 border-t border-dashed border-[var(--vl-border-subtle)]" />
+            </div>
+          )}
+          <LogEntryRow
+            entry={entry}
+            highlightRegex={traceRegex}
+            globalExpandStacks={true}
+            showSourceBadge={true}
+            allowCrossFileTrace={false}
+          />
+        </div>
+      )
+    },
+    [stepDeltaMsById, traceRegex]
   )
 
   return (
@@ -178,33 +238,29 @@ export function TraceDrawer({
               </code>
             )}
 
-            {data &&
-              levelBadges.map((b) => {
-                const canToggle = b.count < traceMeta.total
-                const label = `${b.lvl} ${b.count}`
-                return canToggle ? (
-                  <button
-                    key={b.lvl}
-                    type="button"
-                    onClick={() => setLevelFilter((prev) => (prev === b.lvl ? 'ALL' : b.lvl))}
-                    title={t('trace.filterByLevelTitle', { level: b.lvl })}
-                    className={`rounded px-1.5 py-0.5 font-mono font-semibold transition ${
-                      levelFilter === b.other ? 'opacity-45 hover:opacity-80' : ''
-                    } ${levelFilter === b.lvl ? `ring-1 ${b.ring}` : ''}`}
-                    style={{ backgroundColor: b.bg, color: b.fg }}
-                  >
-                    {label}
-                  </button>
-                ) : (
-                  <span
-                    key={b.lvl}
-                    className="rounded px-1.5 py-0.5 font-mono font-semibold"
-                    style={{ backgroundColor: b.bg, color: b.fg }}
-                  >
-                    {label}
-                  </span>
-                )
-              })}
+            {data && (
+              <LevelCountBadges
+                items={levelBadges}
+                activeFilter={levelFilter}
+                onToggle={(lvl) => setLevelFilter((prev) => (prev === lvl ? 'ALL' : lvl))}
+              />
+            )}
+
+            {data && traceMeta.totalElapsedMs !== null && (
+              <span
+                data-testid="trace-total-elapsed"
+                className="rounded px-1.5 py-0.5 font-mono font-semibold tabular-nums"
+                style={
+                  traceMeta.totalElapsedMs >= 2000
+                    ? { backgroundColor: 'var(--vl-erro-bg)', color: 'var(--vl-erro)' }
+                    : traceMeta.totalElapsedMs >= 500
+                      ? { backgroundColor: 'var(--vl-warn-bg)', color: 'var(--vl-warn)' }
+                      : { backgroundColor: 'var(--vl-surface-2)', color: 'var(--vl-text-secondary)' }
+                }
+              >
+                {t('trace.totalElapsed', { elapsed: formatElapsedMs(traceMeta.totalElapsedMs, false) })}
+              </span>
+            )}
 
             {data && (
               <span className="text-[var(--vl-text-muted)]">
@@ -222,50 +278,29 @@ export function TraceDrawer({
       headerRight={
         data && data.entries.length > 0 ? (
           <div className="inline-flex overflow-hidden rounded-md border border-[var(--vl-border)]">
-            <button
-              type="button"
-              data-testid="trace-copy-masked-btn"
+            <CopyFeedbackButton
+              copied={copiedMode === 'masked'}
+              testId="trace-copy-masked-btn"
               onClick={handleCopyMaskedTrace}
+              icon={<Eraser size={13} />}
+              label={t('trace.maskedCopy')}
+              copiedLabel={t('trace.copiedMasked')}
+              checkColor="var(--vl-ctx)"
               className="flex h-7 items-center gap-1.5 bg-[var(--vl-bg)] px-2.5 text-xs font-medium text-[var(--vl-text-secondary)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
-            >
-              {copiedMode === 'masked' ? (
-                <>
-                  <Check size={13} weight="bold" style={{ color: 'var(--vl-ctx)' }} />
-                  <span>{t('trace.copiedMasked')}</span>
-                </>
-              ) : (
-                <>
-                  <Eraser size={13} />
-                  <span>{t('trace.maskedCopy')}</span>
-                </>
-              )}
-            </button>
-            {onCopyForAi && (
-              <>
-                <div className="w-px bg-[var(--vl-border)]" />
-                <button
-                  type="button"
-                  data-testid="trace-copy-ai-btn"
-                  disabled={buildingAi}
-                  onClick={() => void handleCopyTraceForAi()}
-                  title={t('trace.copyForAiTitle')}
-                  className="flex h-7 items-center gap-1.5 px-2.5 text-xs font-medium transition hover:opacity-90 disabled:opacity-55"
-                  style={{ backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }}
-                >
-                  {copiedMode === 'ai' ? (
-                    <>
-                      <Check size={13} weight="bold" />
-                      <span>{t('trace.copiedForAi')}</span>
-                    </>
-                  ) : (
-                    <>
-                      <FileCode size={13} />
-                      <span>{t('trace.copyForAi')}</span>
-                    </>
-                  )}
-                </button>
-              </>
-            )}
+            />
+            <div className="w-px bg-[var(--vl-border)]" />
+            <CopyFeedbackButton
+              copied={copiedMode === 'ai'}
+              testId="trace-copy-ai-btn"
+              disabled={buildingAi}
+              onClick={() => void handleCopyTraceForAi()}
+              title={t('trace.copyForAiTitle')}
+              icon={<FileCode size={13} />}
+              label={t('trace.copyForAi')}
+              copiedLabel={t('trace.copiedForAi')}
+              className="flex h-7 items-center gap-1.5 px-2.5 text-xs font-medium transition hover:opacity-90 disabled:opacity-55"
+              style={{ backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }}
+            />
           </div>
         ) : null
       }

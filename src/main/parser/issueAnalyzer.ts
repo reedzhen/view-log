@@ -1,11 +1,10 @@
 import { extractPrimaryCodeLocation } from '../../shared/codeLocation'
 import { pickLocaleText, type Locale } from '../../shared/locale'
 import { getEntryRawText } from '../../shared/logEntry'
+import { parseEntrySecondsOfDay } from '../../shared/timeline'
 import type { AnalyzeSampleMode, FileIssueReport, IssueCluster, LogEntry } from '../../shared/types'
+import { normalizeHttpPathForCluster, stripHttpQuery } from '../../shared/utils'
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const HEX_ID_RE = /^[0-9a-f]{16,64}$/i
-const PURE_INT_RE = /^\d+$/
 // Generic leading context token wrapped in braces, e.g. `{worker-3}` or `{DEV2026000001}` (excludes JSON objects)
 const LEADING_CTX_TOKEN_RE = /^\{([A-Za-z0-9_.:-]{4,48})\}\s+(.+)$/
 // Trailing parenthesized key-value / context metadata common across Java, C#, PHP, Go, Python logs
@@ -14,37 +13,6 @@ const TRAILING_PAREN_META_RE = /\s+(\((?:[^()]{1,120}(?:=|: )[^()]*|\{[^{}]*\})\
 const TRAILING_JSON_CTX_RE = /\s+(\{"[^"]+"\s*:.*)$/
 // Trailing key=value parameters (supports ASCII & CJK keys like `elapsed=100ms`, `耗时=10000ms`, `seq=12`)
 const TRAILING_KV_RE = /\s+((?:[\p{L}_][\p{L}0-9_.-]{0,24})=(?:[^\s,)]+).*)$/u
-
-/**
- * Strip query string and hash from a URL path so cards show a clean endpoint
- * without long dynamic query parameters.
- */
-export function stripHttpQuery(rawPath: string): string {
-  const qIdx = rawPath.indexOf('?')
-  const hIdx = rawPath.indexOf('#')
-  let end = rawPath.length
-  if (qIdx !== -1 && qIdx < end) end = qIdx
-  if (hIdx !== -1 && hIdx < end) end = hIdx
-  return rawPath.slice(0, end)
-}
-
-/**
- * Normalize dynamic path segments (numeric IDs, UUIDs, long hex tokens) for clustering keys.
- */
-export function normalizeHttpPathForCluster(rawPath: string): string {
-  const clean = stripHttpQuery(rawPath)
-  if (!clean) return ''
-  return clean
-    .split('/')
-    .map((seg) => {
-      if (!seg) return seg
-      if (UUID_RE.test(seg)) return ':uuid'
-      if (PURE_INT_RE.test(seg)) return ':id'
-      if (HEX_ID_RE.test(seg)) return ':hex'
-      return seg
-    })
-    .join('/')
-}
 
 /**
  * Normalize dynamic values inside a log message strictly for clustering keys (never shown raw to users).
@@ -339,31 +307,33 @@ export function analyzeLogEntries(
     const ctxVal = extractCtx(entry, leadingCtx)
     const timeVal = entry.displayTime || entry.timestamp
     const sortTime = entry.timestamp || timeVal
+    const secOfDay = parseEntrySecondsOfDay(entry)
 
+    let cluster: IssueCluster
     if (existing) {
-      const c = existing.cluster
-      c.count++
+      cluster = existing.cluster
+      cluster.count++
       if (timeVal) {
         if (!existing.firstSortTime || sortTime < existing.firstSortTime) {
           existing.firstSortTime = sortTime
-          c.firstSeen = timeVal
+          cluster.firstSeen = timeVal
         }
         if (!existing.lastSortTime || sortTime > existing.lastSortTime) {
           existing.lastSortTime = sortTime
-          c.lastSeen = timeVal
+          cluster.lastSeen = timeVal
         }
       }
-      if (ctxVal && c.affectedCtx.length < 8 && !c.affectedCtx.includes(ctxVal)) {
-        c.affectedCtx.push(ctxVal)
+      if (ctxVal && cluster.affectedCtx.length < 8 && !cluster.affectedCtx.includes(ctxVal)) {
+        cluster.affectedCtx.push(ctxVal)
       }
-      if (!c.detail && detail) {
-        c.detail = detail
+      if (!cluster.detail && detail) {
+        cluster.detail = detail
       }
-      if ((c.sampleEntry.stackLines?.length ?? 0) === 0 && stackLines.length > 0) {
-        c.sampleEntry = entry
+      if ((cluster.sampleEntry.stackLines?.length ?? 0) === 0 && stackLines.length > 0) {
+        cluster.sampleEntry = entry
       }
     } else {
-      const cluster: IssueCluster = {
+      cluster = {
         id: key,
         level: entry.level,
         count: 1,
@@ -372,7 +342,8 @@ export function analyzeLogEntries(
         lastSeen: timeVal,
         affectedCtx: ctxVal ? [ctxVal] : [],
         searchKeyword: extractSearchKeyword(entry, title, codeLocation),
-        sampleEntry: entry
+        sampleEntry: entry,
+        hourly: new Array<number>(24).fill(0)
       }
       if (detail) cluster.detail = detail
       if (httpEndpoint) cluster.httpEndpoint = httpEndpoint
@@ -380,6 +351,7 @@ export function analyzeLogEntries(
       if (codeLocation) cluster.codeLocation = codeLocation
       map.set(key, { cluster, firstSortTime: sortTime, lastSortTime: sortTime })
     }
+    if (secOfDay !== null) cluster.hourly[Math.floor(secOfDay / 3600)]++
   }
 
   const clusters = Array.from(map.values())
