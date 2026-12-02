@@ -31,6 +31,8 @@ import {
   type TailEvent,
   type TailStartRequest,
   type TestConnectionResult,
+  type TimeJumpRequest,
+  type TimeJumpResponse,
   type TraceSearchRequest,
   type TraceSearchResponse
 } from '../shared/types'
@@ -56,6 +58,7 @@ export interface ViewLogApi {
   onSentinelFocusEntry: (listener: (entryId: string) => void) => () => void
   listFiles: () => Promise<DateGroup[]>
   readChunk: (req: ChunkRequest) => Promise<ChunkResponse>
+  jumpToTime: (req: TimeJumpRequest) => Promise<TimeJumpResponse>
   searchLogs: (req: SearchRequest) => Promise<SearchResponse>
   globalSearch: (req: GlobalSearchRequest) => Promise<GlobalSearchResponse>
   cancelGlobalSearch: () => Promise<void>
@@ -119,6 +122,7 @@ const api: ViewLogApi = {
   onSentinelFocusEntry: (listener) => subscribeChannel(IPC_CHANNELS.SENTINEL_FOCUS_ENTRY, listener),
   listFiles: () => ipcRenderer.invoke(IPC_CHANNELS.FILES_LIST),
   readChunk: (req) => ipcRenderer.invoke(IPC_CHANNELS.LOGS_CHUNK, req),
+  jumpToTime: (req) => ipcRenderer.invoke(IPC_CHANNELS.LOGS_JUMP_TIME, req),
   searchLogs: (req) => ipcRenderer.invoke(IPC_CHANNELS.LOGS_SEARCH, req),
   globalSearch: (req) => ipcRenderer.invoke(IPC_CHANNELS.LOGS_GLOBAL_SEARCH, req),
   cancelGlobalSearch: () => ipcRenderer.invoke(IPC_CHANNELS.LOGS_GLOBAL_SEARCH_CANCEL),

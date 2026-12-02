@@ -20,6 +20,7 @@ files:
   - '!node_modules/cpu-features/**'
   - '!node_modules/nan/**'
   - '!node_modules/buildcheck/**'
+  - '!node_modules/**/*.{map,d.ts,md,markdown,ts}'
 npmRebuild: false
 asar: true
 electronLanguages:

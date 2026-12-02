@@ -87,6 +87,7 @@ export const VirtualLogList = memo(
     const [viewportHeight, setViewportHeight] = useState(720)
     const [measureTick, setMeasureTick] = useState(0)
     const rafScrollRef = useRef<number | null>(null)
+    const alignTimerRef = useRef<number | null>(null)
 
     // Clear measured height cache and scroll offset when switching files
     useEffect(() => {
@@ -216,6 +217,9 @@ export const VirtualLogList = memo(
         if (rafScrollRef.current !== null) {
           cancelAnimationFrame(rafScrollRef.current)
         }
+        if (alignTimerRef.current !== null) {
+          window.clearTimeout(alignTimerRef.current)
+        }
       }
     }, [])
 
@@ -246,17 +250,44 @@ export const VirtualLogList = memo(
           if (idx === -1) return
           const container = containerRef.current
           if (!container) return
+          if (rafScrollRef.current !== null) {
+            cancelAnimationFrame(rafScrollRef.current)
+            rafScrollRef.current = null
+          }
+          if (alignTimerRef.current !== null) {
+            window.clearTimeout(alignTimerRef.current)
+            alignTimerRef.current = null
+          }
           if (shouldVirtualize) {
             const targetTop = Math.max(0, offsets[idx] - viewportHeight / 3)
             container.scrollTop = targetTop
             setScrollTop(targetTop)
           }
-          requestAnimationFrame(() => {
+          const centerOnce = (): boolean => {
             const el = container.querySelector<HTMLElement>(
               `[data-entry-id="${CSS.escape(entryId)}"]`
             )
-            el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-          })
+            if (!el) return false
+            el.scrollIntoView({ behavior: 'auto', block: 'center' })
+            setScrollTop(container.scrollTop)
+            return true
+          }
+          const alignTarget = (retries: number): void => {
+            requestAnimationFrame(() => {
+              if (centerOnce()) {
+                // Re-center once after ResizeObserver settles wrapped-row heights above target
+                alignTimerRef.current = window.setTimeout(() => {
+                  alignTimerRef.current = null
+                  centerOnce()
+                }, 80)
+                return
+              }
+              if (retries > 0) {
+                alignTarget(retries - 1)
+              }
+            })
+          }
+          alignTarget(2)
         }
       }),
       [entries, offsets, shouldVirtualize, viewportHeight]

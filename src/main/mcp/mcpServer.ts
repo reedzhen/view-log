@@ -748,6 +748,22 @@ export class LocalMcpServer {
     }
     const okResult = (payload: unknown, auditSummary: string) =>
       okRaw(clampText(JSON.stringify(payload), maxChars), auditSummary)
+    const okEntriesResult = (
+      header: Record<string, unknown>,
+      entries: readonly LogEntry[],
+      auditSummary: string
+    ) =>
+      okRaw(
+        formatBoundedListJson(
+          { ...header, masked: mask },
+          'entries',
+          entries,
+          (e) => serializeEntryForMcp(e, mask),
+          maxChars,
+          'omittedEntries'
+        ),
+        auditSummary
+      )
     const errResult = (message: string, auditSummary?: string) => {
       this.recordAudit(toolName, false, Date.now() - startedAt, auditSummary ?? message.slice(0, 80))
       return { isError: true, content: [{ type: 'text' as const, text: message }] }
@@ -905,21 +921,16 @@ export class LocalMcpServer {
             maxMatches
           })
 
-          const json = formatBoundedListJson(
+          return okEntriesResult(
             {
               file,
-              masked: mask,
               totalHits: res.totalHits,
               truncated: res.truncated,
               durationMs: res.durationMs
             },
-            'entries',
             res.entries,
-            (e) => serializeEntryForMcp(e, mask),
-            maxChars,
-            'omittedEntries'
+            `${file} · ${res.totalHits} hit(s)`
           )
-          return okRaw(json, `${file} · ${res.totalHits} hit(s)`)
         }
 
         case 'viewlog_read_context': {
@@ -931,21 +942,16 @@ export class LocalMcpServer {
           const radius = clampInt(args.radius, 20, 5, 80)
           const res = await this.sessionManager.readContext({ file, line, before: radius, after: radius })
 
-          const json = formatBoundedListJson(
+          return okEntriesResult(
             {
               file: res.file,
-              masked: mask,
               focusLine: res.focusLine,
               startLine: res.startLine,
               endLine: res.endLine
             },
-            'entries',
             res.entries,
-            (e) => serializeEntryForMcp(e, mask),
-            maxChars,
-            'omittedEntries'
+            `${file}:${line} ±${radius}`
           )
-          return okRaw(json, `${file}:${line} ±${radius}`)
         }
 
         case 'viewlog_trace': {
@@ -971,21 +977,16 @@ export class LocalMcpServer {
           }
 
           const res = await this.sessionManager.traceSearch({ traceId, files })
-          const json = formatBoundedListJson(
+          return okEntriesResult(
             {
               traceId: res.traceId,
               date,
-              masked: mask,
               searchedFiles: res.searchedFiles,
               durationMs: res.durationMs
             },
-            'entries',
             res.entries,
-            (e) => serializeEntryForMcp(e, mask),
-            maxChars,
-            'omittedEntries'
+            `${traceId.slice(0, 12)} · ${res.entries.length} hit(s)`
           )
-          return okRaw(json, `${traceId.slice(0, 12)} · ${res.entries.length} hit(s)`)
         }
 
         case 'viewlog_resolve_code_location': {

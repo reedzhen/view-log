@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Check, Copy, GlobeHemisphereWest, MagnifyingGlass, MinusCircle } from '@phosphor-icons/react'
+import { Copy, GlobeHemisphereWest, MagnifyingGlass, MinusCircle } from '@phosphor-icons/react'
 import type { Locale } from '../../../shared/locale'
 import { tryQuickDecode, type QuickDecodeResult } from '../../../shared/quickDecode'
 import { isSearchableText, type FieldPickMode } from '../../../shared/searchQuery'
 import { usePopoverDismiss } from '../hooks/useAnimatedPresence'
 import { useCopyFeedback } from '../hooks/useCopyFeedback'
 import { useI18n } from '../i18n'
+import { CopyFeedbackButton } from './SlideOverDrawer'
 
 interface QuickDecodePopoverProps {
   locale: Locale
@@ -189,24 +190,17 @@ export function QuickDecodePopover({
             {state.decode.preview}
           </span>
 
-          <button
-            type="button"
-            data-testid="quick-decode-copy-btn"
+          <CopyFeedbackButton
+            testId="quick-decode-copy-btn"
+            copied={copiedKey === 'decode'}
+            icon={<Copy size={11} />}
+            checkSize={11}
+            checkColor="var(--vl-ctx)"
+            label={state.canSearch ? t('selection.copyDecoded') : t('decode.copy')}
+            copiedLabel={t('decode.copied')}
             onClick={() => void copy('decode', state.decode!.copyValue)}
             className="flex h-5 shrink-0 items-center gap-1 rounded border border-[var(--vl-border)] bg-[var(--vl-surface)] px-1.5 text-[10.5px] font-medium text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] hover:text-[var(--vl-text)]"
-          >
-            {copiedKey === 'decode' ? (
-              <>
-                <Check size={11} weight="bold" style={{ color: 'var(--vl-ctx)' }} />
-                <span>{t('decode.copied')}</span>
-              </>
-            ) : (
-              <>
-                <Copy size={11} />
-                <span>{state.canSearch ? t('selection.copyDecoded') : t('decode.copy')}</span>
-              </>
-            )}
-          </button>
+          />
         </div>
       )}
 
@@ -257,24 +251,17 @@ export function QuickDecodePopover({
               <span>{t('selection.globalSearch')}</span>
             </button>
           )}
-          <button
-            type="button"
-            data-testid="quick-sel-copy"
+          <CopyFeedbackButton
+            testId="quick-sel-copy"
+            copied={copiedKey === 'raw'}
+            icon={<Copy size={11} />}
+            checkSize={11}
+            checkColor="var(--vl-ctx)"
+            label={t('decode.copy')}
+            copiedLabel={t('decode.copied')}
             onClick={() => void copy('raw', state.text)}
             className="flex h-6 shrink-0 items-center gap-1 rounded px-2 text-[11px] text-[var(--vl-text-secondary)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
-          >
-            {copiedKey === 'raw' ? (
-              <>
-                <Check size={11} weight="bold" style={{ color: 'var(--vl-ctx)' }} />
-                <span>{t('decode.copied')}</span>
-              </>
-            ) : (
-              <>
-                <Copy size={11} />
-                <span>{t('decode.copy')}</span>
-              </>
-            )}
-          </button>
+          />
         </div>
       )}
     </div>

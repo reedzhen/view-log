@@ -41,7 +41,8 @@ export function useAnimatedPresence(open: boolean, durationMs = 220): {
 }
 
 /**
- * Closes an open popover on outside mousedown or Escape (captured before global window shortcuts).
+ * Closes an open popover on outside pointerdown (capture phase, before any child can preventDefault
+ * or stopPropagation), window blur, or Escape (captured before global window shortcuts).
  */
 export function usePopoverDismiss(
   open: boolean,
@@ -55,9 +56,12 @@ export function usePopoverDismiss(
 
   useEffect(() => {
     if (!open) return
-    const onMouseDown = (e: MouseEvent): void => {
+    const onPointerDown = (e: PointerEvent): void => {
       const target = e.target as Node | null
       if (target && refsRef.current.some((r) => r.current?.contains(target))) return
+      onDismissRef.current()
+    }
+    const onWindowBlur = (): void => {
       onDismissRef.current()
     }
     const onKeyDown = (e: KeyboardEvent): void => {
@@ -67,10 +71,12 @@ export function usePopoverDismiss(
         onDismissRef.current()
       }
     }
-    document.addEventListener('mousedown', onMouseDown)
+    document.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('blur', onWindowBlur)
     window.addEventListener('keydown', onKeyDown, true)
     return () => {
-      document.removeEventListener('mousedown', onMouseDown)
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('blur', onWindowBlur)
       window.removeEventListener('keydown', onKeyDown, true)
     }
   }, [open])

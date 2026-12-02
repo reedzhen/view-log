@@ -12,7 +12,7 @@ import type { LogLevel } from '../../../shared/types'
 import { useAnimatedPresence, usePopoverDismiss } from '../hooks/useAnimatedPresence'
 import { useI18n } from '../i18n'
 import { SENTINEL_WATCH_LEVELS } from '../utils/constants'
-import { SwitchToggle } from './SlideOverDrawer'
+import { AnchoredPopoverPanel, SwitchToggle } from './SlideOverDrawer'
 
 interface TailSentinelPopoverProps {
   config: SentinelConfig
@@ -92,11 +92,7 @@ export function TailSentinelPopover({
       </button>
 
       {mounted && (
-        <div
-          className={`vl-ease-spring absolute top-full right-0 z-50 mt-1.5 w-[310px] origin-top-right rounded-xl border border-[var(--vl-border)] bg-[var(--vl-surface)] p-3 shadow-2xl transition-all duration-160 ${
-            visible ? 'translate-y-0 scale-100 opacity-100' : '-translate-y-1 scale-95 opacity-0'
-          }`}
-        >
+        <AnchoredPopoverPanel visible={visible} widthClass="w-[310px]" className="p-3">
           {/* Header toggle */}
           <div className="flex items-center justify-between">
             <div>
@@ -286,7 +282,7 @@ export function TailSentinelPopover({
               </div>
             </div>
           )}
-        </div>
+        </AnchoredPopoverPanel>
       )}
     </div>
   )

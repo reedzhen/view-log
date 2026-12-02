@@ -10,8 +10,44 @@ interface StackLocationSpan {
   index: number
 }
 
-const SUPPORTED_CODE_EXTS =
-  'go|ts|tsx|js|jsx|mjs|cjs|py|java|kt|kts|scala|rs|rb|php|c|cc|cpp|cxx|h|hpp|swift|cs|dart|ex|exs|lua|sh|vue|svelte|m|mm'
+export const CODE_EXT_LANG_MAP: Record<string, string> = {
+  '.go': 'go',
+  '.ts': 'ts',
+  '.tsx': 'tsx',
+  '.js': 'js',
+  '.jsx': 'jsx',
+  '.mjs': 'js',
+  '.cjs': 'js',
+  '.py': 'python',
+  '.java': 'java',
+  '.kt': 'kotlin',
+  '.kts': 'kotlin',
+  '.scala': 'scala',
+  '.rs': 'rust',
+  '.rb': 'ruby',
+  '.php': 'php',
+  '.c': 'c',
+  '.cc': 'cpp',
+  '.cpp': 'cpp',
+  '.cxx': 'cpp',
+  '.h': 'c',
+  '.hpp': 'cpp',
+  '.swift': 'swift',
+  '.cs': 'csharp',
+  '.dart': 'dart',
+  '.ex': 'elixir',
+  '.exs': 'elixir',
+  '.lua': 'lua',
+  '.sh': 'bash',
+  '.vue': 'vue',
+  '.svelte': 'svelte',
+  '.m': 'objc',
+  '.mm': 'objc'
+}
+
+const SUPPORTED_CODE_EXTS = Object.keys(CODE_EXT_LANG_MAP)
+  .map((ext) => ext.slice(1))
+  .join('|')
 
 const COLON_LOC_RE = new RegExp(
   `((?:[A-Za-z]:)?[A-Za-z0-9_./\\\\-]+\\.(?:${SUPPORTED_CODE_EXTS})):(\\d+)(?::(\\d+))?`

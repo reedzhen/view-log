@@ -5,7 +5,7 @@ import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin({ exclude: ['electron-updater'] })],
+    plugins: [externalizeDepsPlugin()],
     build: {
       minify: 'esbuild',
       rollupOptions: {

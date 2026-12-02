@@ -1,16 +1,88 @@
 import { ArrowsClockwise, ArrowSquareOut, DownloadSimple } from '@phosphor-icons/react'
-import type { UpdateInstallMode } from '../../../shared/types'
+import type { AppUpdateState, UpdateCheckStatus, UpdateInstallMode } from '../../../shared/types'
 import { useI18n } from '../i18n'
-import { formatBytes } from '../utils/format'
+import { cleanIpcError, formatBytes } from '../utils/format'
 
-export function formatUpdateTransfer(
-  downloadedBytes?: number,
-  totalBytes?: number
-): string | null {
-  if (typeof downloadedBytes !== 'number' || typeof totalBytes !== 'number' || totalBytes <= 0) {
-    return null
+export interface DerivedUpdateView {
+  currentVersion: string
+  latestVersion: string | undefined
+  status: UpdateCheckStatus
+  mode: UpdateInstallMode
+  checking: boolean
+  downloading: boolean
+  downloaded: boolean
+  available: boolean
+  downloadPercent: number
+  transferText: string | null
+  showBadge: boolean
+}
+
+export function deriveUpdateView(updateState?: AppUpdateState | null): DerivedUpdateView {
+  const currentVersion = updateState?.currentVersion ?? ''
+  const latestVersion = updateState?.latestVersion
+  const status: UpdateCheckStatus = updateState?.status ?? 'idle'
+  const mode: UpdateInstallMode = updateState?.installMode ?? 'manual'
+  const checking = status === 'checking'
+  const downloading = status === 'downloading'
+  const downloaded = status === 'downloaded' && Boolean(latestVersion)
+  const available = Boolean(latestVersion && (status === 'available' || downloading || downloaded))
+  const downloadPercent = updateState?.downloadProgress ?? 0
+  const transferText =
+    downloading &&
+    typeof updateState?.downloadedBytes === 'number' &&
+    typeof updateState?.totalBytes === 'number' &&
+    updateState.totalBytes > 0
+      ? `${formatBytes(updateState.downloadedBytes)} / ${formatBytes(updateState.totalBytes)}`
+      : null
+  const showBadge = Boolean(
+    latestVersion &&
+      (downloading ||
+        downloaded ||
+        (status === 'available' && updateState?.dismissedVersion !== latestVersion))
+  )
+  return {
+    currentVersion,
+    latestVersion,
+    status,
+    mode,
+    checking,
+    downloading,
+    downloaded,
+    available,
+    downloadPercent,
+    transferText,
+    showBadge
   }
-  return `${formatBytes(downloadedBytes)} / ${formatBytes(totalBytes)}`
+}
+
+export function runUpdateIpc(
+  fn: () => Promise<unknown>,
+  showToast: (kind: 'info' | 'error', text: string) => void
+): void {
+  void fn().catch((err) => showToast('error', cleanIpcError(err)))
+}
+
+export function triggerUpdatePrimaryAction(
+  view: Pick<DerivedUpdateView, 'downloaded' | 'mode'>,
+  showToast: (kind: 'info' | 'error', text: string) => void,
+  opts?: { onClosePopover?: () => void; toastDownloadError?: boolean }
+): void {
+  if (view.downloaded) {
+    runUpdateIpc(() => window.viewLog.installUpdate(), showToast)
+    opts?.onClosePopover?.()
+    return
+  }
+  if (view.mode === 'manual') {
+    runUpdateIpc(() => window.viewLog.openUpdateDownload(), showToast)
+    opts?.onClosePopover?.()
+    return
+  }
+  runUpdateIpc(async () => {
+    const next = await window.viewLog.downloadUpdate()
+    if (opts?.toastDownloadError && next.status === 'error' && next.error) {
+      showToast('error', next.error)
+    }
+  }, showToast)
 }
 
 export function UpdateProgressBar({

@@ -22,6 +22,8 @@ import {
   type TailEvent,
   type TailStartRequest,
   type TestConnectionResult,
+  type TimeJumpRequest,
+  type TimeJumpResponse,
   type TraceSearchRequest,
   type TraceSearchResponse
 } from '../shared/types'
@@ -522,6 +524,10 @@ export class SessionManager {
 
   readChunk(req: ChunkRequest): Promise<ChunkResponse> {
     return this.withSource((s) => s.readChunk(req))
+  }
+
+  jumpToTime(req: TimeJumpRequest): Promise<TimeJumpResponse> {
+    return this.withSource((s) => s.jumpToTime(req))
   }
 
   readContext(req: ContextRequest): Promise<ContextResponse> {

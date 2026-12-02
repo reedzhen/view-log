@@ -8,10 +8,18 @@ import {
   Code,
   Copy,
   FunnelSimple,
+  PushPin,
   Rows
 } from '@phosphor-icons/react'
 import { findStackLocationSpan } from '../../../shared/codeLocation'
 import { getEntryRawText, splitHighlightWithRegex } from '../../../shared/logEntry'
+import {
+  getEntryFieldValue,
+  isClickableDynamicValue,
+  isPinnableField,
+  MAX_PINNED_FIELDS,
+  tryParseNestedJson
+} from '../../../shared/logFields'
 import {
   overlayMessageHighlights,
   splitBase64Tokens,
@@ -28,20 +36,27 @@ import type { LogEntry, LogLevel } from '../../../shared/types'
 import { stripHttpQuery } from '../../../shared/utils'
 import { useCopyFeedback } from '../hooks/useCopyFeedback'
 import { useI18n } from '../i18n'
+import { getLevelStyle } from '../utils/constants'
 import { formatBytes } from '../utils/format'
 
 export interface LogViewerContextValue {
   syntaxHighlight: boolean
   canOpenInIde: boolean
   preferredIdeLabel: string
+  pinnedFields: readonly string[]
+  onTogglePinField?: (field: string) => void
+  onToggleLevel?: (level: LogLevel) => void
   onOpenCodeLocation: (codeLocation: string) => void
   onCrossFileTrace: (traceId: string, sourceFile: string) => void
 }
+
+const EMPTY_PINNED_FIELDS: readonly string[] = []
 
 const DEFAULT_LOG_VIEWER_CTX: LogViewerContextValue = {
   syntaxHighlight: true,
   canOpenInIde: false,
   preferredIdeLabel: 'IDE',
+  pinnedFields: EMPTY_PINNED_FIELDS,
   onOpenCodeLocation: () => {},
   onCrossFileTrace: () => {}
 }
@@ -67,21 +82,6 @@ interface LogEntryRowProps {
   onOpenSourceFile?: (entry: LogEntry) => void
 }
 
-function levelBadgeStyle(level: LogLevel): { color: string; backgroundColor: string } {
-  switch (level) {
-    case 'ERRO':
-      return { color: 'var(--vl-erro)', backgroundColor: 'var(--vl-erro-bg)' }
-    case 'WARN':
-      return { color: 'var(--vl-warn)', backgroundColor: 'var(--vl-warn-bg)' }
-    case 'INFO':
-      return { color: 'var(--vl-info)', backgroundColor: 'var(--vl-info-bg)' }
-    case 'HTTP':
-      return { color: 'var(--vl-ctx)', backgroundColor: 'var(--vl-ctx-bg)' }
-    default:
-      return { color: 'var(--vl-debu)', backgroundColor: 'var(--vl-debu-bg)' }
-  }
-}
-
 function tokenColor(kind: MessageTokenKind): string | undefined {
   switch (kind) {
     case 'key':
@@ -98,6 +98,38 @@ function tokenColor(kind: MessageTokenKind): string | undefined {
 }
 
 const MARK_STYLE = { backgroundColor: 'var(--vl-mark-bg)', color: 'var(--vl-mark-fg)' }
+
+function InteractiveTag({
+  interactive,
+  className,
+  interactiveClass,
+  style,
+  children,
+  ...rest
+}: {
+  interactive: boolean
+  className: string
+  interactiveClass: string
+  style?: React.CSSProperties
+  title?: string
+  onClick?: React.MouseEventHandler<HTMLElement>
+  onMouseDown?: React.MouseEventHandler<HTMLElement>
+  'data-testid'?: string
+  children: React.ReactNode
+}): React.JSX.Element {
+  if (interactive) {
+    return (
+      <button type="button" className={`${className} ${interactiveClass}`} style={style} {...rest}>
+        {children}
+      </button>
+    )
+  }
+  return (
+    <span className={className} style={style} title={rest.title} data-testid={rest['data-testid']}>
+      {children}
+    </span>
+  )
+}
 
 function renderMarkedRanges(
   text: string,
@@ -247,11 +279,7 @@ const HighlightedText = memo(function HighlightedText({
     <>
       {segments.map((seg, i) =>
         seg.highlighted ? (
-          <mark
-            key={i}
-            className="rounded-xs px-0.5"
-            style={{ backgroundColor: 'var(--vl-mark-bg)', color: 'var(--vl-mark-fg)' }}
-          >
+          <mark key={i} className="rounded-xs px-0.5" style={MARK_STYLE}>
             {seg.text}
           </mark>
         ) : (
@@ -265,6 +293,8 @@ const HighlightedText = memo(function HighlightedText({
 interface JsonFieldRow {
   depth: number
   key?: string
+  /** Dot-path (`key` or `parent.key`) when pinnable to the row list; omitted for deeper or array entries. */
+  fieldPath?: string
   display: string
   /** Raw scalar string for search / exclude / copy; omitted on structural brackets or empty values. */
   rawValue?: string
@@ -273,22 +303,6 @@ interface JsonFieldRow {
 
 const MAX_JSON_ROWS = 200
 const MAX_JSON_DEPTH = 6
-
-function tryParseNestedJson(value: unknown): unknown {
-  if (typeof value !== 'string') return value
-  const trimmed = value.trim()
-  if (
-    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
-    (trimmed.startsWith('[') && trimmed.endsWith(']'))
-  ) {
-    try {
-      return JSON.parse(trimmed)
-    } catch {
-      return value
-    }
-  }
-  return value
-}
 
 function formatFullPrettyJson(rawLine: string): string {
   try {
@@ -307,11 +321,18 @@ function flattenJsonForDisplay(
     const rows: JsonFieldRow[] = []
     let truncated = false
 
-    const pushEntry = (key: string | undefined, raw: unknown, depth: number): void => {
+    const pushEntry = (
+      key: string | undefined,
+      raw: unknown,
+      depth: number,
+      parentPath?: string
+    ): void => {
       if (rows.length >= MAX_JSON_ROWS) {
         truncated = true
         return
       }
+      const fieldPath =
+        key !== undefined && depth <= 1 ? (parentPath ? `${parentPath}.${key}` : key) : undefined
       const val = depth === 0 ? tryParseNestedJson(raw) : raw
       if (val === null) {
         rows.push({ depth, key, display: 'null', valueKind: 'null' })
@@ -321,6 +342,7 @@ function flattenJsonForDisplay(
         rows.push({
           depth,
           key,
+          fieldPath,
           display: JSON.stringify(val),
           rawValue: val.trim() ? val : undefined,
           valueKind: 'str'
@@ -329,12 +351,12 @@ function flattenJsonForDisplay(
       }
       if (typeof val === 'number') {
         const s = String(val)
-        rows.push({ depth, key, display: s, rawValue: s, valueKind: 'num' })
+        rows.push({ depth, key, fieldPath, display: s, rawValue: s, valueKind: 'num' })
         return
       }
       if (typeof val === 'boolean') {
         const s = String(val)
-        rows.push({ depth, key, display: s, rawValue: s, valueKind: 'bool' })
+        rows.push({ depth, key, fieldPath, display: s, rawValue: s, valueKind: 'bool' })
         return
       }
       if (Array.isArray(val)) {
@@ -361,12 +383,13 @@ function flattenJsonForDisplay(
           return
         }
         rows.push({ depth, key, display: '{', valueKind: 'struct' })
+        const childParent = depth === 0 ? key : undefined
         for (const [k, v] of entries) {
           if (rows.length >= MAX_JSON_ROWS) {
             truncated = true
             break
           }
-          pushEntry(k, v, depth + 1)
+          pushEntry(k, v, depth + 1, childParent)
         }
         if (rows.length < MAX_JSON_ROWS) rows.push({ depth, display: '}', valueKind: 'struct' })
         else truncated = true
@@ -404,12 +427,16 @@ function JsonFieldList({
   truncated,
   rawHeader,
   regex,
+  pinnedFields,
+  onTogglePinField,
   onPickFieldValue
 }: {
   rows: readonly JsonFieldRow[]
   truncated: boolean
   rawHeader: string
   regex: RegExp | null
+  pinnedFields: readonly string[]
+  onTogglePinField?: (field: string) => void
   onPickFieldValue?: (value: string, mode: FieldPickMode) => void
 }): React.JSX.Element {
   const { t } = useI18n()
@@ -442,6 +469,12 @@ function JsonFieldList({
         const copied = copiedKey === rowKey
         const showActions = Boolean(actionValue && (hoveredIdx === idx || copied))
         const canSearch = Boolean(actionValue && onPickFieldValue && isSearchableText(actionValue))
+        const pinnablePath =
+          row.fieldPath && onTogglePinField && isPinnableField(row.fieldPath, actionValue)
+            ? row.fieldPath
+            : undefined
+        const isPinned = Boolean(pinnablePath && pinnedFields.includes(pinnablePath))
+        const pinDisabled = Boolean(pinnablePath && !isPinned && pinnedFields.length >= MAX_PINNED_FIELDS)
         return (
           <div
             key={idx}
@@ -467,6 +500,38 @@ function JsonFieldList({
             </span>
             {showActions && actionValue && (
               <span className="absolute top-1/2 right-2 z-10 flex -translate-y-1/2 items-center gap-1 rounded bg-[var(--vl-code-bg)] pl-1 font-sans shadow-sm select-none">
+                {pinnablePath && (
+                  <button
+                    type="button"
+                    data-testid="json-field-pin"
+                    disabled={pinDisabled}
+                    title={
+                      isPinned
+                        ? t('fieldStats.unpinField', { field: pinnablePath })
+                        : pinDisabled
+                          ? t('fieldStats.pinLimitHint', { max: MAX_PINNED_FIELDS })
+                          : t('fieldStats.pinField', { field: pinnablePath })
+                    }
+                    onClick={() => onTogglePinField!(pinnablePath)}
+                    className="flex h-[20px] items-center gap-0.5 rounded border px-1.5 text-[10.5px] transition disabled:cursor-not-allowed disabled:opacity-45"
+                    style={
+                      isPinned
+                        ? {
+                            borderColor: 'var(--vl-accent)',
+                            backgroundColor: 'var(--vl-accent-soft)',
+                            color: 'var(--vl-accent-text)'
+                          }
+                        : {
+                            borderColor: 'var(--vl-border)',
+                            backgroundColor: 'var(--vl-surface)',
+                            color: 'var(--vl-text-secondary)'
+                          }
+                    }
+                  >
+                    <PushPin size={10} weight={isPinned ? 'fill' : 'regular'} />
+                    <span>{isPinned ? t('fieldStats.pinned') : t('fieldStats.pin')}</span>
+                  </button>
+                )}
                 {canSearch && (
                   <>
                     <button
@@ -538,6 +603,9 @@ export const LogEntryRow = memo(function LogEntryRow({
     syntaxHighlight,
     canOpenInIde,
     preferredIdeLabel,
+    pinnedFields,
+    onTogglePinField,
+    onToggleLevel,
     onOpenCodeLocation,
     onCrossFileTrace: viewerCrossFileTrace
   } = useLogViewerContext()
@@ -591,8 +659,12 @@ export const LogEntryRow = memo(function LogEntryRow({
   const makeFieldPickProps = (value: string) =>
     onPickFieldValue && value
       ? {
+          onMouseDown: (e: React.MouseEvent<HTMLElement>) => {
+            // Prevent browser Shift+Click text range extension from triggering `hasTextSelectionIn`
+            if (e.shiftKey) e.preventDefault()
+          },
           onClick: (e: React.MouseEvent<HTMLElement>) => {
-            if (hasTextSelectionIn(e.currentTarget)) return
+            if (!e.shiftKey && hasTextSelectionIn(e.currentTarget)) return
             onPickFieldValue(value, pickModeFromClick(e))
           },
           title: t('row.fieldClickTitle', { value })
@@ -621,29 +693,29 @@ export const LogEntryRow = memo(function LogEntryRow({
         {/* Line number */}
         <span
           title={
-            entry.endLine > entry.startLine
-              ? t('row.lineRangeMulti', { start: entry.startLine, end: entry.endLine })
-              : t('row.lineRange', { start: entry.startLine })
+            entry.startLine <= 0
+              ? t('row.lineRangeApprox')
+              : entry.endLine > entry.startLine
+                ? t('row.lineRangeMulti', { start: entry.startLine, end: entry.endLine })
+                : t('row.lineRange', { start: entry.startLine })
           }
           className="w-10 shrink-0 pt-[1px] text-right text-[11px] tabular-nums text-[var(--vl-text-dim)] select-none"
         >
-          {entry.startLine}
+          {entry.startLine > 0 ? entry.startLine : '·'}
         </span>
 
         {/* Source file badge (cross-file TraceDrawer / GlobalSearchDrawer) */}
-        {showSourceBadge &&
-          (onOpenSourceFile ? (
-            <button
-              type="button"
-              onClick={() => onOpenSourceFile(entry)}
-              title={t('row.openSourceFileTitle', { file: entry.sourceFile })}
-              className={`${SOURCE_BADGE_CLASS} transition hover:bg-[var(--vl-accent-soft)] hover:text-[var(--vl-accent-text)]`}
-            >
-              {entry.sourceFile}
-            </button>
-          ) : (
-            <span className={SOURCE_BADGE_CLASS}>{entry.sourceFile}</span>
-          ))}
+        {showSourceBadge && (
+          <InteractiveTag
+            interactive={Boolean(onOpenSourceFile)}
+            onClick={onOpenSourceFile ? () => onOpenSourceFile(entry) : undefined}
+            title={onOpenSourceFile ? t('row.openSourceFileTitle', { file: entry.sourceFile }) : undefined}
+            className={SOURCE_BADGE_CLASS}
+            interactiveClass="transition hover:bg-[var(--vl-accent-soft)] hover:text-[var(--vl-accent-text)]"
+          >
+            {entry.sourceFile}
+          </InteractiveTag>
+        )}
 
         {/* Time */}
         {entry.displayTime && (
@@ -656,59 +728,77 @@ export const LogEntryRow = memo(function LogEntryRow({
         )}
 
         {/* Level */}
-        <span
+        <InteractiveTag
+          interactive={Boolean(onToggleLevel && entry.level !== 'RAW')}
+          data-testid="row-level-badge"
+          onClick={onToggleLevel && entry.level !== 'RAW' ? () => onToggleLevel(entry.level) : undefined}
+          title={
+            onToggleLevel && entry.level !== 'RAW'
+              ? t('row.levelClickTitle', { level: entry.level })
+              : undefined
+          }
           className="mt-[1px] inline-flex w-[38px] shrink-0 justify-center rounded px-1 text-[10px] leading-[18px] font-semibold tracking-wide"
-          style={levelBadgeStyle(entry.level)}
+          interactiveClass="transition hover:opacity-80"
+          style={getLevelStyle(entry.level)}
         >
           {entry.level}
-        </span>
+        </InteractiveTag>
 
         {/* TraceId link (stable width on hover -- no inline text shift) */}
-        {entry.traceId &&
-          (onCrossFileTrace ? (
-            <button
-              type="button"
-              onClick={() => onCrossFileTrace(entry.traceId!, entry.sourceFile)}
-              title={t('row.traceTitle', { id: entry.traceId })}
-              className="inline-flex shrink-0 items-center rounded px-1 -mx-0.5 text-[11px] transition hover:bg-[var(--vl-trace-bg)]"
-              style={{ color: 'var(--vl-trace)' }}
-            >
-              <span>{entry.traceId.slice(0, 10)}</span>
-            </button>
-          ) : (
-            <span
-              title={entry.traceId}
-              className="inline-flex shrink-0 items-center rounded px-1 -mx-0.5 text-[11px]"
-              style={{ color: 'var(--vl-trace)' }}
-            >
-              {entry.traceId.slice(0, 10)}
-            </span>
-          ))}
+        {entry.traceId && (
+          <InteractiveTag
+            interactive={Boolean(onCrossFileTrace)}
+            onClick={onCrossFileTrace ? () => onCrossFileTrace(entry.traceId!, entry.sourceFile) : undefined}
+            title={onCrossFileTrace ? t('row.traceTitle', { id: entry.traceId }) : entry.traceId}
+            className="inline-flex shrink-0 items-center rounded px-1 -mx-0.5 text-[11px]"
+            interactiveClass="transition hover:bg-[var(--vl-trace-bg)]"
+            style={{ color: 'var(--vl-trace)' }}
+          >
+            {entry.traceId.slice(0, 10)}
+          </InteractiveTag>
+        )}
 
         {/* Context tag */}
-        {entry.ctx &&
-          (onPickFieldValue ? (
-            <button
-              type="button"
-              onClick={(e) => {
-                if (hasTextSelectionIn(e.currentTarget)) return
-                onPickFieldValue(entry.ctx!, pickModeFromClick(e))
-              }}
-              title={t('row.ctxTitle', { ctx: entry.ctx })}
-              className="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[11px] font-medium transition hover:opacity-85"
-              style={{ color: 'var(--vl-ctx)', backgroundColor: 'var(--vl-ctx-bg)' }}
-            >
-              <HighlightedText text={entry.ctx} regex={highlightRegex} />
-            </button>
-          ) : (
-            <span
-              title={entry.ctx}
-              className="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[11px] font-medium"
-              style={{ color: 'var(--vl-ctx)', backgroundColor: 'var(--vl-ctx-bg)' }}
-            >
-              <HighlightedText text={entry.ctx} regex={highlightRegex} />
-            </span>
-          ))}
+        {entry.ctx && (
+          <InteractiveTag
+            interactive={Boolean(onPickFieldValue)}
+            {...(onPickFieldValue ? makeFieldPickProps(entry.ctx) : {})}
+            title={onPickFieldValue ? t('row.ctxTitle', { ctx: entry.ctx }) : entry.ctx}
+            className="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[11px] font-medium"
+            interactiveClass="transition hover:opacity-85"
+            style={{ color: 'var(--vl-ctx)', backgroundColor: 'var(--vl-ctx-bg)' }}
+          >
+            <HighlightedText text={entry.ctx} regex={highlightRegex} />
+          </InteractiveTag>
+        )}
+
+        {/* Pinned dynamic field columns (compact table view without extra headers) */}
+        {pinnedFields.length > 0 &&
+          pinnedFields.map((field) => {
+            const val = getEntryFieldValue(entry, field)
+            if (!val) return null
+            const clickable = Boolean(onPickFieldValue && isClickableDynamicValue(val))
+            return (
+              <InteractiveTag
+                key={field}
+                interactive={clickable}
+                data-testid="pinned-field-cell"
+                {...(clickable ? makeFieldPickProps(val) : {})}
+                title={
+                  clickable
+                    ? t('row.fieldClickTitle', { value: `${field}=${val}` })
+                    : `${field}=${val}`
+                }
+                className="inline-flex max-w-[150px] shrink-0 items-center gap-0.5 rounded border border-[var(--vl-border-subtle)] bg-[var(--vl-surface-2)] px-1.5 py-0.5 text-[10.5px] leading-[16px]"
+                interactiveClass="transition hover:border-[var(--vl-accent)] hover:bg-[var(--vl-accent-soft)]"
+              >
+                <span className="shrink-0 text-[var(--vl-text-dim)]">{field}=</span>
+                <span className="truncate font-medium text-[var(--vl-text-secondary)]">
+                  <HighlightedText text={val} regex={highlightRegex} />
+                </span>
+              </InteractiveTag>
+            )
+          })}
 
         {/* Message content */}
         <div
@@ -956,6 +1046,8 @@ export const LogEntryRow = memo(function LogEntryRow({
             truncated={jsonData.truncated}
             rawHeader={entry.rawHeader}
             regex={highlightRegex}
+            pinnedFields={pinnedFields}
+            onTogglePinField={onTogglePinField}
             onPickFieldValue={onPickFieldValue}
           />
         ) : (

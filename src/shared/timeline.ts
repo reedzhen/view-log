@@ -1,5 +1,4 @@
 import type { LogEntry } from './types'
-import { normalizeHttpPathForCluster } from './utils'
 
 export interface TimelineBucket {
   key: string
@@ -112,13 +111,154 @@ export function parseEntrySecondsOfDay(entry: LogEntry): number | null {
   return sec
 }
 
-function formatSec(sec: number, includeSeconds: boolean): string {
+export function formatSecondsOfDay(sec: number, includeSeconds = true): string {
   const clamped = Math.max(0, Math.min(86399, Math.floor(sec)))
   const h = String(Math.floor(clamped / 3600)).padStart(2, '0')
   const m = String(Math.floor((clamped % 3600) / 60)).padStart(2, '0')
   if (!includeSeconds) return `${h}:${m}`
   const s = String(clamped % 60).padStart(2, '0')
   return `${h}:${m}:${s}`
+}
+
+/**
+ * Parse user time input (`HH:MM`, `HH:MM:SS`, `HHMM`, or full-width `HH：MM`) into seconds of day (`0..86399`).
+ */
+export function parseTimeInputSeconds(raw: string): number | null {
+  const clean = raw.trim().replace(/：/g, ':')
+  if (!clean) return null
+  const colonMatch = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(clean)
+  let h: number
+  let m: number
+  let s = 0
+  if (colonMatch) {
+    h = Number(colonMatch[1])
+    m = Number(colonMatch[2])
+    s = colonMatch[3] ? Number(colonMatch[3]) : 0
+  } else {
+    const compactMatch = /^(\d{2})(\d{2})(\d{2})?$/.exec(clean)
+    if (!compactMatch) return null
+    h = Number(compactMatch[1])
+    m = Number(compactMatch[2])
+    s = compactMatch[3] ? Number(compactMatch[3]) : 0
+  }
+  if (h > 23 || m > 59 || s > 59) return null
+  return h * 3600 + m * 60 + s
+}
+
+export interface TimeProbe {
+  sec: number
+  ms: number
+  hasDate: boolean
+}
+
+export function extractEntryTimeProbe(entry: LogEntry): TimeProbe | null {
+  const sec = parseEntrySecondsOfDay(entry)
+  const parsedMs = parseEntryTimestampMs(entry)
+  return sec !== null && parsedMs ? { sec, ms: parsedMs.ms, hasDate: parsedMs.hasDate } : null
+}
+
+/**
+ * Resolve comparable numeric timeline scale and boundary status for jumping to `targetSeconds`
+ * across single-day, cross-midnight, and multi-day dated logs.
+ */
+export function resolveTimeJumpScale(
+  first: TimeProbe,
+  last: TimeProbe,
+  targetSeconds: number
+): {
+  useEpochMs: boolean
+  firstVal: number
+  lastVal: number
+  targetVal: number
+  probeVal: (p: TimeProbe) => number
+  boundaryStatus: 'matched' | 'before_start' | 'after_end'
+} {
+  const useEpochMs =
+    first.hasDate &&
+    last.hasDate &&
+    last.ms > first.ms &&
+    Math.floor(first.ms / 86_400_000) !== Math.floor(last.ms / 86_400_000)
+  const wrapsMidnight = !useEpochMs && first.sec > last.sec
+
+  let firstVal: number
+  let lastVal: number
+  let targetVal: number
+  let probeVal: (p: TimeProbe) => number
+
+  if (useEpochMs) {
+    firstVal = first.ms
+    lastVal = last.ms
+    const lastDayStart = Math.floor(last.ms / 86_400_000) * 86_400_000
+    let candidate = lastDayStart + targetSeconds * 1000
+    if (candidate > last.ms && candidate - 86_400_000 >= first.ms) {
+      candidate -= 86_400_000
+    }
+    targetVal = candidate
+    probeVal = (p) => p.ms
+  } else if (wrapsMidnight) {
+    const unwrap = (s: number): number => (s < first.sec ? s + 86400 : s)
+    firstVal = first.sec
+    lastVal = unwrap(last.sec)
+    targetVal = unwrap(targetSeconds)
+    probeVal = (p) => unwrap(p.sec)
+  } else {
+    firstVal = first.sec
+    lastVal = last.sec
+    targetVal = targetSeconds
+    probeVal = (p) => p.sec
+  }
+
+  const boundaryStatus: 'matched' | 'before_start' | 'after_end' =
+    targetVal < firstVal ? 'before_start' : targetVal > lastVal ? 'after_end' : 'matched'
+  return { useEpochMs, firstVal, lastVal, targetVal, probeVal, boundaryStatus }
+}
+
+/**
+ * Find the entry closest to `targetSeconds` in a chunk (prefers the first entry at or after target,
+ * falling back to the nearest earlier timed entry). Handles cross-midnight chunks (`firstSec > lastSec`).
+ */
+export function findClosestEntryBySeconds(
+  entries: readonly LogEntry[],
+  targetSeconds: number
+): LogEntry | null {
+  const timed: { entry: LogEntry; sec: number }[] = []
+  for (const entry of entries) {
+    const sec = parseEntrySecondsOfDay(entry)
+    if (sec !== null) timed.push({ entry, sec })
+  }
+  if (timed.length === 0) return null
+
+  const firstSec = timed[0].sec
+  const lastSec = timed[timed.length - 1].sec
+  const wrapsMidnight = firstSec > lastSec
+  const unwrap = (s: number): number => (wrapsMidnight && s < firstSec ? s + 86400 : s)
+
+  let target = unwrap(targetSeconds)
+  // On a cross-midnight chunk (e.g. 23:00..01:00), a midday target like 01:30 or 12:00 belongs after 01:00
+  // rather than wrapping back behind 23:00, unless it is clearly closer to the pre-midnight start.
+  if (wrapsMidnight && targetSeconds > lastSec && targetSeconds < firstSec) {
+    target = targetSeconds - lastSec <= firstSec - targetSeconds ? targetSeconds + 86400 : targetSeconds
+  }
+
+  let firstAtOrAfter: LogEntry | null = null
+  let firstAtOrAfterDiff = Infinity
+  let nearestAny: LogEntry | null = null
+  let nearestAnyDiff = Infinity
+
+  for (const { entry, sec } of timed) {
+    const uSec = unwrap(sec)
+    const diff = uSec - target
+    if (diff >= 0 && diff < firstAtOrAfterDiff) {
+      firstAtOrAfterDiff = diff
+      firstAtOrAfter = entry
+    }
+    const absDiff = Math.abs(diff)
+    if (absDiff < nearestAnyDiff) {
+      nearestAnyDiff = absDiff
+      nearestAny = entry
+    }
+  }
+  return firstAtOrAfter ?? nearestAny
 }
 
 function pickBucketSizeSeconds(spanSec: number): number {
@@ -176,7 +316,7 @@ export function buildTimelineStats(entries: LogEntry[]): TimelineStats | null {
     const endSec = Math.min(86399, startSec + effectiveBucketSec - 1)
     buckets.push({
       key: `${startSec}-${endSec}`,
-      label: `${formatSec(startSec, includeSeconds)} ~ ${formatSec(endSec, includeSeconds)}`,
+      label: `${formatSecondsOfDay(startSec, includeSeconds)} ~ ${formatSecondsOfDay(endSec, includeSeconds)}`,
       startSec,
       endSec,
       total: 0,
@@ -208,7 +348,7 @@ export function buildTimelineStats(entries: LogEntry[]): TimelineStats | null {
   }
 
   const maxTotal = buckets.reduce((m, b) => Math.max(m, b.total), 1)
-  const spanLabel = `${formatSec(minSec, includeSeconds)} ~ ${formatSec(maxSec, includeSeconds)}`
+  const spanLabel = `${formatSecondsOfDay(minSec, includeSeconds)} ~ ${formatSecondsOfDay(maxSec, includeSeconds)}`
 
   return {
     buckets,
@@ -227,47 +367,4 @@ export function isEntryInTimeRange(
   const sec = parseEntrySecondsOfDay(entry)
   if (sec === null) return false
   return sec >= range.startSec && sec <= range.endSec
-}
-
-export const STATS_FIELDS = ['status', 'path', 'method', 'clientIp', 'bizCode', 'ctx'] as const
-export type StatsField = (typeof STATS_FIELDS)[number]
-
-function pickStatsField(entry: LogEntry, field: StatsField): string | undefined {
-  const http = entry.http
-  switch (field) {
-    case 'status':
-      return http ? String(http.statusCode) : undefined
-    case 'path':
-      return http ? normalizeHttpPathForCluster(http.path) || undefined : undefined
-    case 'method':
-      return http?.method
-    case 'clientIp':
-      return http?.clientIp
-    case 'bizCode':
-      return http?.bizCode
-    case 'ctx':
-      return entry.ctx
-  }
-}
-
-/**
- * Top-N value distribution of one field over already loaded entries; entries without the field are skipped.
- */
-export function computeFieldTopN(
-  entries: readonly LogEntry[],
-  field: StatsField,
-  limit = 10
-): { withField: number; items: { value: string; count: number }[] } {
-  const counts = new Map<string, number>()
-  let withField = 0
-  for (const entry of entries) {
-    const value = pickStatsField(entry, field)
-    if (!value) continue
-    withField++
-    counts.set(value, (counts.get(value) ?? 0) + 1)
-  }
-  const items = Array.from(counts, ([value, count]) => ({ value, count }))
-    .sort((a, b) => b.count - a.count)
-    .slice(0, limit)
-  return { withField, items }
 }

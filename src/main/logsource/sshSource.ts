@@ -13,12 +13,16 @@ import type {
   LogLevel,
   SearchRequest,
   SearchResponse,
+  TimeJumpRequest,
+  TimeJumpResponse,
+  TimeJumpStatus,
   TraceSearchRequest,
   TraceSearchResponse
 } from '../../shared/types'
 import { MAX_CONTEXT_SIDE_LINES } from '../../shared/types'
 import { pickLocaleText } from '../../shared/locale'
 import { isErrorFileName } from '../../shared/logEntry'
+import { formatSecondsOfDay } from '../../shared/timeline'
 import { clampInt, hasCaseFoldableChars } from '../../shared/utils'
 import { groupFilesByDate, isSupportedLogName, type RawFileEntry } from '../parser/files'
 import { parseGrepContextOutput, parseRawText } from '../parser/logParser'
@@ -31,11 +35,14 @@ import {
 import { RemoteExecTimeoutError, type SSHConnection } from '../ssh/sshManager'
 import {
   assertTailNotGzip,
+  assertTimeJumpNotGzip,
   buildLevelPattern,
+  buildTimeJumpResponse,
   countRawTextLines,
   DEFAULT_CHUNK_BYTES,
   DEFAULT_MAX_MATCHES,
   emptyChunk,
+  EXACT_LINE_COUNT_MAX_OFFSET,
   finalizeChunkResponse,
   flushTailPendingLines,
   GLOBAL_SEARCH_GZIP_DECOMPRESS_LIMIT_BYTES,
@@ -45,6 +52,7 @@ import {
   runGlobalSearch,
   runTraceSearch,
   TAIL_SAMPLE_WINDOW_BYTES,
+  TIME_JUMP_PROBE_BYTES,
   trimLeadingHeadlessEntries,
   trimLeadingPartialLineFromBuffer,
   type BudgetedSearchResponse,
@@ -58,6 +66,7 @@ const MAX_TAIL_FLUSH_BYTES = 256 * 1024
 const REMOTE_GZIP_DECOMPRESS_LIMIT_BYTES = 64 * 1024 * 1024
 const REMOTE_GZIP_TAIL_LIMIT_BYTES = 32 * 1024 * 1024
 const META_PREFIX = '__VIEWLOG_META__\t'
+const JUMP_META_PREFIX = '__VIEWLOG_JUMP__\t'
 const TAIL_META_PREFIX = '__VIEWLOG_TAIL_META__:'
 // Global search runs serially in its own exec slot under per-file and total caps
 const GLOBAL_SLOT = 'globalSearch'
@@ -139,6 +148,79 @@ function buildRemoteGrepStage(
   const bin = useRg ? 'rg --color=never -j 1 -a' : 'grep -a'
   const flagPart = opts.extraFlags.length > 0 ? ` ${opts.extraFlags.join(' ')}` : ''
   return `${locale}${timeout}${caps.lowPrioPrefix}${bin}${flagPart} ${opts.exprArgs}`
+}
+
+function buildRemoteChunkEmitLines(opts: {
+  metaPrefix: string
+  lowPrioPrefix: string
+  lineCountMode: 'always' | 'skip' | 'bounded'
+  extraFormat?: string
+  extraArgs?: string
+}): string[] {
+  const fmtSuffix = opts.extraFormat ?? ''
+  const argSuffix = opts.extraArgs ? ` ${opts.extraArgs}` : ''
+  const linesBeforeStmt =
+    opts.lineCountMode === 'skip'
+      ? [`  LINES_BEFORE=-1`]
+      : opts.lineCountMode === 'bounded'
+        ? [
+            `  if [ "$START" -le ${EXACT_LINE_COUNT_MAX_OFFSET} ]; then`,
+            `    LINES_BEFORE=$(LC_ALL=C ${opts.lowPrioPrefix}head -c "$START" "$F" | LC_ALL=C wc -l | tr -d ' \\t\\n')`,
+            `  else`,
+            `    LINES_BEFORE=-1`,
+            `  fi`
+          ]
+        : [
+            `  LINES_BEFORE=$(LC_ALL=C ${opts.lowPrioPrefix}head -c "$START" "$F" | LC_ALL=C wc -l | tr -d ' \\t\\n')`
+          ]
+  return [
+    `if [ "$START" -eq 0 ]; then`,
+    `  printf '${opts.metaPrefix}%s\\t0\\t0\\t1${fmtSuffix}\\n' "$SIZE"${argSuffix}`,
+    `  [ "$LEN" -gt 0 ] && head -c "$LEN" "$F"`,
+    `else`,
+    ...linesBeforeStmt,
+    `  PREV_NL=$(tail -c +"$START" "$F" | head -c 1 | wc -l | tr -d ' \\t\\n')`,
+    `  printf '${opts.metaPrefix}%s\\t%s\\t%s\\t%s${fmtSuffix}\\n' "$SIZE" "$START" "$LINES_BEFORE" "$PREV_NL"${argSuffix}`,
+    `  [ "$LEN" -gt 0 ] && tail -c +$((START + 1)) "$F" | head -c "$LEN"`,
+    `fi`
+  ]
+}
+
+function parseRemoteChunkMetaOutput(
+  res: { stdoutBuffer?: Buffer; exitCode: number; stderr: string },
+  remotePath: string,
+  metaPrefix: string,
+  errorText: string
+): {
+  totalSize: number
+  startOffset: number
+  linesBefore: number
+  landedOnBoundary: boolean
+  extraParts: string[]
+  payloadBuf: Buffer
+} {
+  const outBuf = res.stdoutBuffer ?? Buffer.alloc(0)
+  const metaPrefixBuf = Buffer.from(metaPrefix, 'utf8')
+  const hasMetaPrefix =
+    outBuf.length >= metaPrefixBuf.length &&
+    outBuf.subarray(0, metaPrefixBuf.length).equals(metaPrefixBuf)
+
+  assertRemoteFileExecOk(res, remotePath, { hasValidHeader: hasMetaPrefix })
+
+  const headerEnd = outBuf.indexOf(0x0a)
+  if (headerEnd === -1 || !hasMetaPrefix) {
+    throw new Error(errorText)
+  }
+
+  const metaParts = outBuf.subarray(metaPrefixBuf.length, headerEnd).toString('utf8').split('\t')
+  return {
+    totalSize: Number(metaParts[0]) || 0,
+    startOffset: Number(metaParts[1]) || 0,
+    linesBefore: Number(metaParts[2]),
+    landedOnBoundary: Number(metaParts[3]) === 1,
+    extraParts: metaParts.slice(4),
+    payloadBuf: outBuf.subarray(headerEnd + 1)
+  }
 }
 
 function wrapJsonlShellBranch(jsonlCmd: string, normalCmd: string): string {
@@ -347,13 +429,17 @@ export class SSHLogSource implements LogSource {
         startOffset: 0,
         endOffset: len,
         hasMoreBefore: false,
-        startLine: 1
+        hasMoreAfter: false,
+        startLine: 1,
+        endLine: countRawTextLines(trimmed.text)
       }
     }
 
     const fromEndFlag = req.fromEnd || req.offset === undefined ? 1 : 0
     const reqOffset = Math.max(0, Math.floor(req.offset ?? 0))
-    const skipLineCount = !fromEndFlag && reqOffset > 0 && Boolean(req.knownEndLine && req.knownEndLine > 1)
+    const hasKnownStart = Boolean(req.knownStartLine && req.knownStartLine >= 1)
+    const hasKnownEnd = !fromEndFlag && reqOffset > 0 && Boolean(req.knownEndLine && req.knownEndLine > 1)
+    const skipLineCount = Boolean(req.skipLineCount) || hasKnownStart || hasKnownEnd
 
     const cmd = [
       fileGuard,
@@ -370,44 +456,26 @@ export class SSHLogSource implements LogSource {
       `  LEN=${limitBytes}`,
       `  [ "$LEN" -gt "$REM" ] && LEN=$REM`,
       `fi`,
-      `if [ "$START" -eq 0 ]; then`,
-      `  printf '${META_PREFIX}%s\\t0\\t0\\t1\\n' "$SIZE"`,
-      `  [ "$LEN" -gt 0 ] && head -c "$LEN" "$F"`,
-      `else`,
-      skipLineCount
-        ? `  LINES_BEFORE=-1`
-        : `  LINES_BEFORE=$(LC_ALL=C ${caps.lowPrioPrefix}head -c "$START" "$F" | LC_ALL=C wc -l | tr -d ' \\t\\n')`,
-      `  PREV_NL=$(tail -c +"$START" "$F" | head -c 1 | wc -l | tr -d ' \\t\\n')`,
-      `  printf '${META_PREFIX}%s\\t%s\\t%s\\t%s\\n' "$SIZE" "$START" "$LINES_BEFORE" "$PREV_NL"`,
-      `  [ "$LEN" -gt 0 ] && tail -c +$((START + 1)) "$F" | head -c "$LEN"`,
-      `fi`
+      ...buildRemoteChunkEmitLines({
+        metaPrefix: META_PREFIX,
+        lowPrioPrefix: caps.lowPrioPrefix,
+        lineCountMode: skipLineCount ? 'skip' : 'always'
+      })
     ].join('\n')
 
     const res = await this.conn.exec(cmd, 20000, undefined, {
       slot: 'chunk',
       keepStdoutBuffer: true
     })
-    const outBuf = res.stdoutBuffer ?? Buffer.alloc(0)
-    const metaPrefixBuf = Buffer.from(META_PREFIX, 'utf8')
-    const hasMetaPrefix =
-      outBuf.length >= metaPrefixBuf.length &&
-      outBuf.subarray(0, metaPrefixBuf.length).equals(metaPrefixBuf)
+    const { totalSize, startOffset, linesBefore, landedOnBoundary, payloadBuf } =
+      parseRemoteChunkMetaOutput(
+        res,
+        remotePath,
+        META_PREFIX,
+        pickLocaleText('读取日志元信息失败', 'Failed to read log metadata')
+      )
 
-    assertRemoteFileExecOk(res, remotePath, { hasValidHeader: hasMetaPrefix })
-
-    const headerEnd = outBuf.indexOf(0x0a)
-    if (headerEnd === -1 || !hasMetaPrefix) {
-      throw new Error(pickLocaleText('读取日志元信息失败', 'Failed to read log metadata'))
-    }
-
-    const metaParts = outBuf.subarray(metaPrefixBuf.length, headerEnd).toString('utf8').split('\t')
-    const totalSize = Number(metaParts[0]) || 0
-    const startOffset = Number(metaParts[1]) || 0
-    const linesBefore = Number(metaParts[2])
-    const landedOnBoundary = Number(metaParts[3]) === 1
-    const payloadBuf = outBuf.subarray(headerEnd + 1)
-
-    if (totalSize === 0) return emptyChunk(0)
+    if (totalSize === 0) return emptyChunk(0, 0)
 
     return finalizeChunkResponse({
       file: req.file,
@@ -416,7 +484,191 @@ export class SSHLogSource implements LogSource {
       totalSize,
       landedOnBoundary,
       linesBefore,
-      knownEndLine: req.knownEndLine
+      knownEndLine: req.knownEndLine,
+      knownStartLine: req.knownStartLine,
+      approximateLineNumbers:
+        linesBefore < 0 && !hasKnownStart && !hasKnownEnd && startOffset > 0
+    })
+  }
+
+  /**
+   * Single-roundtrip remote binary search by timestamp (POSIX sh + awk + lseek-backed `tail -c`),
+   * reading at most ~540 KB total even on multi-GB logs and skipping prefix `wc -l` past 32 MB.
+   */
+  async jumpToTime(req: TimeJumpRequest): Promise<TimeJumpResponse> {
+    const caps = await this.getRemoteCapabilities()
+    const remotePath = resolveSafeRemotePath(this.baseDir, req.file)
+    assertTimeJumpNotGzip(remotePath)
+    const fileGuard = buildRemoteFileGuard(shellQuote(this.baseDir), shellQuote(remotePath))
+    const targetSec = clampInt(req.targetSeconds, 0, 0, 86399)
+    const limitBytes = clampInt(req.limitBytes, DEFAULT_CHUNK_BYTES, 1, 2 * 1024 * 1024)
+    const stopSpan = Math.min(64 * 1024, Math.floor(limitBytes / 4))
+    const probeBytes = TIME_JUMP_PROBE_BYTES
+    const wideProbeBytes = TIME_JUMP_PROBE_BYTES * 4
+
+    const awkExtractor = [
+      `{`,
+      `  if (skip == 1 && NR == 1) next`,
+      `  h = substr($0, 1, 256)`,
+      `  d = "0"; sec = -1`,
+      `  if (match(h, /[0-9][0-9][0-9][0-9][-\\/][0-9][0-9][-\\/][0-9][0-9][T ][0-9][0-9]:[0-9][0-9]:[0-9][0-9]/)) {`,
+      `    s = substr(h, RSTART, RLENGTH)`,
+      `    mo = substr(s, 6, 2) + 0; dy = substr(s, 9, 2) + 0`,
+      `    hh = substr(s, 12, 2) + 0; mi = substr(s, 15, 2) + 0; ss = substr(s, 18, 2) + 0`,
+      `    if (mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31 && hh <= 23 && mi <= 59 && ss <= 59) {`,
+      `      d = substr(s, 1, 4) substr(s, 6, 2) substr(s, 9, 2)`,
+      `      sec = hh * 3600 + mi * 60 + ss`,
+      `    }`,
+      `  } else if (match(h, /[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/)) {`,
+      `    s = substr(h, RSTART, RLENGTH)`,
+      `    hh = substr(s, 1, 2) + 0; mi = substr(s, 4, 2) + 0; ss = substr(s, 7, 2) + 0`,
+      `    if (hh <= 23 && mi <= 59 && ss <= 59) sec = hh * 3600 + mi * 60 + ss`,
+      `  }`,
+      `  if (sec >= 0) {`,
+      `    res = d " " sec`,
+      `    if (mode == "first") { print res; exit }`,
+      `  }`,
+      `}`,
+      `END { if (mode == "last" && res != "") print res }`
+    ].join('\n')
+
+    const cmd = [
+      fileGuard,
+      `SIZE=$(wc -c < "$F" | tr -d ' \\t\\n')`,
+      `if [ "$SIZE" -eq 0 ]; then printf '${JUMP_META_PREFIX}0\\t0\\t0\\t1\\tno_timestamps\\t-1\\t-1\\n'; exit 0; fi`,
+      `probe_ts() {`,
+      `  P_OFF="$1"; P_LEN="$2"; P_MODE="$3"`,
+      `  P_SKIP=0; [ "$P_OFF" -gt 0 ] && P_SKIP=1`,
+      `  LC_ALL=C ${caps.lowPrioPrefix}tail -c +$((P_OFF + 1)) "$F" | head -c "$P_LEN" | LC_ALL=C awk -v skip="$P_SKIP" -v mode="$P_MODE" '${awkExtractor}'`,
+      `}`,
+      `FIRST_OUT=$(probe_ts 0 ${probeBytes} first)`,
+      `[ -z "$FIRST_OUT" ] && FIRST_OUT=$(probe_ts 0 ${wideProbeBytes} first)`,
+      `TAIL_OFF=$((SIZE - ${probeBytes * 2})); [ "$TAIL_OFF" -lt 0 ] && TAIL_OFF=0`,
+      `LAST_OUT=$(probe_ts "$TAIL_OFF" ${probeBytes * 2} last)`,
+      `if [ -z "$LAST_OUT" ]; then`,
+      `  TAIL_OFF=$((SIZE - ${wideProbeBytes})); [ "$TAIL_OFF" -lt 0 ] && TAIL_OFF=0`,
+      `  LAST_OUT=$(probe_ts "$TAIL_OFF" ${wideProbeBytes} last)`,
+      `fi`,
+      `STATUS="matched"; START=0; FIRST_SEC=-1; LAST_SEC=-1`,
+      `if [ -z "$FIRST_OUT" ] || [ -z "$LAST_OUT" ]; then`,
+      `  STATUS="no_timestamps"`,
+      `  START=$((SIZE - ${limitBytes})); [ "$START" -lt 0 ] && START=0`,
+      `else`,
+      `  FIRST_DAY=\${FIRST_OUT%% *}; FIRST_SEC=\${FIRST_OUT##* }`,
+      `  LAST_DAY=\${LAST_OUT%% *}; LAST_SEC=\${LAST_OUT##* }`,
+      `  USE_DATE=0`,
+      `  if [ "$FIRST_DAY" != "0" ] && [ "$LAST_DAY" != "0" ] && [ "$FIRST_DAY" -lt "$LAST_DAY" ]; then USE_DATE=1; fi`,
+      `  WRAP=0`,
+      `  if [ "$USE_DATE" -eq 0 ] && [ "$FIRST_SEC" -gt "$LAST_SEC" ]; then WRAP=1; fi`,
+      `  TARGET=${targetSec}`,
+      `  ts_lt() { [ "$1" -lt "$3" ] || { [ "$1" -eq "$3" ] && [ "$2" -lt "$4" ]; }; }`,
+      `  ts_gt() { [ "$1" -gt "$3" ] || { [ "$1" -eq "$3" ] && [ "$2" -gt "$4" ]; }; }`,
+      `  prev_day() { LC_ALL=C awk -v d="$1" 'BEGIN{y=int(d/10000);m=int(d/100)%100;dy=d%100;if(dy>1){dy--}else{if(m>1){m--}else{m=12;y--}if(m==2)dy=((y%4==0&&y%100!=0)||y%400==0)?29:28;else if(m==4||m==6||m==9||m==11)dy=30;else dy=31}printf "%04d%02d%02d",y,m,dy}'; }`,
+      `  if [ "$USE_DATE" -eq 1 ]; then`,
+      `    F_D="$FIRST_DAY"; F_S="$FIRST_SEC"; L_D="$LAST_DAY"; L_S="$LAST_SEC"; T_D="$LAST_DAY"; T_S="$TARGET"`,
+      `    if [ "$TARGET" -gt "$LAST_SEC" ]; then`,
+      `      P_D=$(prev_day "$LAST_DAY")`,
+      `      if ! ts_lt "$P_D" "$TARGET" "$FIRST_DAY" "$FIRST_SEC"; then T_D="$P_D"; fi`,
+      `    fi`,
+      `  elif [ "$WRAP" -eq 1 ]; then`,
+      `    F_D=0; F_S="$FIRST_SEC"; L_D=1; L_S="$LAST_SEC"; T_D=0; T_S="$TARGET"`,
+      `    [ "$TARGET" -lt "$FIRST_SEC" ] && T_D=1`,
+      `  else`,
+      `    F_D=0; F_S="$FIRST_SEC"; L_D=0; L_S="$LAST_SEC"; T_D=0; T_S="$TARGET"`,
+      `  fi`,
+      `  if ts_lt "$T_D" "$T_S" "$F_D" "$F_S"; then`,
+      `    STATUS="before_start"; START=0`,
+      `  elif ts_gt "$T_D" "$T_S" "$L_D" "$L_S"; then`,
+      `    STATUS="after_end"`,
+      `    if [ "$SIZE" -le ${limitBytes} ]; then START=0; else START=$((SIZE - ${limitBytes})); fi`,
+      `  elif [ "$SIZE" -le ${limitBytes} ] || { [ "$T_D" -eq "$F_D" ] && [ "$T_S" -eq "$F_S" ]; }; then`,
+      `    START=0`,
+      `  elif [ "$T_D" -eq "$L_D" ] && [ "$T_S" -eq "$L_S" ]; then`,
+      `    START=$((SIZE - ${limitBytes}))`,
+      `  else`,
+      `    LO=0; HI="$SIZE"; STEP=0`,
+      `    while [ "$STEP" -lt 18 ] && [ $((HI - LO)) -gt ${stopSpan} ]; do`,
+      `      MID=$(((LO + HI) / 2))`,
+      `      M_OUT=$(probe_ts "$MID" ${probeBytes} first)`,
+      `      [ -z "$M_OUT" ] && M_OUT=$(probe_ts "$MID" ${wideProbeBytes} first)`,
+      `      [ -z "$M_OUT" ] && break`,
+      `      M_D=\${M_OUT%% *}; M_S=\${M_OUT##* }`,
+      `      if [ "$USE_DATE" -eq 1 ]; then`,
+      `        [ "$M_D" = "0" ] && break`,
+      `      elif [ "$WRAP" -eq 1 ]; then`,
+      `        M_D=0; [ "$M_S" -lt "$FIRST_SEC" ] && M_D=1`,
+      `      else`,
+      `        M_D=0`,
+      `      fi`,
+      `      if ts_lt "$M_D" "$M_S" "$T_D" "$T_S"; then LO="$MID"; else HI="$MID"; fi`,
+      `      STEP=$((STEP + 1))`,
+      `    done`,
+      `    START=$((LO - ${probeBytes})); [ "$START" -lt 0 ] && START=0`,
+      `  fi`,
+      `fi`,
+      `REM=$((SIZE - START)); LEN=${limitBytes}; [ "$LEN" -gt "$REM" ] && LEN=$REM`,
+      ...buildRemoteChunkEmitLines({
+        metaPrefix: JUMP_META_PREFIX,
+        lowPrioPrefix: caps.lowPrioPrefix,
+        lineCountMode: 'bounded',
+        extraFormat: '\\t%s\\t%s\\t%s',
+        extraArgs: '"$STATUS" "$FIRST_SEC" "$LAST_SEC"'
+      })
+    ].join('\n')
+
+    const res = await this.conn.exec(cmd, 20000, undefined, {
+      slot: 'chunk',
+      keepStdoutBuffer: true
+    })
+    const { totalSize, startOffset, linesBefore, landedOnBoundary, extraParts, payloadBuf } =
+      parseRemoteChunkMetaOutput(
+        res,
+        remotePath,
+        JUMP_META_PREFIX,
+        pickLocaleText('按时间跳转读取日志失败', 'Failed to jump to timestamp in remote log')
+      )
+    const rawStatus = extraParts[0] as TimeJumpStatus
+    const status: TimeJumpStatus =
+      rawStatus === 'before_start' ||
+      rawStatus === 'after_end' ||
+      rawStatus === 'no_timestamps'
+        ? rawStatus
+        : 'matched'
+    const firstSec = Number(extraParts[1])
+    const lastSec = Number(extraParts[2])
+
+    if (totalSize === 0) {
+      return buildTimeJumpResponse(emptyChunk(0, 0), {
+        status: 'no_timestamps',
+        targetSeconds: targetSec
+      })
+    }
+
+    const chunk = finalizeChunkResponse({
+      file: req.file,
+      payloadBuf,
+      startOffset,
+      totalSize,
+      landedOnBoundary,
+      linesBefore,
+      approximateLineNumbers: linesBefore < 0 && startOffset > 0
+    })
+
+    const fileTimeSpan =
+      Number.isFinite(firstSec) &&
+      firstSec >= 0 &&
+      Number.isFinite(lastSec) &&
+      lastSec >= 0
+        ? {
+            start: formatSecondsOfDay(firstSec, true),
+            end: formatSecondsOfDay(lastSec, true)
+          }
+        : undefined
+
+    return buildTimeJumpResponse(chunk, {
+      status,
+      targetSeconds: targetSec,
+      fileTimeSpan
     })
   }
 

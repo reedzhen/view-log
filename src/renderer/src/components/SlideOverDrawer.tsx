@@ -319,3 +319,70 @@ export function CopyFeedbackButton({
     </button>
   )
 }
+
+export function AnchoredPopoverPanel({
+  visible,
+  widthClass,
+  testId,
+  className = '',
+  children
+}: {
+  visible: boolean
+  widthClass: string
+  testId?: string
+  className?: string
+  children: ReactNode
+}): React.JSX.Element {
+  return (
+    <div
+      data-testid={testId}
+      className={`vl-ease-spring absolute top-full right-0 z-50 mt-1.5 max-w-[calc(100vw-2rem)] origin-top-right rounded-xl border border-[var(--vl-border)] bg-[var(--vl-surface)] font-sans shadow-2xl transition-all duration-160 ${widthClass} ${className} ${
+        visible ? 'translate-y-0 scale-100 opacity-100' : '-translate-y-1 scale-95 opacity-0'
+      }`}
+    >
+      {children}
+    </div>
+  )
+}
+
+export function SettingSwitchRow({
+  title,
+  description,
+  checked,
+  disabled,
+  testId,
+  mutedTitle,
+  onChange
+}: {
+  title: string
+  description: string
+  checked: boolean
+  disabled?: boolean
+  testId?: string
+  mutedTitle?: boolean
+  onChange: () => void
+}): React.JSX.Element {
+  return (
+    <div className="flex items-center justify-between gap-4">
+      <div className="min-w-0">
+        <div
+          className={
+            mutedTitle
+              ? 'text-xs text-[var(--vl-text-muted)]'
+              : 'text-xs font-medium text-[var(--vl-text)]'
+          }
+        >
+          {title}
+        </div>
+        <p
+          className={`mt-0.5 ${
+            mutedTitle ? 'text-[11px] text-[var(--vl-text-dim)]' : 'text-[11.5px] text-[var(--vl-text-muted)]'
+          }`}
+        >
+          {description}
+        </p>
+      </div>
+      <SwitchToggle checked={checked} disabled={disabled} testId={testId} onChange={onChange} />
+    </div>
+  )
+}

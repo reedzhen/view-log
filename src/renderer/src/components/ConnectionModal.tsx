@@ -87,6 +87,11 @@ export function ConnectionModal({
     setInvalidFields((prev) => (prev[field] ? { ...prev, [field]: false } : prev))
   }
 
+  const updateValidatedField = (field: RequiredField, value: string): void => {
+    setForm((prev) => ({ ...prev, [field]: value }))
+    clearFieldError(field)
+  }
+
   const resetTransientFeedback = (): void => {
     setSshConfigMenuOpen(false)
     setTestResult(null)
@@ -386,10 +391,7 @@ export function ConnectionModal({
                     <input
                       type="text"
                       value={form.name}
-                      onChange={(e) => {
-                        setForm((prev) => ({ ...prev, name: e.target.value }))
-                        clearFieldError('name')
-                      }}
+                      onChange={(e) => updateValidatedField('name', e.target.value)}
                       placeholder={t('conn.namePlaceholderSsh')}
                       style={invalidFields.name ? { borderColor: 'var(--vl-erro)' } : undefined}
                       className={FORM_INPUT_CLASS}
@@ -402,10 +404,7 @@ export function ConnectionModal({
                     <input
                       type="text"
                       value={form.host}
-                      onChange={(e) => {
-                        setForm((prev) => ({ ...prev, host: e.target.value }))
-                        clearFieldError('host')
-                      }}
+                      onChange={(e) => updateValidatedField('host', e.target.value)}
                       placeholder="192.168.1.100"
                       style={invalidFields.host ? { borderColor: 'var(--vl-erro)' } : undefined}
                       className={FORM_MONO_INPUT_CLASS}
@@ -432,10 +431,7 @@ export function ConnectionModal({
                     <input
                       type="text"
                       value={form.username}
-                      onChange={(e) => {
-                        setForm((prev) => ({ ...prev, username: e.target.value }))
-                        clearFieldError('username')
-                      }}
+                      onChange={(e) => updateValidatedField('username', e.target.value)}
                       placeholder="root"
                       style={invalidFields.username ? { borderColor: 'var(--vl-erro)' } : undefined}
                       className={FORM_MONO_INPUT_CLASS}
@@ -470,10 +466,7 @@ export function ConnectionModal({
                       <input
                         type={showPassword ? 'text' : 'password'}
                         value={form.password}
-                        onChange={(e) => {
-                          setForm((prev) => ({ ...prev, password: e.target.value }))
-                          clearFieldError('password')
-                        }}
+                        onChange={(e) => updateValidatedField('password', e.target.value)}
                         placeholder={
                           form.authType === 'privateKey'
                             ? form.hasSavedPassword
@@ -508,10 +501,7 @@ export function ConnectionModal({
                       <input
                         type="text"
                         value={form.privateKeyPath}
-                        onChange={(e) => {
-                          setForm((prev) => ({ ...prev, privateKeyPath: e.target.value }))
-                          clearFieldError('privateKeyPath')
-                        }}
+                        onChange={(e) => updateValidatedField('privateKeyPath', e.target.value)}
                         placeholder="~/.ssh/id_ed25519"
                         style={
                           invalidFields.privateKeyPath
@@ -568,10 +558,7 @@ export function ConnectionModal({
                   <input
                     type="text"
                     value={form.logDir}
-                    onChange={(e) => {
-                      setForm((prev) => ({ ...prev, logDir: e.target.value }))
-                      clearFieldError('logDir')
-                    }}
+                    onChange={(e) => updateValidatedField('logDir', e.target.value)}
                     placeholder="/var/log/app"
                     style={invalidFields.logDir ? { borderColor: 'var(--vl-erro)' } : undefined}
                     className={FORM_MONO_INPUT_CLASS}
@@ -595,10 +582,7 @@ export function ConnectionModal({
                   <input
                     type="text"
                     value={form.name}
-                    onChange={(e) => {
-                      setForm((prev) => ({ ...prev, name: e.target.value }))
-                      clearFieldError('name')
-                    }}
+                    onChange={(e) => updateValidatedField('name', e.target.value)}
                     placeholder={t('conn.namePlaceholderLocal')}
                     style={invalidFields.name ? { borderColor: 'var(--vl-erro)' } : undefined}
                     className={FORM_INPUT_CLASS}
@@ -612,10 +596,7 @@ export function ConnectionModal({
                     <input
                       type="text"
                       value={form.logDir}
-                      onChange={(e) => {
-                        setForm((prev) => ({ ...prev, logDir: e.target.value }))
-                        clearFieldError('logDir')
-                      }}
+                      onChange={(e) => updateValidatedField('logDir', e.target.value)}
                       placeholder={isWin ? 'C:\\logs\\app' : '/path/to/logs'}
                       style={invalidFields.logDir ? { borderColor: 'var(--vl-erro)' } : undefined}
                       className={`${FORM_MONO_INPUT_CLASS} min-w-0 flex-1`}

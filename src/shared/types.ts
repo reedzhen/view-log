@@ -127,6 +127,30 @@ export interface SentinelNotifyRequest {
   entryId?: string
 }
 
+export const MAX_LOG_DIRS = 10
+
+/** Trim and deduplicate a single or multi-directory list while preserving input order. */
+export function normalizeLogDirsInput(raw: string | readonly string[] | undefined): string[] {
+  if (!raw) return []
+  const items = typeof raw === 'string' ? [raw] : raw
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const item of items) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+  return out
+}
+
+/** Compact single-line summary for UI chrome (single dir verbatim; multi dir as "first +N"). */
+export function formatLogDirsSummary(dirs: readonly string[] | undefined): string {
+  if (!dirs || dirs.length === 0) return ''
+  return dirs.length === 1 ? dirs[0] : `${dirs[0]} +${dirs.length - 1}`
+}
+
 export interface ServerProfile {
   id: string
   name: string
@@ -137,7 +161,7 @@ export interface ServerProfile {
   authType: AuthType
   privateKeyPath?: string
   jumpHost?: JumpHostProfile
-  logDir: string
+  logDirs: string[]
   localProjectDir?: string
   preferredIde?: IdeType
   customIdeUrl?: string
@@ -159,7 +183,7 @@ export interface ProfileSaveInput {
   privateKeyPath?: string
   password?: string
   jumpHost?: JumpHostConnectInput
-  logDir: string
+  logDirs: string[]
   localProjectDir?: string
   preferredIde?: IdeType
   customIdeUrl?: string
@@ -179,7 +203,7 @@ export interface ConnectInput {
   privateKeyPath?: string
   password?: string
   jumpHost?: JumpHostConnectInput
-  logDir: string
+  logDirs: string[]
   localProjectDir?: string
   preferredIde?: IdeType
   customIdeUrl?: string
@@ -212,7 +236,7 @@ export interface ConnectionStatus {
   host?: string
   port?: number
   username?: string
-  logDir?: string
+  logDirs?: string[]
   localProjectDir?: string
   preferredIde?: IdeType
   customIdeUrl?: string
@@ -268,6 +292,10 @@ export interface ChunkRequest {
   fromEnd?: boolean
   /** Optional 1-based startLine of the immediately following chunk, enabling O(chunk) line numbering on backward pagination. */
   knownEndLine?: number
+  /** Optional 1-based startLine of this chunk when paginating forward, avoiding O(offset) line recount. */
+  knownStartLine?: number
+  /** Skip O(offset) prefix newline count when jumping deep into oversized files. */
+  skipLineCount?: boolean
 }
 
 export interface ChunkResponse {
@@ -275,7 +303,26 @@ export interface ChunkResponse {
   startOffset: number
   endOffset: number
   hasMoreBefore: boolean
+  hasMoreAfter: boolean
   startLine: number
+  /** Exact 1-based physical last line consumed by this chunk (`0` in approximate mode or empty file). */
+  endLine: number
+  approximateLineNumbers?: boolean
+}
+
+export type TimeJumpStatus = 'matched' | 'before_start' | 'after_end' | 'no_timestamps'
+
+export interface TimeJumpRequest {
+  file: string
+  /** Target time of day in seconds (`0..86399`). */
+  targetSeconds: number
+  limitBytes?: number
+}
+
+export interface TimeJumpResponse extends ChunkResponse {
+  status: TimeJumpStatus
+  focusEntryId?: string
+  fileTimeSpan?: { start: string; end: string }
 }
 
 export type AnalyzeSampleMode = 'head' | 'tail'
@@ -536,7 +583,7 @@ export function matchesProfileQuery(profile: ServerProfile, rawQuery: string): b
   if (!q) return true
   return (
     profile.name.toLowerCase().includes(q) ||
-    profile.logDir.toLowerCase().includes(q) ||
+    profile.logDirs.some((d) => d.toLowerCase().includes(q)) ||
     profile.host.toLowerCase().includes(q) ||
     profile.username.toLowerCase().includes(q)
   )
@@ -592,6 +639,7 @@ export const IPC_CHANNELS = {
   SENTINEL_FOCUS_ENTRY: 'sentinel:focusEntry',
   FILES_LIST: 'files:list',
   LOGS_CHUNK: 'logs:chunk',
+  LOGS_JUMP_TIME: 'logs:jumpTime',
   LOGS_SEARCH: 'logs:search',
   LOGS_GLOBAL_SEARCH: 'logs:globalSearch',
   LOGS_GLOBAL_SEARCH_CANCEL: 'logs:globalSearchCancel',

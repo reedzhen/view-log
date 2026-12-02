@@ -15,11 +15,19 @@ import type {
   LogEntry,
   LogLevel,
   SearchRequest,
+  TimeJumpRequest,
+  TimeJumpResponse,
   TraceSearchRequest,
   TraceSearchResponse
 } from '../../shared/types'
 import { MAX_CONTEXT_SIDE_LINES } from '../../shared/types'
 import { pickLocaleText } from '../../shared/locale'
+import {
+  extractEntryTimeProbe,
+  formatSecondsOfDay,
+  resolveTimeJumpScale,
+  type TimeProbe
+} from '../../shared/timeline'
 import { clampInt, hasCaseFoldableChars } from '../../shared/utils'
 import { groupFilesByDate, isSupportedLogName, type RawFileEntry } from '../parser/files'
 import {
@@ -32,10 +40,13 @@ import {
 import { resolveSafeLocalPath } from '../ssh/shell'
 import {
   assertTailNotGzip,
+  assertTimeJumpNotGzip,
+  buildTimeJumpResponse,
   countRawTextLines,
   DEFAULT_CHUNK_BYTES,
   DEFAULT_MAX_MATCHES,
   emptyChunk,
+  EXACT_LINE_COUNT_MAX_OFFSET,
   finalizeChunkResponse,
   flushTailPendingLines,
   GLOBAL_SEARCH_GZIP_DECOMPRESS_LIMIT_BYTES,
@@ -44,6 +55,7 @@ import {
   runAnalyzeFile,
   runGlobalSearch,
   runTraceSearch,
+  TIME_JUMP_PROBE_BYTES,
   trimLeadingHeadlessEntries,
   trimLeadingPartialLineFromBuffer,
   type BudgetedSearchResponse,
@@ -466,12 +478,14 @@ export class LocalLogSource implements LogSource {
         startOffset,
         endOffset: totalSize,
         hasMoreBefore: false,
-        startLine: 1
+        hasMoreAfter: false,
+        startLine: 1,
+        endLine: countRawTextLines(text)
       }
     }
 
     const { size: totalSize } = await fs.promises.stat(fullPath)
-    if (totalSize === 0) return emptyChunk(0)
+    if (totalSize === 0) return emptyChunk(0, 0)
 
     const startOffset =
       req.fromEnd || req.offset === undefined
@@ -482,20 +496,26 @@ export class LocalLogSource implements LogSource {
         ? totalSize - startOffset
         : Math.min(limitBytes, totalSize - startOffset)
 
-    if (readLen <= 0) return emptyChunk(startOffset)
+    if (readLen <= 0) return emptyChunk(startOffset, totalSize)
 
     const handle = await fs.promises.open(fullPath, 'r')
     try {
       const buf = Buffer.allocUnsafe(readLen)
       const { bytesRead } = await handle.read(buf, 0, readLen, startOffset)
-      if (bytesRead <= 0) return emptyChunk(startOffset)
+      if (bytesRead <= 0) return emptyChunk(startOffset, totalSize)
 
       const rawBuf = buf.subarray(0, bytesRead)
       let landedOnBoundary = true
       let linesBefore = -1
+      const hasKnownStart = Boolean(req.knownStartLine && req.knownStartLine >= 1)
+      const hasKnownEnd = Boolean(
+        req.knownEndLine && req.knownEndLine > 1 && rawBuf[rawBuf.length - 1] === 0x0a
+      )
+      // Only skip prefix newline counting when explicitly requested (e.g. deep >32 MB time jump)
+      const skipCount = Boolean(req.skipLineCount) && !hasKnownStart && !hasKnownEnd
 
       if (startOffset > 0) {
-        if (req.knownEndLine && req.knownEndLine > 1 && rawBuf[rawBuf.length - 1] === 0x0a) {
+        if (hasKnownStart || hasKnownEnd || skipCount) {
           landedOnBoundary = await isPrevByteNewline(handle, startOffset)
         } else {
           const counted = await countNewlinesAndBoundary(handle, startOffset)
@@ -511,11 +531,164 @@ export class LocalLogSource implements LogSource {
         totalSize,
         landedOnBoundary,
         linesBefore,
-        knownEndLine: req.knownEndLine
+        knownEndLine: req.knownEndLine,
+        knownStartLine: req.knownStartLine,
+        approximateLineNumbers: skipCount
       })
     } finally {
       await handle.close()
     }
+  }
+
+  async jumpToTime(req: TimeJumpRequest): Promise<TimeJumpResponse> {
+    const fullPath = this.resolveSafeFilePath(req.file)
+    assertTimeJumpNotGzip(fullPath)
+    const targetSec = clampInt(req.targetSeconds, 0, 0, 86399)
+    const limitBytes = clampInt(req.limitBytes, DEFAULT_CHUNK_BYTES, 1, 2 * 1024 * 1024)
+
+    const { size: totalSize } = await fs.promises.stat(fullPath)
+    if (totalSize === 0) {
+      return buildTimeJumpResponse(emptyChunk(0, 0), {
+        status: 'no_timestamps',
+        targetSeconds: targetSec
+      })
+    }
+
+    // Small file fits in one chunk: read directly without binary search
+    if (totalSize <= limitBytes) {
+      const chunk = await this.readChunk({ file: req.file, offset: 0, limitBytes, fromEnd: false })
+      let firstProbe: TimeProbe | null = null
+      let lastProbe: TimeProbe | null = null
+      for (const e of chunk.entries) {
+        const probe = extractEntryTimeProbe(e)
+        if (!probe) continue
+        if (!firstProbe) firstProbe = probe
+        lastProbe = probe
+      }
+      if (!firstProbe || !lastProbe) {
+        return buildTimeJumpResponse(chunk, { status: 'no_timestamps', targetSeconds: targetSec })
+      }
+      const { boundaryStatus } = resolveTimeJumpScale(firstProbe, lastProbe, targetSec)
+      return buildTimeJumpResponse(chunk, {
+        status: boundaryStatus,
+        targetSeconds: targetSec,
+        fileTimeSpan: {
+          start: formatSecondsOfDay(firstProbe.sec, true),
+          end: formatSecondsOfDay(lastProbe.sec, true)
+        }
+      })
+    }
+
+    const probeAt = async (
+      handle: fs.promises.FileHandle,
+      offset: number,
+      mode: 'first' | 'last',
+      probeBytes: number
+    ): Promise<TimeProbe | null> => {
+      const safeOffset = Math.max(0, Math.min(offset, totalSize))
+      const len = Math.min(probeBytes, totalSize - safeOffset)
+      if (len <= 0) return null
+      const buf = Buffer.allocUnsafe(len)
+      const { bytesRead } = await handle.read(buf, 0, len, safeOffset)
+      if (bytesRead <= 0) return null
+      const slice = buf.subarray(0, bytesRead)
+      const landed = safeOffset === 0 ? true : await isPrevByteNewline(handle, safeOffset)
+      const trimmed =
+        safeOffset > 0
+          ? trimLeadingPartialLineFromBuffer(slice, safeOffset, landed)
+          : { text: slice.toString('utf8'), startOffset: 0, droppedLeadingLine: false }
+      const entries = parseRawText(trimmed.text, req.file, 1)
+      if (mode === 'first') {
+        for (const e of entries) {
+          const probe = extractEntryTimeProbe(e)
+          if (probe) return probe
+        }
+      } else {
+        for (let i = entries.length - 1; i >= 0; i--) {
+          const probe = extractEntryTimeProbe(entries[i])
+          if (probe) return probe
+        }
+      }
+      return null
+    }
+
+    let firstProbe: TimeProbe | null = null
+    let lastProbe: TimeProbe | null = null
+    let targetReadOffset = 0
+    let status: 'matched' | 'before_start' | 'after_end' | 'no_timestamps' = 'matched'
+
+    const handle = await fs.promises.open(fullPath, 'r')
+    try {
+      firstProbe =
+        (await probeAt(handle, 0, 'first', TIME_JUMP_PROBE_BYTES)) ??
+        (await probeAt(handle, 0, 'first', TIME_JUMP_PROBE_BYTES * 4))
+      const tailProbeStart = Math.max(0, totalSize - TIME_JUMP_PROBE_BYTES * 2)
+      lastProbe =
+        (await probeAt(handle, tailProbeStart, 'last', TIME_JUMP_PROBE_BYTES * 2)) ??
+        (await probeAt(
+          handle,
+          Math.max(0, totalSize - TIME_JUMP_PROBE_BYTES * 4),
+          'last',
+          TIME_JUMP_PROBE_BYTES * 4
+        ))
+
+      if (!firstProbe || !lastProbe) {
+        status = 'no_timestamps'
+        targetReadOffset = Math.max(0, totalSize - limitBytes)
+      } else {
+        const { useEpochMs, firstVal, lastVal, targetVal, probeVal, boundaryStatus } =
+          resolveTimeJumpScale(firstProbe, lastProbe, targetSec)
+
+        if (targetVal <= firstVal) {
+          status = boundaryStatus
+          targetReadOffset = 0
+        } else if (targetVal >= lastVal) {
+          status = boundaryStatus
+          targetReadOffset = Math.max(0, totalSize - limitBytes)
+        } else {
+          let lo = 0
+          let hi = totalSize
+          const stopSpan = Math.min(64 * 1024, Math.floor(limitBytes / 4))
+          for (let step = 0; step < 20 && hi - lo > stopSpan; step++) {
+            const mid = Math.floor((lo + hi) / 2)
+            const probe =
+              (await probeAt(handle, mid, 'first', TIME_JUMP_PROBE_BYTES)) ??
+              (await probeAt(handle, mid, 'first', TIME_JUMP_PROBE_BYTES * 4))
+            if (!probe || (useEpochMs && !probe.hasDate)) break
+            if (probeVal(probe) < targetVal) {
+              lo = mid
+            } else {
+              hi = mid
+            }
+          }
+          targetReadOffset = Math.max(0, lo - TIME_JUMP_PROBE_BYTES)
+        }
+      }
+    } finally {
+      await handle.close()
+    }
+
+    const fileTimeSpan =
+      firstProbe && lastProbe
+        ? {
+            start: formatSecondsOfDay(firstProbe.sec, true),
+            end: formatSecondsOfDay(lastProbe.sec, true)
+          }
+        : undefined
+
+    const chunk = await this.readChunk({
+      file: req.file,
+      offset: targetReadOffset,
+      limitBytes,
+      fromEnd: false,
+      skipLineCount: targetReadOffset > EXACT_LINE_COUNT_MAX_OFFSET
+    })
+
+    return buildTimeJumpResponse(chunk, {
+      status,
+      targetSeconds: targetSec,
+      fileTimeSpan
+    })
   }
 
   async readContext(req: ContextRequest): Promise<ContextResponse> {

@@ -14,6 +14,21 @@ export const LEVEL_CHIPS: readonly LevelChipSpec[] = [
   { level: 'DEBU', label: 'DEBU', colorVar: 'var(--vl-debu)', bgVar: 'var(--vl-debu-bg)' }
 ]
 
+export function getLevelStyle(level: LogLevel | string): { color: string; backgroundColor: string } {
+  switch (level) {
+    case 'ERRO':
+      return { color: 'var(--vl-erro)', backgroundColor: 'var(--vl-erro-bg)' }
+    case 'WARN':
+      return { color: 'var(--vl-warn)', backgroundColor: 'var(--vl-warn-bg)' }
+    case 'INFO':
+      return { color: 'var(--vl-info)', backgroundColor: 'var(--vl-info-bg)' }
+    case 'HTTP':
+      return { color: 'var(--vl-ctx)', backgroundColor: 'var(--vl-ctx-bg)' }
+    default:
+      return { color: 'var(--vl-debu)', backgroundColor: 'var(--vl-debu-bg)' }
+  }
+}
+
 export const SENTINEL_WATCH_LEVELS: readonly LevelChipSpec[] = LEVEL_CHIPS.slice(0, 3)
 
 interface IdeDescriptor {

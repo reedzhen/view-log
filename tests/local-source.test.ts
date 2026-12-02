@@ -932,4 +932,154 @@ describe('global search', () => {
       sm.dispose()
     }
   })
+
+  it('binary-searches local logs by timestamp, supports bidirectional pagination, and rejects .gz', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-timejump-local-'))
+    tmpDirs.push(dir)
+    const pad = 'x'.repeat(240)
+    const lines: string[] = []
+    // ~720 KB file spanning 08:00:00 .. 19:59:00 with an interleaved multiline stack
+    for (let i = 0; i < 2400; i++) {
+      const sec = 8 * 3600 + i * 18
+      const hh = String(Math.floor(sec / 3600)).padStart(2, '0')
+      const mm = String(Math.floor((sec % 3600) / 60)).padStart(2, '0')
+      const ss = String(sec % 60).padStart(2, '0')
+      lines.push(`2026-12-01 ${hh}:${mm}:${ss} [INFO] seq=${i} payload=${pad}`)
+      if (i === 1200) {
+        lines.push('  at OrderService.submit (/app/order.ts:42:10)')
+        lines.push('  at Router.handle (/app/router.ts:88:4)')
+      }
+    }
+    fs.writeFileSync(path.join(dir, 'big-2026-12-01.log'), lines.join('\n') + '\n')
+    fs.writeFileSync(path.join(dir, 'raw-2026-12-01.log'), 'plain text without timestamps\n'.repeat(200))
+    fs.writeFileSync(path.join(dir, 'arc-2026-12-01.log.gz'), zlib.gzipSync('2026-12-01 10:00:00 [INFO] hi\n'))
+
+    // Cross-midnight file (23:00:00 -> 01:59:42)
+    const midnightLines: string[] = []
+    for (let i = 0; i < 600; i++) {
+      const sec = (23 * 3600 + i * 18) % 86400
+      const day = sec >= 23 * 3600 ? '2026-11-30' : '2026-12-01'
+      const hh = String(Math.floor(sec / 3600)).padStart(2, '0')
+      const mm = String(Math.floor((sec % 3600) / 60)).padStart(2, '0')
+      const ss = String(sec % 60).padStart(2, '0')
+      midnightLines.push(`${day} ${hh}:${mm}:${ss} [INFO] mseq=${i} ${pad}`)
+    }
+    fs.writeFileSync(path.join(dir, 'midnight.log'), midnightLines.join('\n') + '\n')
+
+    const source = new LocalLogSource(dir)
+    try {
+      // 1. Mid-file binary search to 14:00:00 (seq=1200)
+      const mid = await source.jumpToTime({
+        file: 'big-2026-12-01.log',
+        targetSeconds: 14 * 3600,
+        limitBytes: 64 * 1024
+      })
+      expect(mid.status).toBe('matched')
+      expect(mid.entries.length).toBeGreaterThan(0)
+      expect(mid.hasMoreBefore).toBe(true)
+      expect(mid.hasMoreAfter).toBe(true)
+      expect(mid.fileTimeSpan).toEqual({ start: '08:00:00', end: '19:59:42' })
+      const focused = mid.entries.find((e) => e.id === mid.focusEntryId)
+      expect(focused).toBeDefined()
+      expect(focused!.displayTime).toBe('14:00:00')
+
+      // 2. Forward pagination resumes on exact line boundary with knownStartLine (including trailing blank lines)
+      const nextChunk = await source.readChunk({
+        file: 'big-2026-12-01.log',
+        offset: mid.endOffset,
+        limitBytes: 64 * 1024,
+        fromEnd: false,
+        knownStartLine: mid.endLine + 1
+      })
+      expect(nextChunk.startLine).toBe(mid.endLine + 1)
+      expect(nextChunk.entries[0].startLine).toBe(mid.endLine + 1)
+
+      const blankLines = [
+        '2026-12-01 10:00:00 [INFO] line-1',
+        '2026-12-01 10:00:01 [INFO] line-2',
+        '',
+        '',
+        '2026-12-01 10:00:02 [INFO] line-5',
+        '2026-12-01 10:00:03 [INFO] line-6'
+      ]
+      fs.writeFileSync(path.join(dir, 'blanks.log'), blankLines.join('\n') + '\n')
+      const blankCutoff = Buffer.byteLength(blankLines.slice(0, 4).join('\n') + '\n', 'utf8')
+      const b1 = await source.readChunk({
+        file: 'blanks.log',
+        offset: 0,
+        limitBytes: blankCutoff,
+        fromEnd: false
+      })
+      expect(b1.entries[b1.entries.length - 1].endLine).toBe(2)
+      expect(b1.endLine).toBe(4)
+      const b2 = await source.readChunk({
+        file: 'blanks.log',
+        offset: b1.endOffset,
+        limitBytes: 4096,
+        fromEnd: false,
+        knownStartLine: b1.endLine + 1
+      })
+      expect(b2.startLine).toBe(5)
+      expect(b2.entries[0].startLine).toBe(5)
+
+      // 3. Skip line count mode produces approximateLineNumbers with non-colliding IDs
+      const approx = await source.readChunk({
+        file: 'big-2026-12-01.log',
+        offset: mid.startOffset,
+        limitBytes: 32 * 1024,
+        fromEnd: false,
+        skipLineCount: true
+      })
+      expect(approx.approximateLineNumbers).toBe(true)
+      expect(approx.startLine).toBe(0)
+      expect(approx.entries[0].startLine).toBe(0)
+
+      // 4. Boundary statuses: before_start / after_end / no_timestamps / .gz rejected
+      const before = await source.jumpToTime({
+        file: 'big-2026-12-01.log',
+        targetSeconds: 6 * 3600,
+        limitBytes: 64 * 1024
+      })
+      expect(before.status).toBe('before_start')
+      expect(before.startOffset).toBe(0)
+
+      const after = await source.jumpToTime({
+        file: 'big-2026-12-01.log',
+        targetSeconds: 22 * 3600,
+        limitBytes: 64 * 1024
+      })
+      expect(after.status).toBe('after_end')
+      expect(after.hasMoreAfter).toBe(false)
+
+      const noTs = await source.jumpToTime({
+        file: 'raw-2026-12-01.log',
+        targetSeconds: 12 * 3600,
+        limitBytes: 32 * 1024
+      })
+      expect(noTs.status).toBe('no_timestamps')
+
+      await expect(
+        source.jumpToTime({ file: 'arc-2026-12-01.log.gz', targetSeconds: 10 * 3600 })
+      ).rejects.toThrow(/\.gz|压缩|compressed/i)
+
+      // 5. Cross-midnight file accurately lands on 00:30:00 on day 2, 23:30 on day 1, and treats 12:00 as after_end
+      const cross = await source.jumpToTime({
+        file: 'midnight.log',
+        targetSeconds: 30 * 60,
+        limitBytes: 48 * 1024
+      })
+      expect(cross.status).toBe('matched')
+      const crossFocus = cross.entries.find((e) => e.id === cross.focusEntryId)
+      expect(crossFocus?.displayTime).toBe('00:30:00')
+
+      const crossMidday = await source.jumpToTime({
+        file: 'midnight.log',
+        targetSeconds: 12 * 3600,
+        limitBytes: 48 * 1024
+      })
+      expect(crossMidday.status).toBe('after_end')
+    } finally {
+      source.close()
+    }
+  })
 })

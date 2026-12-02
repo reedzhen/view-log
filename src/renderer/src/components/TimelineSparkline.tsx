@@ -1,9 +1,11 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { X } from '@phosphor-icons/react'
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { PushPin, X } from '@phosphor-icons/react'
+import { hasAnyDynamicField } from '../../../shared/logFields'
 import type { FieldPickMode } from '../../../shared/searchQuery'
 import { buildTimelineStats, type TimelineBucket } from '../../../shared/timeline'
-import type { LogEntry } from '../../../shared/types'
+import type { LogEntry, LogLevel } from '../../../shared/types'
 import { useI18n } from '../i18n'
+import { getLevelStyle } from '../utils/constants'
 import { FieldStatsPopover } from './FieldStatsPopover'
 
 export interface ActiveTimeBucket {
@@ -16,6 +18,11 @@ export interface ActiveTimeBucket {
 interface TimelineSparklineProps {
   entries: LogEntry[]
   activeBucket: ActiveTimeBucket | null
+  selectedLevels?: readonly LogLevel[]
+  pinnedFields?: readonly string[]
+  onToggleLevel?: (level: LogLevel) => void
+  onTogglePinField?: (field: string) => void
+  timeJumpSlot?: ReactNode
   onSelectBucket: (bucket: ActiveTimeBucket | null) => void
   onPickFieldValue: (value: string, mode: FieldPickMode) => void
 }
@@ -54,21 +61,32 @@ function summarizeBucketSlice(
 export const TimelineSparkline = memo(function TimelineSparkline({
   entries,
   activeBucket,
+  selectedLevels = [],
+  pinnedFields = [],
+  onToggleLevel,
+  onTogglePinField,
+  timeJumpSlot,
   onSelectBucket,
   onPickFieldValue
 }: TimelineSparklineProps): React.JSX.Element | null {
   const { t } = useI18n()
-  const [hovered, setHovered] = useState<TimelineBucket | null>(null)
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null)
   const [dragRange, setDragRange] = useState<{ start: number; end: number } | null>(null)
   const barsRef = useRef<HTMLDivElement | null>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
 
   const stats = useMemo(() => buildTimelineStats(entries), [entries])
-  const hasAnyField = useMemo(() => entries.some((e) => Boolean(e.http || e.ctx)), [entries])
+  const hasAnyField = useMemo(
+    () =>
+      entries.some((e) => Boolean(e.http || e.ctx || e.level !== 'RAW')) ||
+      hasAnyDynamicField(entries),
+    [entries]
+  )
 
   // Cancel any in-progress drag whenever bucket boundaries recompute (e.g. live tail re-bucketing) or unmount
   useEffect(() => {
     dragCleanupRef.current?.()
+    setHoveredIdx(null)
     return () => dragCleanupRef.current?.()
   }, [stats])
 
@@ -91,7 +109,7 @@ export const TimelineSparkline = memo(function TimelineSparkline({
     }
     const onCancel = (): void => {
       cleanup()
-      setHovered(null)
+      setHoveredIdx(null)
     }
     const onPointerMove = (e: PointerEvent): void => {
       const rect = barsRef.current?.getBoundingClientRect()
@@ -130,9 +148,16 @@ export const TimelineSparkline = memo(function TimelineSparkline({
     window.addEventListener('blur', onCancel)
   }
 
-  if (!stats && !hasAnyField) return null
+  if (!stats && !hasAnyField && !timeJumpSlot && pinnedFields.length === 0) return null
 
   const [startLabel, endLabel] = stats ? stats.spanLabel.split(' ~ ') : ['', '']
+  const hasOtherLevels = stats ? stats.buckets.some((b) => b.other > 0) : false
+  const showTotalErro = Boolean(
+    stats && stats.totalErro > 0 && (stats.totalWarn > 0 || hasOtherLevels)
+  )
+  const showTotalWarn = Boolean(
+    stats && stats.totalWarn > 0 && (stats.totalErro > 0 || hasOtherLevels)
+  )
   const dragPreview =
     stats && dragRange
       ? summarizeBucketSlice(
@@ -141,7 +166,20 @@ export const TimelineSparkline = memo(function TimelineSparkline({
           Math.max(dragRange.start, dragRange.end)
         )
       : null
-  const readout = dragPreview ?? hovered
+  const hoveredBucket =
+    stats && hoveredIdx !== null ? stats.buckets[hoveredIdx] ?? null : null
+  const readout = dragPreview ?? hoveredBucket
+  const readoutAnchorPct =
+    stats && stats.buckets.length > 0
+      ? dragRange
+        ? (((Math.min(dragRange.start, dragRange.end) + Math.max(dragRange.start, dragRange.end) + 1) /
+            2 /
+            stats.buckets.length) *
+            100)
+        : hoveredIdx !== null
+          ? ((hoveredIdx + 0.5) / stats.buckets.length) * 100
+          : 50
+      : 50
 
   return (
     <div
@@ -159,8 +197,8 @@ export const TimelineSparkline = memo(function TimelineSparkline({
           <div
             ref={barsRef}
             data-testid="sparkline-bars"
-            className="flex h-3.5 min-w-0 flex-1 items-end gap-[2px]"
-            onMouseLeave={() => setHovered(null)}
+            className="relative flex h-3.5 min-w-0 flex-1 items-end gap-[2px]"
+            onMouseLeave={() => setHoveredIdx(null)}
           >
             {stats.buckets.map((bucket, idx) => {
               const inDrag =
@@ -201,8 +239,8 @@ export const TimelineSparkline = memo(function TimelineSparkline({
                         : { key, label: bucket.label, startSec: bucket.startSec, endSec: bucket.endSec }
                     )
                   }}
-                  onPointerEnter={() => setHovered(bucket)}
-                  title={
+                  onPointerEnter={() => setHoveredIdx(idx)}
+                  aria-label={
                     hasData
                       ? t('sparkline.bucketTooltip', {
                           label: bucket.label,
@@ -257,12 +295,24 @@ export const TimelineSparkline = memo(function TimelineSparkline({
                 </button>
               )
             })}
-          </div>
 
-          {/* Right end timestamp / hover & drag readout / active time slice chip */}
-          <div className="flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] tabular-nums">
-            {readout ? (
-              <>
+            {/* Out-of-flow hover/drag readout so bar widths never shift under the pointer */}
+            {readout && (
+              <div
+                data-testid="sparkline-hover-readout"
+                className={`pointer-events-none absolute top-full z-40 mt-1.5 flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--vl-border)] bg-[var(--vl-surface)] px-2 py-0.5 font-mono text-[10.5px] tabular-nums shadow-lg ${
+                  readoutAnchorPct < 15
+                    ? 'left-0'
+                    : readoutAnchorPct > 85
+                      ? 'right-0'
+                      : '-translate-x-1/2'
+                }`}
+                style={
+                  readoutAnchorPct >= 15 && readoutAnchorPct <= 85
+                    ? { left: `${readoutAnchorPct}%` }
+                    : undefined
+                }
+              >
                 <span className="font-medium text-[var(--vl-text)]">{readout.label}</span>
                 <span className="text-[var(--vl-text-muted)]">
                   {t('sparkline.countUnit', { count: readout.total })}
@@ -277,8 +327,13 @@ export const TimelineSparkline = memo(function TimelineSparkline({
                     W:{readout.warn}
                   </span>
                 )}
-              </>
-            ) : activeBucket ? (
+              </div>
+            )}
+          </div>
+
+          {/* Right end timestamp / active time slice chip (layout width stays stable on hover) */}
+          <div className="flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] tabular-nums">
+            {activeBucket ? (
               <button
                 type="button"
                 data-testid="sparkline-active-chip"
@@ -296,16 +351,34 @@ export const TimelineSparkline = memo(function TimelineSparkline({
             ) : (
               <>
                 {endLabel && <span className="text-[var(--vl-text-dim)]">{endLabel}</span>}
-                {stats.totalErro > 0 && (
-                  <span className="font-semibold" style={{ color: 'var(--vl-erro)' }}>
-                    {stats.totalErro}E
-                  </span>
-                )}
-                {stats.totalWarn > 0 && (
-                  <span className="font-semibold" style={{ color: 'var(--vl-warn)' }}>
-                    {stats.totalWarn}W
-                  </span>
-                )}
+                {(
+                  [
+                    [showTotalErro, 'ERRO', stats.totalErro, 'E', 'sparkline-erro-filter'],
+                    [showTotalWarn, 'WARN', stats.totalWarn, 'W', 'sparkline-warn-filter']
+                  ] as const
+                ).map(([show, level, count, suffix, testId]) => {
+                  if (!show) return null
+                  const st = getLevelStyle(level)
+                  return onToggleLevel ? (
+                    <button
+                      key={level}
+                      type="button"
+                      data-testid={testId}
+                      onClick={() => onToggleLevel(level)}
+                      title={t('row.levelClickTitle', { level })}
+                      className="rounded px-1 font-semibold transition hover:opacity-85"
+                      style={selectedLevels.includes(level) ? st : { color: st.color }}
+                    >
+                      {count}
+                      {suffix}
+                    </button>
+                  ) : (
+                    <span key={level} className="font-semibold" style={{ color: st.color }}>
+                      {count}
+                      {suffix}
+                    </span>
+                  )
+                })}
               </>
             )}
           </div>
@@ -314,7 +387,39 @@ export const TimelineSparkline = memo(function TimelineSparkline({
         <div className="flex-1" />
       )}
 
-      {hasAnyField && <FieldStatsPopover entries={entries} onPickValue={onPickFieldValue} />}
+      {(pinnedFields.length > 0 || hasAnyField || timeJumpSlot) && (
+        <div className="flex shrink-0 items-center gap-1">
+          {pinnedFields.map((field) => (
+            <button
+              key={field}
+              type="button"
+              data-testid="pinned-field-chip"
+              onClick={() => onTogglePinField?.(field)}
+              title={t('fieldStats.unpinField', { field })}
+              className="flex h-4.5 max-w-[110px] items-center gap-1 rounded border px-1.5 font-mono text-[10px] font-medium transition hover:opacity-85"
+              style={{
+                borderColor: 'color-mix(in srgb, var(--vl-accent) 45%, var(--vl-border))',
+                backgroundColor: 'var(--vl-accent-soft)',
+                color: 'var(--vl-accent-text)'
+              }}
+            >
+              <PushPin size={9} weight="fill" className="shrink-0" />
+              <span className="truncate">{field}</span>
+              <X size={9} weight="bold" className="shrink-0" />
+            </button>
+          ))}
+          {hasAnyField && (
+            <FieldStatsPopover
+              entries={entries}
+              pinnedFields={pinnedFields}
+              onTogglePinField={onTogglePinField}
+              onToggleLevel={onToggleLevel}
+              onPickValue={onPickFieldValue}
+            />
+          )}
+          {timeJumpSlot}
+        </div>
+      )}
     </div>
   )
 })

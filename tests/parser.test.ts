@@ -5,7 +5,6 @@ import {
   isSupportedLogName
 } from '../src/main/parser/files'
 import {
-  buildHighlightedMessageRuns,
   overlayMessageHighlights,
   splitBase64Tokens,
   tokenizeLogMessage
@@ -635,7 +634,7 @@ describe('structured and generic log parser', () => {
     expect(errTokens).toContainEqual({ kind: 'val', text: '异常' })
 
     // Cross-token search highlight (`cmd=syncConfig`) merges into a single highlighted run
-    const runs = buildHighlightedMessageRuns(msg, /cmd=syncConfig/gi)
+    const runs = overlayMessageHighlights(tokenizeLogMessage(msg), msg, /cmd=syncConfig/gi)
     expect(runs.find((r) => r.highlighted)?.text).toBe('cmd=syncConfig')
     expect(runs.map((r) => r.text).join('')).toBe(msg)
   })

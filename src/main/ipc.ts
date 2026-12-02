@@ -25,6 +25,7 @@ import {
   type SentinelNotifyRequest,
   type TailEvent,
   type TailStartRequest,
+  type TimeJumpRequest,
   type TraceSearchRequest
 } from '../shared/types'
 import { buildDebugBrief } from './ai/debugBriefBuilder'
@@ -175,6 +176,9 @@ export function registerIpcHandlers(
 
   ipcMain.handle(IPC_CHANNELS.FILES_LIST, () => sessionManager.listFiles())
   ipcMain.handle(IPC_CHANNELS.LOGS_CHUNK, (_evt, req: ChunkRequest) => sessionManager.readChunk(req))
+  ipcMain.handle(IPC_CHANNELS.LOGS_JUMP_TIME, (_evt, req: TimeJumpRequest) =>
+    sessionManager.jumpToTime(req)
+  )
   ipcMain.handle(IPC_CHANNELS.LOGS_SEARCH, (_evt, req: SearchRequest) => sessionManager.search(req))
   ipcMain.handle(IPC_CHANNELS.LOGS_GLOBAL_SEARCH, (_evt, req: GlobalSearchRequest) =>
     sessionManager.globalSearch(req, (progress) => {

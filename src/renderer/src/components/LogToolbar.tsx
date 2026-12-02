@@ -8,19 +8,12 @@ import {
   MagnifyingGlass,
   SortAscending,
   SortDescending,
-  Star,
   Stop,
   TextAa,
   WarningCircle,
   X
 } from '@phosphor-icons/react'
-import {
-  findSavedSearch,
-  MAX_SAVED_SEARCHES,
-  upsertSavedSearch,
-  type SavedSearch,
-  type SearchCondition
-} from '../../../shared/searchQuery'
+import type { SearchCondition } from '../../../shared/searchQuery'
 import type { LogFileItem, LogLevel } from '../../../shared/types'
 import { usePopoverDismiss } from '../hooks/useAnimatedPresence'
 import { useI18n } from '../i18n'
@@ -39,11 +32,11 @@ export function LogSearchForm({
   caseSensitive,
   clearOnEscape = false,
   action,
-  savedSearches,
   recentSearches,
-  onSavedSearchesChange,
   onRecentSearchesChange,
-  onApplySavedSearch,
+  onApplyRecentSearch,
+  selectedLevels,
+  onToggleLevel,
   onQueryChange,
   onClear,
   onToggleCaseSensitive,
@@ -62,11 +55,11 @@ export function LogSearchForm({
   caseSensitive: boolean
   clearOnEscape?: boolean
   action?: ReactNode
-  savedSearches: SavedSearch[]
   recentSearches: SearchCondition[]
-  onSavedSearchesChange: (next: SavedSearch[]) => void
   onRecentSearchesChange: (next: SearchCondition[]) => void
-  onApplySavedSearch: (item: SearchCondition) => void
+  onApplyRecentSearch: (item: SearchCondition) => void
+  selectedLevels?: readonly LogLevel[]
+  onToggleLevel?: (level: LogLevel) => void
   onQueryChange: (val: string) => void
   onClear: () => void
   onToggleCaseSensitive: () => void
@@ -77,19 +70,11 @@ export function LogSearchForm({
   const formRef = useRef<HTMLFormElement | null>(null)
   const [focused, setFocused] = useState(false)
   const [listDismissed, setListDismissed] = useState(false)
-  const [draftName, setDraftName] = useState<string | null>(null)
 
   const trimmedQuery = query.trim()
-  const canSave = Boolean(trimmedQuery) && !invalidRegex
-  const savedMatch = findSavedSearch(savedSearches, { query, isRegex, caseSensitive })
-  const showSavePopover = draftName !== null && canSave && !savedMatch
-  // Saved & recent searches show while the empty input has focus; typing or picking one hides the list
-  const showList =
-    focused &&
-    !trimmedQuery &&
-    !listDismissed &&
-    !showSavePopover &&
-    (savedSearches.length > 0 || recentSearches.length > 0)
+  const showLevelBar = Boolean(onToggleLevel) && !isRegex
+  const showRecent = !trimmedQuery && recentSearches.length > 0
+  const showList = focused && !listDismissed && (showLevelBar || showRecent)
 
   const renderFlagBadges = (item: Pick<SearchCondition, 'isRegex' | 'caseSensitive'>) => (
     <>
@@ -106,30 +91,17 @@ export function LogSearchForm({
     </>
   )
 
-  usePopoverDismiss(showList || showSavePopover, [formRef], () => {
+  usePopoverDismiss(showList, [formRef], () => {
     setListDismissed(true)
-    setDraftName(null)
+    inputRef.current?.blur()
   })
-
-  const commitSave = (): void => {
-    if (!canSave || draftName === null) return
-    onSavedSearchesChange(
-      upsertSavedSearch(savedSearches, {
-        id: crypto.randomUUID(),
-        name: draftName.trim() || trimmedQuery,
-        query: trimmedQuery,
-        isRegex,
-        caseSensitive
-      })
-    )
-    setDraftName(null)
-  }
 
   return (
     <form
       ref={formRef}
       onSubmit={(e) => {
         e.preventDefault()
+        setListDismissed(true)
         onSubmit()
       }}
       className={formClassName}
@@ -145,8 +117,7 @@ export function LogSearchForm({
           type="text"
           value={query}
           onChange={(e) => {
-            if (!e.target.value.trim()) setListDismissed(false)
-            if (draftName !== null) setDraftName(null)
+            setListDismissed(Boolean(e.target.value.trim()))
             onQueryChange(e.target.value)
           }}
           onFocus={() => {
@@ -160,7 +131,6 @@ export function LogSearchForm({
               ? (e) => {
                   if (e.key === 'Escape' && query) {
                     e.preventDefault()
-                    setDraftName(null)
                     onClear()
                   }
                 }
@@ -176,10 +146,7 @@ export function LogSearchForm({
           {query && (
             <button
               type="button"
-              onClick={() => {
-                setDraftName(null)
-                onClear()
-              }}
+              onClick={onClear}
               title={t('toolbar.clearEsc')}
               className={`flex w-5 items-center justify-center rounded text-[var(--vl-text-muted)] hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)] ${controlHeightClass}`}
             >
@@ -188,28 +155,7 @@ export function LogSearchForm({
           )}
           <button
             type="button"
-            data-testid="saved-search-star"
-            disabled={!savedMatch && !canSave}
-            onClick={() => {
-              if (savedMatch) {
-                onSavedSearchesChange(savedSearches.filter((s) => s !== savedMatch))
-                setDraftName(null)
-              } else {
-                setDraftName((prev) => (prev === null ? trimmedQuery.slice(0, 40) : null))
-              }
-            }}
-            title={savedMatch ? t('savedSearch.remove') : t('savedSearch.save')}
-            className={`flex w-5 items-center justify-center rounded transition enabled:hover:bg-[var(--vl-hover)] disabled:opacity-35 ${controlHeightClass}`}
-            style={{ color: savedMatch ? 'var(--vl-warn)' : 'var(--vl-text-muted)' }}
-          >
-            <Star size={13} weight={savedMatch ? 'fill' : 'regular'} />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setDraftName(null)
-              onToggleCaseSensitive()
-            }}
+            onClick={onToggleCaseSensitive}
             title={t('toolbar.caseSensitive')}
             className={`flex w-6 items-center justify-center rounded text-xs transition hover:bg-[var(--vl-hover)] ${controlHeightClass}`}
             style={
@@ -222,10 +168,7 @@ export function LogSearchForm({
           </button>
           <button
             type="button"
-            onClick={() => {
-              setDraftName(null)
-              onToggleRegex()
-            }}
+            onClick={onToggleRegex}
             title={t('toolbar.regexMode')}
             className={`flex items-center justify-center rounded px-1.5 font-mono text-[11px] font-semibold transition hover:bg-[var(--vl-hover)] ${controlHeightClass}`}
             style={
@@ -244,59 +187,50 @@ export function LogSearchForm({
         <div
           // Keep input focus while clicking inside the list
           onMouseDown={(e) => e.preventDefault()}
-          className="absolute top-full right-0 left-0 z-50 mt-1 max-h-[340px] overflow-y-auto rounded-lg border border-[var(--vl-border)] bg-[var(--vl-surface)] pb-1 shadow-2xl"
+          className="absolute top-full right-0 left-0 z-50 mt-1 flex max-h-[340px] flex-col overflow-hidden rounded-lg border border-[var(--vl-border)] bg-[var(--vl-surface)] shadow-2xl"
         >
-          {savedSearches.length > 0 && (
-            <>
-              <div className="flex items-center justify-between px-3 pt-2 pb-1 text-[10.5px] text-[var(--vl-text-dim)]">
-                <span>{t('savedSearch.listTitle')}</span>
-                <span>{t('savedSearch.limitHint', { max: MAX_SAVED_SEARCHES })}</span>
-              </div>
-              {savedSearches.map((item) => (
-                <div
-                  key={item.id}
-                  className="group flex items-center gap-2 px-3 py-1.5 hover:bg-[var(--vl-hover)]"
-                >
-                  <Star
-                    size={12}
-                    weight="fill"
-                    className="shrink-0"
-                    style={{ color: 'var(--vl-warn)' }}
-                  />
+          {showLevelBar && onToggleLevel && (
+            <div
+              className={`flex shrink-0 flex-wrap items-center gap-1.5 px-3 py-2 text-[11px] ${
+                showRecent ? 'border-b border-[var(--vl-border-subtle)]' : ''
+              }`}
+            >
+              <span className="text-[10.5px] text-[var(--vl-text-dim)]">
+                {t('toolbar.quickLevelLabel')}
+              </span>
+              {LEVEL_CHIPS.map(({ level, label, colorVar, bgVar }) => {
+                const active = Boolean(selectedLevels?.includes(level))
+                return (
                   <button
+                    key={level}
                     type="button"
-                    data-testid="saved-search-item"
-                    onClick={() => onApplySavedSearch(item)}
-                    className="min-w-0 flex-1 text-left"
+                    data-testid={`quick-level-${level.toLowerCase()}`}
+                    onClick={() => onToggleLevel(level)}
+                    className="rounded border px-1.5 py-0.5 font-mono text-[10.5px] font-semibold transition hover:opacity-85"
+                    style={
+                      active
+                        ? {
+                            borderColor: `color-mix(in srgb, ${colorVar} 45%, transparent)`,
+                            backgroundColor: bgVar,
+                            color: colorVar
+                          }
+                        : {
+                            borderColor: 'var(--vl-border-subtle)',
+                            backgroundColor: 'var(--vl-bg)',
+                            color: 'var(--vl-text-muted)'
+                          }
+                    }
                   >
-                    <p className="truncate text-xs text-[var(--vl-text)]">{item.name}</p>
-                    {item.name !== item.query && (
-                      <p className="truncate font-mono text-[10.5px] text-[var(--vl-text-muted)]">
-                        {item.query}
-                      </p>
-                    )}
+                    {label}
                   </button>
-                  {renderFlagBadges(item)}
-                  <button
-                    type="button"
-                    title={t('savedSearch.delete')}
-                    onClick={() => onSavedSearchesChange(savedSearches.filter((s) => s !== item))}
-                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--vl-text-dim)] opacity-0 transition group-hover:opacity-100 hover:bg-[var(--vl-surface-2)] hover:text-[var(--vl-text)]"
-                  >
-                    <X size={11} />
-                  </button>
-                </div>
-              ))}
-            </>
+                )
+              })}
+            </div>
           )}
 
-          {recentSearches.length > 0 && (
-            <>
-              <div
-                className={`flex items-center justify-between px-3 pt-2 pb-1 text-[10.5px] text-[var(--vl-text-dim)] ${
-                  savedSearches.length > 0 ? 'mt-1 border-t border-[var(--vl-border-subtle)]' : ''
-                }`}
-              >
+          {showRecent && (
+            <div className="min-h-0 flex-1 overflow-y-auto pb-1">
+              <div className="flex items-center justify-between px-3 pt-2 pb-1 text-[10.5px] text-[var(--vl-text-dim)]">
                 <span>{t('recentSearch.listTitle')}</span>
                 <button
                   type="button"
@@ -307,144 +241,44 @@ export function LogSearchForm({
                   {t('recentSearch.clear')}
                 </button>
               </div>
-              {recentSearches.map((item, idx) => {
-                const alreadySaved = Boolean(findSavedSearch(savedSearches, item))
-                return (
-                  <div
-                    key={`${item.query}-${item.isRegex ? 1 : 0}-${item.caseSensitive ? 1 : 0}-${idx}`}
-                    className="group flex items-center gap-2 px-3 py-1.5 hover:bg-[var(--vl-hover)]"
+              {recentSearches.map((item, idx) => (
+                <div
+                  key={`${item.query}-${item.isRegex ? 1 : 0}-${item.caseSensitive ? 1 : 0}-${idx}`}
+                  className="group flex items-center gap-2 px-3 py-1.5 hover:bg-[var(--vl-hover)]"
+                >
+                  <ClockCounterClockwise
+                    size={12}
+                    className="shrink-0 text-[var(--vl-text-dim)]"
+                  />
+                  <button
+                    type="button"
+                    data-testid="recent-search-item"
+                    onClick={() => {
+                      onApplyRecentSearch(item)
+                      setListDismissed(true)
+                    }}
+                    className="min-w-0 flex-1 truncate text-left font-mono text-[11.5px] text-[var(--vl-text)]"
                   >
-                    <ClockCounterClockwise
-                      size={12}
-                      className="shrink-0 text-[var(--vl-text-dim)]"
-                    />
-                    <button
-                      type="button"
-                      data-testid="recent-search-item"
-                      onClick={() => onApplySavedSearch(item)}
-                      className="min-w-0 flex-1 truncate text-left font-mono text-[11.5px] text-[var(--vl-text)]"
-                    >
-                      {item.query}
-                    </button>
-                    {renderFlagBadges(item)}
-                    <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
-                      {!alreadySaved && (
-                        <button
-                          type="button"
-                          data-testid="recent-search-pin"
-                          title={t('savedSearch.save')}
-                          onClick={() =>
-                            onSavedSearchesChange(
-                              upsertSavedSearch(savedSearches, {
-                                id: crypto.randomUUID(),
-                                name: item.query.slice(0, 40),
-                                ...item
-                              })
-                            )
-                          }
-                          className="flex h-5 w-5 items-center justify-center rounded text-[var(--vl-text-dim)] hover:bg-[var(--vl-surface-2)] hover:text-[var(--vl-warn)]"
-                        >
-                          <Star size={11} />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        title={t('recentSearch.remove')}
-                        onClick={() =>
-                          onRecentSearchesChange(recentSearches.filter((r) => r !== item))
-                        }
-                        className="flex h-5 w-5 items-center justify-center rounded text-[var(--vl-text-dim)] hover:bg-[var(--vl-surface-2)] hover:text-[var(--vl-text)]"
-                      >
-                        <X size={11} />
-                      </button>
-                    </div>
-                  </div>
-                )
-              })}
-            </>
+                    {item.query}
+                  </button>
+                  {renderFlagBadges(item)}
+                  <button
+                    type="button"
+                    title={t('recentSearch.remove')}
+                    onClick={() =>
+                      onRecentSearchesChange(recentSearches.filter((r) => r !== item))
+                    }
+                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--vl-text-dim)] opacity-0 transition group-hover:opacity-100 hover:bg-[var(--vl-surface-2)] hover:text-[var(--vl-text)]"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              ))}
+            </div>
           )}
         </div>
       )}
-
-      {showSavePopover && (
-        <div className="absolute top-full right-0 z-50 mt-1.5 w-[280px] rounded-xl border border-[var(--vl-border)] bg-[var(--vl-surface)] p-3 shadow-2xl">
-          <p className="mb-1.5 text-[11px] font-medium text-[var(--vl-text-muted)]">
-            {t('savedSearch.save')}
-          </p>
-          <input
-            type="text"
-            autoFocus
-            data-testid="saved-search-name-input"
-            value={draftName}
-            onChange={(e) => setDraftName(e.target.value)}
-            onKeyDown={(e) => {
-              // Enter would otherwise submit the surrounding search form
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                e.preventDefault()
-                commitSave()
-              }
-            }}
-            className="h-7 w-full rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2 text-xs text-[var(--vl-text)] focus:border-[var(--vl-accent)] focus:outline-none"
-          />
-          <p className="mt-1.5 truncate font-mono text-[10.5px] text-[var(--vl-text-dim)]">
-            {trimmedQuery}
-          </p>
-          <div className="mt-2.5 flex justify-end gap-1.5">
-            <button
-              type="button"
-              onClick={() => setDraftName(null)}
-              className="h-6 rounded border border-[var(--vl-border)] px-2.5 text-[11px] text-[var(--vl-text-secondary)] hover:bg-[var(--vl-hover)]"
-            >
-              {t('savedSearch.cancel')}
-            </button>
-            <button
-              type="button"
-              onClick={commitSave}
-              className="h-6 rounded px-2.5 text-[11px] font-medium transition hover:opacity-90"
-              style={{ backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }}
-            >
-              {t('savedSearch.confirm')}
-            </button>
-          </div>
-        </div>
-      )}
     </form>
-  )
-}
-
-export function LevelFilterGroup({
-  selectedLevels,
-  onToggleLevel
-}: {
-  selectedLevels: LogLevel[]
-  onToggleLevel: (level: LogLevel) => void
-}): React.JSX.Element {
-  return (
-    <div className="inline-flex h-7 items-center gap-0.5 rounded-md bg-[var(--vl-surface-2)] p-0.5">
-      {LEVEL_CHIPS.map(({ level, label, colorVar }) => {
-        const active = selectedLevels.includes(level)
-        return (
-          <button
-            key={level}
-            type="button"
-            onClick={() => onToggleLevel(level)}
-            className={`flex h-full items-center rounded px-2 font-mono text-[11px] font-semibold transition ${
-              active ? 'shadow-2xs' : 'hover:text-[var(--vl-text)]'
-            }`}
-            style={
-              active
-                ? {
-                    backgroundColor: `color-mix(in srgb, ${colorVar} 14%, var(--vl-bg))`,
-                    color: colorVar
-                  }
-                : { color: 'var(--vl-text-muted)' }
-            }
-          >
-            {label}
-          </button>
-        )
-      })}
-    </div>
   )
 }
 
@@ -539,56 +373,10 @@ export function CompactSelect({
   )
 }
 
-export function ExcludeTermChips({
-  isRegex,
-  excludeTerms,
-  className = 'mt-1.5',
-  onRemoveExcludeTerm
-}: {
-  isRegex: boolean
-  excludeTerms?: string[]
-  className?: string
-  onRemoveExcludeTerm?: (term: string) => void
-}): React.JSX.Element | null {
-  const { t } = useI18n()
-  if (isRegex || !excludeTerms || excludeTerms.length === 0) return null
-  return (
-    <div className={`flex flex-wrap items-center gap-1.5 text-[11px] ${className}`}>
-      <span className="text-[10.5px] text-[var(--vl-text-dim)]">{t('toolbar.excludingLabel')}</span>
-      {excludeTerms.map((term) => (
-        <span
-          key={term}
-          data-testid="exclude-term-chip"
-          className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10.5px]"
-          style={{
-            borderColor: 'color-mix(in srgb, var(--vl-erro) 30%, var(--vl-border))',
-            backgroundColor: 'var(--vl-erro-bg)',
-            color: 'var(--vl-erro)'
-          }}
-        >
-          <span>-{term}</span>
-          {onRemoveExcludeTerm && (
-            <button
-              type="button"
-              data-testid="exclude-term-remove"
-              onClick={() => onRemoveExcludeTerm(term)}
-              title={t('toolbar.removeExcludeTerm', { term })}
-              className="flex h-3.5 w-3.5 items-center justify-center rounded-full transition hover:bg-black/10"
-            >
-              <X size={9} weight="bold" />
-            </button>
-          )}
-        </span>
-      ))}
-    </div>
-  )
-}
-
 interface LogToolbarProps {
   file: LogFileItem
   searchInputRef: RefObject<HTMLInputElement | null>
   query: string
-  excludeTerms?: string[]
   isRegex: boolean
   invalidRegex?: boolean
   caseSensitive: boolean
@@ -597,14 +385,11 @@ interface LogToolbarProps {
   allStacksExpanded: boolean | null
   searching: boolean
   searchStats?: { totalHits: number; durationMs: number; engine: string; truncated: boolean }
-  savedSearches: SavedSearch[]
   recentSearches: SearchCondition[]
-  onSavedSearchesChange: (next: SavedSearch[]) => void
   onRecentSearchesChange: (next: SearchCondition[]) => void
-  onApplySavedSearch: (item: SearchCondition) => void
+  onApplyRecentSearch: (item: SearchCondition) => void
   tailMode: boolean
   onQueryChange: (val: string) => void
-  onRemoveExcludeTerm: (term: string) => void
   onSubmitSearch: () => void
   onClearSearch: () => void
   onToggleRegex: () => void
@@ -620,7 +405,6 @@ export function LogToolbar({
   file,
   searchInputRef,
   query,
-  excludeTerms,
   isRegex,
   invalidRegex = false,
   caseSensitive,
@@ -629,14 +413,11 @@ export function LogToolbar({
   allStacksExpanded,
   searching,
   searchStats,
-  savedSearches,
   recentSearches,
-  onSavedSearchesChange,
   onRecentSearchesChange,
-  onApplySavedSearch,
+  onApplyRecentSearch,
   tailMode,
   onQueryChange,
-  onRemoveExcludeTerm,
   onSubmitSearch,
   onClearSearch,
   onToggleRegex,
@@ -667,11 +448,11 @@ export function LogToolbar({
           onToggleCaseSensitive={onToggleCaseSensitive}
           onToggleRegex={onToggleRegex}
           onSubmit={onSubmitSearch}
-          savedSearches={savedSearches}
           recentSearches={recentSearches}
-          onSavedSearchesChange={onSavedSearchesChange}
           onRecentSearchesChange={onRecentSearchesChange}
-          onApplySavedSearch={onApplySavedSearch}
+          onApplyRecentSearch={onApplyRecentSearch}
+          selectedLevels={selectedLevels}
+          onToggleLevel={onToggleLevel}
           action={
             !tailMode ? (
               <button
@@ -689,8 +470,6 @@ export function LogToolbar({
             ) : undefined
           }
         />
-
-        <LevelFilterGroup selectedLevels={selectedLevels} onToggleLevel={onToggleLevel} />
 
         <span
           aria-hidden="true"
@@ -757,12 +536,6 @@ export function LogToolbar({
         </div>
       </div>
 
-      <ExcludeTermChips
-        isRegex={isRegex}
-        excludeTerms={excludeTerms}
-        onRemoveExcludeTerm={onRemoveExcludeTerm}
-      />
-
       {/* Search result banner (only shown during active search) */}
       {searchStats && !tailMode && (
         <div
@@ -777,8 +550,8 @@ export function LogToolbar({
               {t('toolbar.searchHits', { count: searchStats.totalHits })}
               {searchStats.truncated ? t('toolbar.searchTruncated') : ''}
             </span>
-            <span className="font-mono opacity-75">
-              {searchStats.durationMs}ms · {searchStats.engine}
+            <span className="font-mono opacity-75" title={searchStats.engine}>
+              {searchStats.durationMs}ms
             </span>
           </div>
           <button

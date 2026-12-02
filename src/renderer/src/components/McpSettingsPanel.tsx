@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   ArrowsClockwise,
   CaretRight,
-  Check,
   Copy,
   Eye,
   EyeSlash,
@@ -14,7 +13,7 @@ import { MCP_TOOL_NAMES, formatLocalHms } from '../../../shared/utils'
 import { useCopyFeedback } from '../hooks/useCopyFeedback'
 import { useI18n, type MessageKey } from '../i18n'
 import { cleanIpcError } from '../utils/format'
-import { SegmentedPicker, SwitchToggle } from './SlideOverDrawer'
+import { CopyFeedbackButton, SegmentedPicker, SettingSwitchRow, SwitchToggle } from './SlideOverDrawer'
 
 type McpSnippetFormat = 'json' | 'claude' | 'codex' | 'vscode'
 
@@ -264,18 +263,17 @@ export function McpSettingsPanel({ state, showToast }: McpSettingsPanelProps): R
               onSelect={setFormat}
             />
 
-            <button
-              type="button"
-              data-testid="settings-mcp-copy-config"
+            <CopyFeedbackButton
+              testId="settings-mcp-copy-config"
+              copied={copiedKey === 'config'}
+              icon={<Copy size={12} />}
+              checkSize={12}
+              label={t('settings.mcp.copyConfig')}
+              copiedLabel={t('settings.mcp.copiedConfig')}
               onClick={() => void copy('config', buildClientSnippet(format, endpoint, token))}
               className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition hover:opacity-90"
               style={{ backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }}
-            >
-              {copiedKey === 'config' ? <Check size={12} weight="bold" /> : <Copy size={12} />}
-              <span>
-                {copiedKey === 'config' ? t('settings.mcp.copiedConfig') : t('settings.mcp.copyConfig')}
-              </span>
-            </button>
+            />
           </div>
 
           <p
@@ -356,41 +354,24 @@ export function McpSettingsPanel({ state, showToast }: McpSettingsPanelProps): R
         </div>
 
         <div className="space-y-2.5 border-t border-[var(--vl-border-subtle)] pt-3.5">
-          <div className="flex items-center justify-between gap-4">
-            <div className="min-w-0">
-              <div className="text-xs font-medium text-[var(--vl-text)]">
-                {t('settings.mcp.maskTitle')}
-              </div>
-              <p className="mt-0.5 text-[11.5px] text-[var(--vl-text-muted)]">
-                {t('settings.mcp.maskDesc')}
-              </p>
-            </div>
-            <SwitchToggle
-              checked={maskSensitive}
-              disabled={busy}
-              testId="settings-mcp-mask-toggle"
-              onChange={() => void runAction(() => onUpdateConfig({ maskSensitive: !maskSensitive }))}
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-4">
-            <div className="min-w-0">
-              <div className="text-xs font-medium text-[var(--vl-text)]">
-                {t('settings.mcp.wakeTitle')}
-              </div>
-              <p className="mt-0.5 text-[11.5px] text-[var(--vl-text-muted)]">
-                {t('settings.mcp.wakeDesc')}
-              </p>
-            </div>
-            <SwitchToggle
-              checked={allowWakeIdle}
-              disabled={busy}
-              testId="settings-mcp-wake-toggle"
-              onChange={() =>
-                void runAction(() => onUpdateConfig({ allowWakeIdleSession: !allowWakeIdle }))
-              }
-            />
-          </div>
+          <SettingSwitchRow
+            title={t('settings.mcp.maskTitle')}
+            description={t('settings.mcp.maskDesc')}
+            checked={maskSensitive}
+            disabled={busy}
+            testId="settings-mcp-mask-toggle"
+            onChange={() => void runAction(() => onUpdateConfig({ maskSensitive: !maskSensitive }))}
+          />
+          <SettingSwitchRow
+            title={t('settings.mcp.wakeTitle')}
+            description={t('settings.mcp.wakeDesc')}
+            checked={allowWakeIdle}
+            disabled={busy}
+            testId="settings-mcp-wake-toggle"
+            onChange={() =>
+              void runAction(() => onUpdateConfig({ allowWakeIdleSession: !allowWakeIdle }))
+            }
+          />
         </div>
 
         <div className="flex items-center justify-between gap-3 border-t border-[var(--vl-border-subtle)] pt-3">

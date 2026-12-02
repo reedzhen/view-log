@@ -36,27 +36,35 @@ import { zhCN } from '../src/renderer/src/i18n/zh-CN'
 import { findStackLocationSpan, parseCodeLocation } from '../src/shared/codeLocation'
 import { getActiveLocale, pickLocaleText, setActiveLocale } from '../src/shared/locale'
 import {
-  buildTimelineStats,
+  computeDynamicFieldStats,
   computeFieldTopN,
+  discoverDynamicFields,
+  extractEntryDynamicFields,
+  formatMetricValue,
+  getEntryFieldValue,
+  hasAnyDynamicField,
+  isClickableDynamicValue,
+  isPinnableField
+} from '../src/shared/logFields'
+import {
+  buildTimelineStats,
   diffParsedTimestampMs,
+  findClosestEntryBySeconds,
   formatElapsedMs,
   isEntryInTimeRange,
-  parseEntryTimestampMs
+  parseEntryTimestampMs,
+  parseTimeInputSeconds
 } from '../src/shared/timeline'
 import {
   appendExcludeTerm,
   appendPositiveTerm,
   fieldSearchTerm,
-  findSavedSearch,
   formatPositiveQuery,
   matchesAllTerms,
   MAX_RECENT_SEARCHES,
-  MAX_SAVED_SEARCHES,
   parseSearchQuery,
   pickPrimarySearchTerm,
   pushRecentSearch,
-  upsertSavedSearch,
-  type SavedSearch,
   type SearchCondition
 } from '../src/shared/searchQuery'
 import {
@@ -435,15 +443,18 @@ describe('Field distribution, field search and saved searches', () => {
     expect(fieldSearchTerm('/:id')).toBe('')
 
     expect(formatPositiveQuery('-1001')).toBe('"-1001"')
+    expect(formatPositiveQuery('level:ERRO')).toBe('"level:ERRO"')
     expect(parseSearchQuery(formatPositiveQuery('-1001'), false)).toEqual({
       query: '-1001',
       positiveTerms: ['-1001'],
-      excludeTerms: []
+      excludeTerms: [],
+      levels: []
     })
     expect(parseSearchQuery(formatPositiveQuery('foo -bar'), false)).toEqual({
       query: 'foo -bar',
       positiveTerms: ['foo -bar'],
-      excludeTerms: []
+      excludeTerms: [],
+      levels: []
     })
     expect(formatPositiveQuery('http-nio-8080')).toBe('http-nio-8080')
     expect(formatPositiveQuery('order not found')).toBe('"order not found"')
@@ -451,14 +462,16 @@ describe('Field distribution, field search and saved searches', () => {
     expect(parseSearchQuery(formatPositiveQuery('-"flag"'), false)).toEqual({
       query: '-flag',
       positiveTerms: ['-flag'],
-      excludeTerms: []
+      excludeTerms: [],
+      levels: []
     })
 
     // Multi-term AND parsing, selective primary term pick, and Shift-append helper
     expect(parseSearchQuery('500 /api/v2/orders/ "upstream error" -health', false)).toEqual({
       query: '500 /api/v2/orders/ upstream error',
       positiveTerms: ['500', '/api/v2/orders/', 'upstream error'],
-      excludeTerms: ['health']
+      excludeTerms: ['health'],
+      levels: []
     })
     expect(pickPrimarySearchTerm(['500', '/api/v2/orders/', '10001'])).toEqual({
       primary: '/api/v2/orders/',
@@ -509,26 +522,26 @@ describe('Field distribution, field search and saved searches', () => {
     )
   })
 
-  it('upserts saved searches newest first, replaces same condition and caps the list', () => {
-    const mk = (id: string, query: string, isRegex = false): SavedSearch => ({
+  it('computes level distribution via computeFieldTopN while skipping RAW entries', () => {
+    const mk = (id: string, level: LogEntry['level']): LogEntry => ({
       id,
-      name: id,
-      query,
-      isRegex,
-      caseSensitive: false
+      sourceFile: 'a.log',
+      startLine: 1,
+      endLine: 1,
+      timestamp: '2026-12-01 10:00:00',
+      displayTime: '10:00:00',
+      level,
+      message: 'msg',
+      rawHeader: ''
     })
-    let list = upsertSavedSearch([], mk('a', '  ERROR  '))
-    expect(list[0].query).toBe('ERROR')
-    expect(upsertSavedSearch(list, mk('blank', '   '))).toEqual(list)
-    list = upsertSavedSearch(list, mk('b', 'timeout'))
-    list = upsertSavedSearch(list, mk('c', 'ERROR'))
-    expect(list.map((s) => s.id)).toEqual(['c', 'b'])
-    expect(findSavedSearch(list, { query: ' ERROR ', isRegex: false, caseSensitive: false })?.id).toBe('c')
-    expect(findSavedSearch(list, { query: 'ERROR', isRegex: true, caseSensitive: false })).toBeUndefined()
-
-    for (let i = 0; i < MAX_SAVED_SEARCHES + 5; i++) list = upsertSavedSearch(list, mk(`q${i}`, `q${i}`))
-    expect(list).toHaveLength(MAX_SAVED_SEARCHES)
-    expect(list[0].id).toBe(`q${MAX_SAVED_SEARCHES + 4}`)
+    const res = computeFieldTopN([mk('1', 'INFO'), mk('2', 'ERRO'), mk('3', 'INFO'), mk('4', 'RAW')], 'level')
+    expect(res).toEqual({
+      withField: 3,
+      items: [
+        { value: 'INFO', count: 2 },
+        { value: 'ERRO', count: 1 }
+      ]
+    })
   })
 
   it('records recent searches newest first, deduplicates by query+flags and caps length', () => {
@@ -831,5 +844,190 @@ describe('Responsive sidebar resizing & window bounds persistence', () => {
     expect(isCancelledIpcError(new Error('Permission denied'))).toBe(false)
     expect(isValidRegex('^err.*\\d+$')).toBe(true)
     expect(isValidRegex('[unclosed')).toBe(false)
+  })
+
+  it('discovers dynamic JSON / logfmt fields, computes latency percentiles, and guards non-metric IDs', () => {
+    const jsonEntries: LogEntry[] = [
+      {
+        id: 'j1',
+        sourceFile: 'api.jsonl',
+        startLine: 1,
+        endLine: 1,
+        timestamp: '2026-12-01T10:00:01Z',
+        displayTime: '10:00:01',
+        level: 'INFO',
+        message: 'checkout ok',
+        isJson: true,
+        rawHeader: JSON.stringify({
+          time: '2026-12-01T10:00:01Z',
+          level: 'INFO',
+          msg: 'checkout ok',
+          user_id: 10086001,
+          latency: '120ms',
+          merchant: { id: 'M_01', tier: 'gold' },
+          extra: '{"region":"cn-hz"}'
+        })
+      },
+      {
+        id: 'j2',
+        sourceFile: 'api.jsonl',
+        startLine: 2,
+        endLine: 2,
+        timestamp: '2026-12-01T10:00:02Z',
+        displayTime: '10:00:02',
+        level: 'WARN',
+        message: 'checkout slow',
+        isJson: true,
+        rawHeader: JSON.stringify({
+          time: '2026-12-01T10:00:02Z',
+          level: 'WARN',
+          msg: 'checkout slow',
+          user_id: 10086002,
+          latency: '1.5s',
+          merchant: { id: 'M_01', tier: 'gold' },
+          extra: '{"region":"cn-sh"}'
+        })
+      },
+      {
+        id: 'j3',
+        sourceFile: 'api.jsonl',
+        startLine: 3,
+        endLine: 3,
+        timestamp: '2026-12-01T10:00:03Z',
+        displayTime: '10:00:03',
+        level: 'INFO',
+        message: 'checkout fast',
+        isJson: true,
+        rawHeader: JSON.stringify({
+          time: '2026-12-01T10:00:03Z',
+          level: 'INFO',
+          msg: 'checkout fast',
+          user_id: 10086003,
+          latency: '40ms',
+          merchant: { id: 'M_02', tier: 'silver' },
+          extra: '{"region":"cn-hz"}'
+        })
+      }
+    ]
+
+    expect(hasAnyDynamicField(jsonEntries)).toBe(true)
+    const f1 = extractEntryDynamicFields(jsonEntries[0])
+    // Core envelope fields are excluded while nested objects & JSON strings flatten to 1 level
+    expect(f1.time).toBeUndefined()
+    expect(f1.msg).toBeUndefined()
+    expect(f1['merchant.id']).toBe('M_01')
+    expect(f1['extra.region']).toBe('cn-hz')
+    expect(getEntryFieldValue(jsonEntries[1], 'latency')).toBe('1.5s')
+
+    const discovered = discoverDynamicFields(jsonEntries).map((d) => d.name)
+    expect(discovered).toContain('latency')
+    expect(discovered).toContain('merchant.id')
+    expect(discovered).toContain('extra.region')
+
+    // Mixed ms / s values normalize into ms for accurate Min / Avg / P95 / Max
+    const latencyStats = computeDynamicFieldStats(jsonEntries, 'latency')
+    expect(latencyStats.withField).toBe(3)
+    expect(latencyStats.numeric).not.toBeNull()
+    expect(latencyStats.numeric!.unit).toBe('ms')
+    expect(latencyStats.numeric!.min).toBe(40)
+    expect(latencyStats.numeric!.max).toBe(1500)
+    expect(latencyStats.numeric!.p95).toBe(1500)
+    expect(formatMetricValue(latencyStats.numeric!.max, latencyStats.numeric!.unit)).toBe('1.5s')
+    expect(formatMetricValue(latencyStats.numeric!.min, latencyStats.numeric!.unit)).toBe('40ms')
+
+    // Discrete identifier keys (`user_id`) never produce misleading latency percentiles
+    const userIdStats = computeDynamicFieldStats(jsonEntries, 'user_id')
+    expect(userIdStats.numeric).toBeNull()
+
+    // logfmt extraction supports quoted values and skips envelope fields
+    const logfmtEntry: LogEntry = {
+      id: 'lf1',
+      sourceFile: 'worker.log',
+      startLine: 1,
+      endLine: 1,
+      timestamp: '2026-12-01 10:00:01',
+      displayTime: '10:00:01',
+      level: 'INFO',
+      message: 'level=info service="pay-worker" cost_ms=85 retries=2',
+      rawHeader: '2026-12-01 10:00:01 level=info service="pay-worker" cost_ms=85 retries=2'
+    }
+    expect(extractEntryDynamicFields(logfmtEntry)).toEqual({
+      service: 'pay-worker',
+      cost_ms: '85',
+      retries: '2'
+    })
+
+    expect(isClickableDynamicValue('M_01')).toBe(true)
+    expect(isClickableDynamicValue('7')).toBe(false)
+    expect(isClickableDynamicValue('42')).toBe(false)
+    expect(isClickableDynamicValue('a')).toBe(false)
+
+    // Pin eligibility matches dynamic field extractor rules (dotted top-level keys allowed, envelope/oversized blocked)
+    expect(isPinnableField('merchant.id', 'M_01')).toBe(true)
+    expect(isPinnableField('k8s.pod.name', 'api-01')).toBe(true)
+    expect(isPinnableField('msg', 'checkout ok')).toBe(false)
+    expect(isPinnableField('logger', 'api.router')).toBe(false)
+    expect(isPinnableField('extra.message', 'nested msg')).toBe(false)
+    expect(isPinnableField('note', 'x'.repeat(200))).toBe(false)
+  })
+
+  it('parses flexible time jump inputs and locates closest entry in chunk', () => {
+    expect(parseTimeInputSeconds('14:20')).toBe(14 * 3600 + 20 * 60)
+    expect(parseTimeInputSeconds('09:05:30')).toBe(9 * 3600 + 5 * 60 + 30)
+    expect(parseTimeInputSeconds('14：20')).toBe(14 * 3600 + 20 * 60)
+    expect(parseTimeInputSeconds('0815')).toBe(8 * 3600 + 15 * 60)
+    expect(parseTimeInputSeconds('235959')).toBe(86399)
+    expect(parseTimeInputSeconds('24:00')).toBeNull()
+    expect(parseTimeInputSeconds('12:60')).toBeNull()
+    expect(parseTimeInputSeconds('not-a-time')).toBeNull()
+
+    const entries: LogEntry[] = [
+      {
+        id: 't1',
+        sourceFile: 'a.log',
+        startLine: 1,
+        endLine: 1,
+        timestamp: '2026-12-01 10:00:00',
+        displayTime: '10:00:00',
+        level: 'INFO',
+        message: 'a',
+        rawHeader: ''
+      },
+      {
+        id: 't2',
+        sourceFile: 'a.log',
+        startLine: 2,
+        endLine: 2,
+        timestamp: '2026-12-01 14:20:03',
+        displayTime: '14:20:03',
+        level: 'ERRO',
+        message: 'b',
+        rawHeader: ''
+      },
+      {
+        id: 't3',
+        sourceFile: 'a.log',
+        startLine: 3,
+        endLine: 3,
+        timestamp: '2026-12-01 14:25:00',
+        displayTime: '14:25:00',
+        level: 'INFO',
+        message: 'c',
+        rawHeader: ''
+      }
+    ]
+    expect(findClosestEntryBySeconds(entries, 14 * 3600 + 20 * 60)?.id).toBe('t2')
+    expect(findClosestEntryBySeconds(entries, 15 * 3600)?.id).toBe('t3')
+
+    // Cross-midnight chunk (`23:00..01:00`) locates 00:02 and 01:30 near midnight/end rather than 23:00
+    const midnightChunk: LogEntry[] = [
+      { ...entries[0], id: 'm1', timestamp: '2026-11-30 23:00:00', displayTime: '23:00:00' },
+      { ...entries[0], id: 'm2', timestamp: '2026-11-30 23:50:00', displayTime: '23:50:00' },
+      { ...entries[0], id: 'm3', timestamp: '2026-12-01 00:05:00', displayTime: '00:05:00' },
+      { ...entries[0], id: 'm4', timestamp: '2026-12-01 01:00:00', displayTime: '01:00:00' }
+    ]
+    expect(findClosestEntryBySeconds(midnightChunk, 2 * 60)?.id).toBe('m3')
+    expect(findClosestEntryBySeconds(midnightChunk, 3600 + 30 * 60)?.id).toBe('m4')
+    expect(findClosestEntryBySeconds(midnightChunk, 23 * 3600 + 30 * 60)?.id).toBe('m2')
   })
 })

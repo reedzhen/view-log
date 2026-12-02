@@ -1,6 +1,7 @@
 import { pickLocaleText } from '../../shared/locale'
 import { getEntryRawText } from '../../shared/logEntry'
 import { matchesAllTerms, matchesExcludeTerms, pickPrimarySearchTerm } from '../../shared/searchQuery'
+import { findClosestEntryBySeconds } from '../../shared/timeline'
 import type {
   AnalyzeFileRequest,
   ChunkRequest,
@@ -20,6 +21,9 @@ import type {
   LogLevel,
   SearchRequest,
   SearchResponse,
+  TimeJumpRequest,
+  TimeJumpResponse,
+  TimeJumpStatus,
   TraceSearchRequest,
   TraceSearchResponse
 } from '../../shared/types'
@@ -35,6 +39,9 @@ import { RemoteExecTimeoutError } from '../ssh/sshManager'
 
 export const DEFAULT_CHUNK_BYTES = 256 * 1024
 export const DEFAULT_MAX_MATCHES = 200
+/** Skip full prefix newline scan above 32 MB so time jumps stay O(log N) on multi-GB logs. */
+export const EXACT_LINE_COUNT_MAX_OFFSET = 32 * 1024 * 1024
+export const TIME_JUMP_PROBE_BYTES = 16 * 1024
 const MAX_EXTRA_AND_TERMS = 5
 
 /**
@@ -63,7 +70,7 @@ export function resolveSearchTerms(
  * Append line numbers of `stackLines` matching any of `extraTerms` into `entry.matchedLines`
  * so multi-term AND hits inside a stack auto-expand and highlight just like primary-term hits.
  */
-export function recordExtraMatchedLines(
+function recordExtraMatchedLines(
   entry: LogEntry,
   extraTerms: readonly string[],
   caseSensitive: boolean
@@ -146,35 +153,87 @@ export function finalizeChunkResponse(opts: {
   landedOnBoundary: boolean
   linesBefore: number
   knownEndLine?: number
+  knownStartLine?: number
+  approximateLineNumbers?: boolean
 }): ChunkResponse {
-  const { file, payloadBuf, startOffset, totalSize, landedOnBoundary, linesBefore, knownEndLine } = opts
+  const {
+    file,
+    startOffset,
+    totalSize,
+    landedOnBoundary,
+    linesBefore,
+    knownEndLine,
+    knownStartLine
+  } = opts
+
+  // Trim trailing partial line when not at EOF so forward pagination (`handleLoadLater`) resumes cleanly on a line boundary
+  let effectiveBuf = opts.payloadBuf
+  const rawEndOffset = Math.min(totalSize, startOffset + effectiveBuf.length)
+  if (rawEndOffset < totalSize && effectiveBuf.length > 0 && effectiveBuf[effectiveBuf.length - 1] !== 0x0a) {
+    const lastNl = effectiveBuf.lastIndexOf(0x0a)
+    if (lastNl >= 0) {
+      effectiveBuf = effectiveBuf.subarray(0, lastNl + 1)
+    }
+  }
+
   const trimmed =
     startOffset > 0
-      ? trimLeadingPartialLineFromBuffer(payloadBuf, startOffset, landedOnBoundary)
-      : { text: payloadBuf.toString('utf8'), startOffset: 0, droppedLeadingLine: false }
+      ? trimLeadingPartialLineFromBuffer(effectiveBuf, startOffset, landedOnBoundary)
+      : { text: effectiveBuf.toString('utf8'), startOffset: 0, droppedLeadingLine: false }
 
-  const endsWithNewline = payloadBuf.length > 0 && payloadBuf[payloadBuf.length - 1] === 0x0a
+  const endsWithNewline = effectiveBuf.length > 0 && effectiveBuf[effectiveBuf.length - 1] === 0x0a
+  const newlineCount = countNewlinesInString(trimmed.text)
+  const consumedLines = newlineCount + (trimmed.text.length > 0 && !endsWithNewline ? 1 : 0)
   let startLine: number
+  let approximate = Boolean(opts.approximateLineNumbers && startOffset > 0)
+
   if (startOffset === 0) {
     startLine = 1
+    approximate = false
+  } else if (knownStartLine && knownStartLine >= 1) {
+    startLine = knownStartLine + (trimmed.droppedLeadingLine ? 1 : 0)
+    approximate = false
   } else if (linesBefore < 0 && knownEndLine && knownEndLine > 1 && endsWithNewline) {
-    startLine = Math.max(1, knownEndLine - countNewlinesInString(trimmed.text))
+    startLine = Math.max(1, knownEndLine - newlineCount)
+    approximate = false
+  } else if (linesBefore < 0 || approximate) {
+    startLine = 0
+    approximate = true
   } else {
-    startLine = (Number.isFinite(linesBefore) && linesBefore >= 0 ? linesBefore : 0) + 1
+    startLine = linesBefore + 1
     if (trimmed.droppedLeadingLine) startLine += 1
   }
 
-  const endOffset = Math.min(totalSize, startOffset + payloadBuf.length)
-  return {
-    entries: parseRawText(trimmed.text, file, startLine),
+  const parsedEntries = parseRawText(trimmed.text, file, startLine > 0 ? startLine : 1)
+  const entries = approximate
+    ? parsedEntries.map((entry, idx) => ({
+        ...entry,
+        id: `${file}@${trimmed.startOffset}:${idx}`,
+        startLine: 0,
+        endLine: 0
+      }))
+    : parsedEntries
+
+  const endLine = approximate
+    ? 0
+    : consumedLines > 0
+      ? startLine + consumedLines - 1
+      : Math.max(0, startLine - 1)
+  const endOffset = Math.min(totalSize, startOffset + effectiveBuf.length)
+  const response: ChunkResponse = {
+    entries,
     startOffset: trimmed.startOffset,
     endOffset,
     hasMoreBefore: trimmed.startOffset > 0,
-    startLine
+    hasMoreAfter: endOffset < totalSize,
+    startLine,
+    endLine
   }
+  if (approximate) response.approximateLineNumbers = true
+  return response
 }
 
-export const MAX_TAIL_PENDING_BYTES = 2 * 1024 * 1024
+const MAX_TAIL_PENDING_BYTES = 2 * 1024 * 1024
 
 /** Tail window when sampling oversized files; bounds remote IO on multi-GB logs. */
 export const TAIL_SAMPLE_WINDOW_BYTES = 8 * 1024 * 1024
@@ -204,6 +263,7 @@ export interface LogSource {
   testConnection(): Promise<{ fileCount: number; fingerprint?: string; groups?: DateGroup[] }>
   listFiles(): Promise<DateGroup[]>
   readChunk(req: ChunkRequest): Promise<ChunkResponse>
+  jumpToTime(req: TimeJumpRequest): Promise<TimeJumpResponse>
   readContext(req: ContextRequest): Promise<ContextResponse>
   search(req: SearchRequest): Promise<SearchResponse>
   globalSearch(
@@ -226,14 +286,52 @@ export interface LogSource {
   close(): void
 }
 
-export function emptyChunk(offset = 0): ChunkResponse {
+export function emptyChunk(offset = 0, totalSize = offset): ChunkResponse {
   return {
     entries: [],
     startOffset: offset,
     endOffset: offset,
     hasMoreBefore: offset > 0,
-    startLine: 1
+    hasMoreAfter: offset < totalSize,
+    startLine: 1,
+    endLine: 0
   }
+}
+
+export function assertTimeJumpNotGzip(filePath: string): void {
+  if (filePath.toLowerCase().endsWith('.gz')) {
+    throw new Error(
+      pickLocaleText(
+        '压缩归档文件（.gz）不支持按时间跳转',
+        'Time jump is not supported for compressed (.gz) archives'
+      )
+    )
+  }
+}
+
+export function buildTimeJumpResponse(
+  chunk: ChunkResponse,
+  opts: {
+    status: TimeJumpStatus
+    targetSeconds: number
+    fileTimeSpan?: { start: string; end: string }
+  }
+): TimeJumpResponse {
+  const focusEntry =
+    opts.status === 'no_timestamps'
+      ? null
+      : opts.status === 'before_start'
+        ? chunk.entries[0] ?? null
+        : opts.status === 'after_end'
+          ? chunk.entries[chunk.entries.length - 1] ?? null
+          : findClosestEntryBySeconds(chunk.entries, opts.targetSeconds)
+  const res: TimeJumpResponse = {
+    ...chunk,
+    status: opts.status
+  }
+  if (focusEntry) res.focusEntryId = focusEntry.id
+  if (opts.fileTimeSpan) res.fileTimeSpan = opts.fileTimeSpan
+  return res
 }
 
 export function assertTailNotGzip(filePath: string): void {
@@ -289,7 +387,7 @@ function mergeTraceEntries(entryLists: LogEntry[][]): LogEntry[] {
 
 const TRACE_CONCURRENCY = 4
 
-export function countNewlinesInString(text: string): number {
+function countNewlinesInString(text: string): number {
   let count = 0
   let idx = -1
   while ((idx = text.indexOf('\n', idx + 1)) !== -1) {

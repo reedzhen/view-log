@@ -8,9 +8,6 @@ importers:
 
   .:
     dependencies:
-      electron-updater:
-        specifier: ^6.8.11
-        version: 6.8.11
       ssh2:
         specifier: ^1.16.0
         version: 1.17.0
@@ -42,6 +39,9 @@ importers:
       electron-builder:
         specifier: ^26.0.12
         version: 26.18.0(electron-builder-squirrel-windows@26.18.0)
+      electron-updater:
+        specifier: ^6.8.11
+        version: 6.8.11
       electron-vite:
         specifier: ^3.1.0
         version: 3.1.0(vite@6.4.6(@types/node@22.20.7)(jiti@2.7.0)(lightningcss@1.33.0))

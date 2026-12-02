@@ -14,10 +14,12 @@ import type {
 } from '../../../shared/types'
 import { usePopoverDismiss } from '../hooks/useAnimatedPresence'
 import { useI18n } from '../i18n'
-import { cleanIpcError, formatBytes } from '../utils/format'
+import { formatBytes } from '../utils/format'
 import { AppLogo } from './AppLogo'
 import {
-  formatUpdateTransfer,
+  deriveUpdateView,
+  runUpdateIpc,
+  triggerUpdatePrimaryAction,
   UpdatePrimaryButton,
   UpdateProgressBar
 } from './UpdateControls'
@@ -71,21 +73,8 @@ export function TitleBar({
   const [updatePopoverOpen, setUpdatePopoverOpen] = useState(false)
   const updateMenuRef = useRef<HTMLDivElement | null>(null)
 
-  const latestVersion = updateState?.latestVersion
-  const updateStatus = updateState?.status ?? 'idle'
-  const updateMode = updateState?.installMode ?? 'manual'
-  const updateDownloading = updateStatus === 'downloading'
-  const updateDownloaded = updateStatus === 'downloaded'
-  const downloadPercent = updateState?.downloadProgress ?? 0
-  const transferText = updateDownloading
-    ? formatUpdateTransfer(updateState?.downloadedBytes, updateState?.totalBytes)
-    : null
-  const showUpdateBadge = Boolean(
-    latestVersion &&
-      (updateDownloading ||
-        updateDownloaded ||
-        (updateStatus === 'available' && updateState?.dismissedVersion !== latestVersion))
-  )
+  const upd = deriveUpdateView(updateState)
+  const { latestVersion, mode: updateMode, downloading: updateDownloading, downloaded: updateDownloaded, downloadPercent, transferText, showBadge: showUpdateBadge } = upd
   const updatePillLabel =
     updateDownloading
       ? t('titlebar.updateDownloadingPill', { progress: downloadPercent })
@@ -243,11 +232,7 @@ export function TitleBar({
                     <button
                       type="button"
                       data-testid="titlebar-update-cancel-btn"
-                      onClick={() => {
-                        void window.viewLog
-                          .cancelUpdateDownload()
-                          .catch((err) => showToast('error', cleanIpcError(err)))
-                      }}
+                      onClick={() => runUpdateIpc(() => window.viewLog.cancelUpdateDownload(), showToast)}
                       className="rounded-md px-2 py-1 text-[11.5px] text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
                     >
                       {t('settings.update.cancelDownload')}
@@ -280,30 +265,12 @@ export function TitleBar({
                             : 'titlebar-update-download-btn'
                         }
                         className="gap-1.5 px-3 py-1.5 text-[11.5px]"
-                        onClick={() => {
-                          if (updateDownloaded) {
-                            void window.viewLog
-                              .installUpdate()
-                              .catch((err) => showToast('error', cleanIpcError(err)))
-                            setUpdatePopoverOpen(false)
-                            return
-                          }
-                          if (updateMode === 'manual') {
-                            void window.viewLog
-                              .openUpdateDownload()
-                              .catch((err) => showToast('error', cleanIpcError(err)))
-                            setUpdatePopoverOpen(false)
-                            return
-                          }
-                          void window.viewLog
-                            .downloadUpdate()
-                            .then((next) => {
-                              if (next.status === 'error' && next.error) {
-                                showToast('error', next.error)
-                              }
-                            })
-                            .catch((err) => showToast('error', cleanIpcError(err)))
-                        }}
+                        onClick={() =>
+                          triggerUpdatePrimaryAction(upd, showToast, {
+                            onClosePopover: () => setUpdatePopoverOpen(false),
+                            toastDownloadError: true
+                          })
+                        }
                       />
                     </>
                   )}

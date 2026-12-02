@@ -1,5 +1,6 @@
-import { useCallback, useDeferredValue, useMemo, useRef, useState, type RefObject } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { getEntryRawText, isValidRegex } from '../../../shared/logEntry'
+import { MAX_PINNED_FIELDS } from '../../../shared/logFields'
 import {
   appendExcludeTerm,
   appendPositiveTerm,
@@ -8,17 +9,27 @@ import {
   matchesAllTerms,
   matchesExcludeTerms,
   parseSearchQuery,
-  removeExcludeTermFromQuery,
+  setLevelsInQuery,
+  toggleLevelInQuery,
   type FieldPickMode,
   type SearchCondition
 } from '../../../shared/searchQuery'
-import { isEntryInTimeRange } from '../../../shared/timeline'
+import {
+  extractEntryTimeProbe,
+  findClosestEntryBySeconds,
+  formatSecondsOfDay,
+  isEntryInTimeRange,
+  parseEntrySecondsOfDay,
+  resolveTimeJumpScale
+} from '../../../shared/timeline'
 import {
   isCancelledIpcError,
+  type ChunkResponse,
   type LogEntry,
   type LogFileItem,
   type LogLevel,
-  type SearchResponse
+  type SearchResponse,
+  type TimeJumpStatus
 } from '../../../shared/types'
 import type { ActiveTimeBucket } from '../components/TimelineSparkline'
 import type { VirtualLogListHandle } from '../components/VirtualLogList'
@@ -29,8 +40,25 @@ export const MAX_BROWSE_ENTRIES = 1500
 
 interface ChunkMeta {
   startOffset: number
+  endOffset: number
   hasMoreBefore: boolean
+  hasMoreAfter: boolean
   startLine: number
+  endLine: number
+  approximateLineNumbers?: boolean
+}
+
+function buildChunkMeta(res: ChunkResponse): ChunkMeta {
+  const meta: ChunkMeta = {
+    startOffset: res.startOffset,
+    endOffset: res.endOffset,
+    hasMoreBefore: res.hasMoreBefore,
+    hasMoreAfter: res.hasMoreAfter,
+    startLine: res.startLine,
+    endLine: res.approximateLineNumbers ? 0 : res.endLine
+  }
+  if (res.approximateLineNumbers) meta.approximateLineNumbers = true
+  return meta
 }
 
 interface UseLogWorkspaceOptions {
@@ -53,19 +81,34 @@ export function useLogWorkspace({
   onRecordRecentSearch
 }: UseLogWorkspaceOptions) {
   const [chunkMeta, setChunkMeta] = useState<ChunkMeta | null>(null)
-  const [browseState, setBrowseState] = useState<{ entries: LogEntry[]; trimmedNewer: boolean }>({
+  const [browseState, setBrowseState] = useState<{
+    entries: LogEntry[]
+    trimmedNewer: boolean
+    trimmedOlder: boolean
+  }>({
     entries: [],
-    trimmedNewer: false
+    trimmedNewer: false,
+    trimmedOlder: false
   })
-  const [logsLoading, setLogsLoading] = useState(false)
-  const [loadingEarlier, setLoadingEarlier] = useState(false)
+  const [busyKind, setBusyKind] = useState<'idle' | 'initial' | 'earlier' | 'later' | 'jump'>('idle')
+  const logsLoading = busyKind === 'initial'
+  const loadingEarlier = busyKind === 'earlier'
+  const loadingLater = busyKind === 'later'
+  const jumpingTime = busyKind === 'jump'
+  const [fileTimeSpan, setFileTimeSpan] = useState<{ start: string; end: string } | null>(null)
+  const [pinnedFields, setPinnedFields] = useState<string[]>([])
+
+  const selectedFilePath = selectedFile?.relativePath ?? ''
+  useEffect(() => {
+    setPinnedFields([])
+    setFileTimeSpan(null)
+  }, [selectedFilePath])
 
   const [query, setQuery] = useState('')
   const [submittedHighlight, setSubmittedHighlight] = useState<string | string[]>('')
   const deferredQuery = useDeferredValue(query)
   const [isRegex, setIsRegex] = useState(false)
   const [caseSensitive, setCaseSensitive] = useState(false)
-  const [selectedLevels, setSelectedLevels] = useState<LogLevel[]>([])
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>(defaultSortOrder)
   // `null` = auto (only stacks with hits open); the toolbar button sets an explicit expand / collapse
   const [allStacksExpanded, setAllStacksExpanded] = useState<boolean | null>(null)
@@ -80,13 +123,17 @@ export function useLogWorkspace({
     selectedFile,
     tailMode,
     query,
-    selectedLevels,
     isRegex,
     caseSensitive,
     sortOrder,
     chunkMeta,
+    browseEntries: browseState.entries,
+    trimmedNewer: browseState.trimmedNewer,
+    trimmedOlder: browseState.trimmedOlder,
     browseCount: browseState.entries.length,
     loadingEarlier,
+    loadingLater,
+    jumpingTime,
     searchResult
   }
   const latestRef = useRef(snap)
@@ -101,7 +148,6 @@ export function useLogWorkspace({
       setActiveTimeBucket(null)
       if (clearInputs) {
         setQuery('')
-        setSelectedLevels([])
         setViewError(null)
       }
     },
@@ -115,24 +161,32 @@ export function useLogWorkspace({
 
   const setBrowseEntries = useCallback((entries: LogEntry[]) => {
     setChunkMeta(null)
-    setBrowseState({ entries, trimmedNewer: false })
+    setBrowseState({ entries, trimmedNewer: false, trimmedOlder: false })
   }, [])
 
   const resetAllWorkspaceLogs = useCallback(() => {
     chunkReqSeqRef.current++
-    setLogsLoading(false)
-    setLoadingEarlier(false)
+    setBusyKind('idle')
+    setFileTimeSpan(null)
+    setPinnedFields([])
     setChunkMeta(null)
-    setBrowseState({ entries: [], trimmedNewer: false })
+    setBrowseState({ entries: [], trimmedNewer: false, trimmedOlder: false })
     clearSearch(true)
   }, [clearSearch])
+
+  const togglePinField = useCallback((field: string) => {
+    setPinnedFields((prev) => {
+      if (prev.includes(field)) return prev.filter((f) => f !== field)
+      if (prev.length >= MAX_PINNED_FIELDS) return prev
+      return [...prev, field]
+    })
+  }, [])
 
   const loadFileTailChunk = useCallback(
     async (file: LogFileItem) => {
       const reqSeq = ++chunkReqSeqRef.current
       clearSearch(false)
-      setLogsLoading(true)
-      setLoadingEarlier(false)
+      setBusyKind('initial')
       setViewError(null)
       try {
         const res = await window.viewLog.readChunk({
@@ -141,20 +195,16 @@ export function useLogWorkspace({
           limitBytes: CHUNK_SIZE
         })
         if (reqSeq !== chunkReqSeqRef.current) return
-        setChunkMeta({
-          startOffset: res.startOffset,
-          hasMoreBefore: res.hasMoreBefore,
-          startLine: res.startLine
-        })
-        setBrowseState({ entries: res.entries, trimmedNewer: false })
+        setChunkMeta(buildChunkMeta(res))
+        setBrowseState({ entries: res.entries, trimmedNewer: false, trimmedOlder: false })
         logListRef.current?.scrollToTop()
       } catch (err) {
         if (reqSeq !== chunkReqSeqRef.current || isCancelledIpcError(err)) return
         setViewError(cleanIpcError(err))
         setChunkMeta(null)
-        setBrowseState({ entries: [], trimmedNewer: false })
+        setBrowseState({ entries: [], trimmedNewer: false, trimmedOlder: false })
       } finally {
-        if (reqSeq === chunkReqSeqRef.current) setLogsLoading(false)
+        if (reqSeq === chunkReqSeqRef.current) setBusyKind('idle')
       }
     },
     [clearSearch, logListRef, setViewError]
@@ -174,7 +224,6 @@ export function useLogWorkspace({
     async (override?: {
       file?: LogFileItem
       query?: string
-      levels?: LogLevel[]
       isRegex?: boolean
       caseSensitive?: boolean
       sortOrder?: 'asc' | 'desc'
@@ -184,11 +233,11 @@ export function useLogWorkspace({
       const targetFile = override?.file ?? cur.selectedFile
       if (!targetFile) return null
       const rawQ = (override?.query ?? cur.query).trim()
-      const lvls = override?.levels ?? cur.selectedLevels
       const rx = override?.isRegex ?? cur.isRegex
       const cs = override?.caseSensitive ?? cur.caseSensitive
       const order = override?.sortOrder ?? cur.sortOrder
-      const { parsed, query: primary, extraTerms, excludeTerms } = buildRemoteSearchTerms(rawQ, rx)
+      const { parsed, query: primary, extraTerms, excludeTerms, levels: lvls } =
+        buildRemoteSearchTerms(rawQ, rx)
 
       const reqSeq = ++searchReqSeqRef.current
       setActiveTimeBucket(null)
@@ -246,47 +295,202 @@ export function useLogWorkspace({
     [logListRef, onRecordRecentSearch, reloadTailChunkIfEmpty, setViewError]
   )
 
-  const handleLoadEarlier = useCallback(async (): Promise<void> => {
+  const loadAdjacentChunk = useCallback(
+    async (direction: 'earlier' | 'later'): Promise<void> => {
+      const cur = latestRef.current
+      const prevMeta = cur.chunkMeta
+      const isEarlier = direction === 'earlier'
+      if (
+        !cur.selectedFile ||
+        !prevMeta ||
+        (isEarlier ? !prevMeta.hasMoreBefore : !prevMeta.hasMoreAfter) ||
+        cur.loadingEarlier ||
+        cur.loadingLater
+      ) {
+        return
+      }
+      const reqSeq = ++chunkReqSeqRef.current
+      setBusyKind(direction)
+      setViewError(null)
+      try {
+        const nextOffset = isEarlier ? Math.max(0, prevMeta.startOffset - CHUNK_SIZE) : prevMeta.endOffset
+        const res = await window.viewLog.readChunk({
+          file: cur.selectedFile.relativePath,
+          offset: nextOffset,
+          limitBytes: isEarlier ? prevMeta.startOffset - nextOffset : CHUNK_SIZE,
+          fromEnd: false,
+          knownEndLine:
+            isEarlier && !prevMeta.approximateLineNumbers ? prevMeta.startLine : undefined,
+          knownStartLine:
+            !isEarlier && !prevMeta.approximateLineNumbers && prevMeta.endLine > 0
+              ? prevMeta.endLine + 1
+              : undefined,
+          skipLineCount: prevMeta.approximateLineNumbers || undefined
+        })
+        if (reqSeq !== chunkReqSeqRef.current) return
+        const freshCur = latestRef.current
+        const latestMeta = freshCur.chunkMeta ?? prevMeta
+        const seen = new Set(freshCur.browseEntries.map((e) => e.id))
+        const added = res.entries.filter((e) => !seen.has(e.id))
+        const combined = isEarlier
+          ? [...added, ...freshCur.browseEntries]
+          : [...freshCur.browseEntries, ...added]
+        const didTrim = combined.length > MAX_BROWSE_ENTRIES
+        const nextEntries = didTrim
+          ? isEarlier
+            ? combined.slice(0, MAX_BROWSE_ENTRIES)
+            : combined.slice(combined.length - MAX_BROWSE_ENTRIES)
+          : combined
+        const approx = Boolean(latestMeta.approximateLineNumbers || res.approximateLineNumbers)
+
+        setBrowseState({
+          entries: nextEntries,
+          trimmedNewer: isEarlier ? didTrim || freshCur.trimmedNewer : false,
+          trimmedOlder: isEarlier ? false : didTrim || freshCur.trimmedOlder
+        })
+        setChunkMeta({
+          ...latestMeta,
+          ...(isEarlier
+            ? {
+                startOffset: res.startOffset,
+                hasMoreBefore: res.hasMoreBefore,
+                hasMoreAfter: didTrim ? false : latestMeta.hasMoreAfter,
+                startLine: res.startLine,
+                endLine: approx ? 0 : latestMeta.endLine
+              }
+            : {
+                endOffset: res.endOffset,
+                hasMoreBefore: didTrim ? false : latestMeta.hasMoreBefore,
+                hasMoreAfter: res.hasMoreAfter,
+                endLine: approx ? 0 : res.endLine
+              }),
+          approximateLineNumbers: approx || undefined
+        })
+      } catch (err) {
+        if (reqSeq !== chunkReqSeqRef.current || isCancelledIpcError(err)) return
+        setViewError(cleanIpcError(err))
+      } finally {
+        if (reqSeq === chunkReqSeqRef.current) setBusyKind('idle')
+      }
+    },
+    [setViewError]
+  )
+
+  const handleLoadEarlier = useCallback(() => loadAdjacentChunk('earlier'), [loadAdjacentChunk])
+  const handleLoadLater = useCallback(() => loadAdjacentChunk('later'), [loadAdjacentChunk])
+
+  const handleJumpToStart = useCallback(async (): Promise<void> => {
     const cur = latestRef.current
-    if (!cur.selectedFile || !cur.chunkMeta?.hasMoreBefore || cur.loadingEarlier) return
+    if (!cur.selectedFile) return
     const reqSeq = ++chunkReqSeqRef.current
-    setLoadingEarlier(true)
+    clearSearch(false)
+    setBusyKind('jump')
     setViewError(null)
     try {
-      const nextOffset = Math.max(0, cur.chunkMeta.startOffset - CHUNK_SIZE)
       const res = await window.viewLog.readChunk({
         file: cur.selectedFile.relativePath,
-        offset: nextOffset,
-        limitBytes: cur.chunkMeta.startOffset - nextOffset,
-        fromEnd: false,
-        knownEndLine: cur.chunkMeta.startLine
+        offset: 0,
+        limitBytes: CHUNK_SIZE,
+        fromEnd: false
       })
       if (reqSeq !== chunkReqSeqRef.current) return
-      setChunkMeta({
-        startOffset: res.startOffset,
-        hasMoreBefore: res.hasMoreBefore,
-        startLine: res.startLine
-      })
-      setBrowseState((prev) => {
-        const seen = new Set(prev.entries.map((e) => e.id))
-        const combined = [...res.entries.filter((e) => !seen.has(e.id)), ...prev.entries]
-        return combined.length > MAX_BROWSE_ENTRIES
-          ? { entries: combined.slice(0, MAX_BROWSE_ENTRIES), trimmedNewer: true }
-          : { entries: combined, trimmedNewer: prev.trimmedNewer }
-      })
+      setChunkMeta(buildChunkMeta(res))
+      setBrowseState({ entries: res.entries, trimmedNewer: false, trimmedOlder: false })
+      // In `desc` sort order (newest on top), line 1 is at the bottom of the first chunk
+      if (latestRef.current.sortOrder === 'desc') {
+        logListRef.current?.scrollToBottom()
+      } else {
+        logListRef.current?.scrollToTop()
+      }
     } catch (err) {
       if (reqSeq !== chunkReqSeqRef.current || isCancelledIpcError(err)) return
       setViewError(cleanIpcError(err))
     } finally {
-      if (reqSeq === chunkReqSeqRef.current) setLoadingEarlier(false)
+      if (reqSeq === chunkReqSeqRef.current) setBusyKind('idle')
     }
-  }, [setViewError])
+  }, [clearSearch, logListRef, setViewError])
+
+  const handleJumpToTime = useCallback(
+    async (
+      targetSeconds: number
+    ): Promise<{ ok: boolean; status?: TimeJumpStatus; focusEntryId?: string }> => {
+      const cur = latestRef.current
+      if (!cur.selectedFile || cur.tailMode || cur.selectedFile.isGzip) {
+        return { ok: false }
+      }
+
+      // Fast 0-RTT path only when the entire un-trimmed file is already loaded in browse memory
+      if (
+        !cur.searchResult &&
+        cur.chunkMeta &&
+        !cur.chunkMeta.hasMoreBefore &&
+        !cur.chunkMeta.hasMoreAfter &&
+        !cur.trimmedNewer &&
+        !cur.trimmedOlder &&
+        cur.browseEntries.length > 0
+      ) {
+        setActiveTimeBucket(null)
+        let firstProbe = null
+        let lastProbe = null
+        for (const e of cur.browseEntries) {
+          const probe = extractEntryTimeProbe(e)
+          if (!probe) continue
+          if (!firstProbe) firstProbe = probe
+          lastProbe = probe
+        }
+        if (!firstProbe || !lastProbe) return { ok: false, status: 'no_timestamps' }
+        setFileTimeSpan({
+          start: formatSecondsOfDay(firstProbe.sec, true),
+          end: formatSecondsOfDay(lastProbe.sec, true)
+        })
+        const { boundaryStatus } = resolveTimeJumpScale(firstProbe, lastProbe, targetSeconds)
+        const focusEntry =
+          boundaryStatus === 'before_start'
+            ? cur.browseEntries[0]
+            : boundaryStatus === 'after_end'
+              ? cur.browseEntries[cur.browseEntries.length - 1]
+              : findClosestEntryBySeconds(cur.browseEntries, targetSeconds)
+        if (!focusEntry) return { ok: false, status: 'no_timestamps' }
+        return { ok: true, status: boundaryStatus, focusEntryId: focusEntry.id }
+      }
+
+      const reqSeq = ++chunkReqSeqRef.current
+      setBusyKind('jump')
+      setViewError(null)
+      try {
+        const res = await window.viewLog.jumpToTime({
+          file: cur.selectedFile.relativePath,
+          targetSeconds,
+          limitBytes: CHUNK_SIZE
+        })
+        if (reqSeq !== chunkReqSeqRef.current) return { ok: false }
+        if (res.fileTimeSpan) setFileTimeSpan(res.fileTimeSpan)
+        if (res.status === 'no_timestamps') {
+          return { ok: false, status: 'no_timestamps' }
+        }
+        clearSearch(false)
+        setChunkMeta(buildChunkMeta(res))
+        setBrowseState({ entries: res.entries, trimmedNewer: false, trimmedOlder: false })
+        return {
+          ok: true,
+          status: res.status,
+          focusEntryId: res.focusEntryId
+        }
+      } catch (err) {
+        if (reqSeq !== chunkReqSeqRef.current || isCancelledIpcError(err)) return { ok: false }
+        setViewError(cleanIpcError(err))
+        return { ok: false }
+      } finally {
+        if (reqSeq === chunkReqSeqRef.current) setBusyKind('idle')
+      }
+    },
+    [clearSearch, setViewError]
+  )
 
   const syncRemoteAfterFilterEdit = useCallback(
     (
       override: {
         query?: string
-        levels?: LogLevel[]
         isRegex?: boolean
         caseSensitive?: boolean
       },
@@ -296,9 +500,8 @@ export function useLogWorkspace({
       if (cur.tailMode) return
       const nextQ = override.query ?? cur.query
       const nextRx = override.isRegex ?? cur.isRegex
-      const nextLvls = override.levels ?? cur.selectedLevels
       const parsed = parseSearchQuery(nextQ, nextRx)
-      if (parsed.query || nextLvls.length > 0 || parsed.excludeTerms.length > 0) {
+      if (parsed.query || parsed.levels.length > 0 || parsed.excludeTerms.length > 0) {
         void executeRemoteSearch(override)
       } else if (clearWhenEmpty) {
         clearSearch(false)
@@ -317,12 +520,12 @@ export function useLogWorkspace({
   const handleToggleLevel = useCallback(
     (level: LogLevel): void => {
       const cur = latestRef.current
-      const next = cur.selectedLevels.includes(level)
-        ? cur.selectedLevels.filter((l) => l !== level)
-        : [...cur.selectedLevels, level]
-      setSelectedLevels(next)
+      if (cur.isRegex && cur.query.trim()) return
+      const nextQuery = toggleLevelInQuery(cur.query, cur.isRegex, level)
+      if (cur.isRegex) setIsRegex(false)
+      setQuery(nextQuery)
       setActiveTimeBucket(null)
-      syncRemoteAfterFilterEdit({ levels: next }, true)
+      syncRemoteAfterFilterEdit({ query: nextQuery, isRegex: false }, true)
     },
     [syncRemoteAfterFilterEdit]
   )
@@ -338,16 +541,6 @@ export function useLogWorkspace({
     setCaseSensitive(next)
     syncRemoteAfterFilterEdit({ caseSensitive: next })
   }, [syncRemoteAfterFilterEdit])
-
-  const handleRemoveExcludeTerm = useCallback(
-    (term: string): void => {
-      const nextQuery = removeExcludeTermFromQuery(latestRef.current.query, term)
-      setQuery(nextQuery)
-      setActiveTimeBucket(null)
-      syncRemoteAfterFilterEdit({ query: nextQuery }, true)
-    },
-    [syncRemoteAfterFilterEdit]
-  )
 
   const handleToggleSortOrder = useCallback((): void => {
     const cur = latestRef.current
@@ -371,22 +564,17 @@ export function useLogWorkspace({
   )
 
   const applyPresetSearch = useCallback(
-    (
-      keyword: string,
-      opts: { caseSensitive: boolean; isRegex?: boolean; levels?: LogLevel[] }
-    ): void => {
+    (keyword: string, opts: { caseSensitive: boolean; isRegex?: boolean }): void => {
       const rx = opts.isRegex ?? false
       setQuery(keyword)
       setIsRegex(rx)
       setCaseSensitive(opts.caseSensitive)
-      if (opts.levels) setSelectedLevels(opts.levels)
       setActiveTimeBucket(null)
       if (!latestRef.current.tailMode) {
         void executeRemoteSearch({
           query: keyword,
           isRegex: rx,
-          caseSensitive: opts.caseSensitive,
-          levels: opts.levels
+          caseSensitive: opts.caseSensitive
         })
       } else {
         recordRecentIfValid(keyword, rx, opts.caseSensitive)
@@ -413,7 +601,7 @@ export function useLogWorkspace({
     [applyPresetSearch]
   )
 
-  const handleApplySavedSearch = useCallback(
+  const handleApplyRecentSearch = useCallback(
     (item: SearchCondition) =>
       applyPresetSearch(item.query, { caseSensitive: item.caseSensitive, isRegex: item.isRegex }),
     [applyPresetSearch]
@@ -430,27 +618,27 @@ export function useLogWorkspace({
 
   const handleApplyIssueFilter = useCallback(
     (keyword: string, level: LogLevel) =>
-      applyPresetSearch(formatPositiveQuery(keyword), { caseSensitive: false, levels: [level] }),
+      applyPresetSearch(setLevelsInQuery(formatPositiveQuery(keyword), false, [level]), {
+        caseSensitive: false
+      }),
     [applyPresetSearch]
   )
 
   const applySearchForFile = useCallback(
     async (
       file: LogFileItem,
-      opts: { query: string; isRegex: boolean; caseSensitive: boolean; levels: LogLevel[] },
+      opts: { query: string; isRegex: boolean; caseSensitive: boolean },
       targetEntry?: { id: string; startLine: number }
     ): Promise<string | null> => {
       resetAllWorkspaceLogs()
       setQuery(opts.query)
       setIsRegex(opts.isRegex)
       setCaseSensitive(opts.caseSensitive)
-      setSelectedLevels(opts.levels)
       return executeRemoteSearch({
         file,
         query: opts.query,
         isRegex: opts.isRegex,
         caseSensitive: opts.caseSensitive,
-        levels: opts.levels,
         targetEntry
       })
     },
@@ -503,7 +691,8 @@ export function useLogWorkspace({
       const q = parsedDeferredQuery.query
       const positiveTerms = parsedDeferredQuery.positiveTerms
       const excludes = parsedDeferredQuery.excludeTerms
-      const levelSet = selectedLevels.length > 0 ? new Set(selectedLevels) : null
+      const levelSet =
+        parsedDeferredQuery.levels.length > 0 ? new Set(parsedDeferredQuery.levels) : null
       let compiledRx: RegExp | null = null
       if (q && isRegex) {
         if (tailInvalidRegex) return []
@@ -539,24 +728,58 @@ export function useLogWorkspace({
     searchResult,
     sortedBrowseEntries,
     parsedDeferredQuery,
-    selectedLevels,
     isRegex,
     caseSensitive,
     activeTimeBucket
   ])
 
+  const { latestKnownSeconds, loadedCrossesMidnight } = useMemo(() => {
+    let earliest: number | null = null
+    let latest: number | null = null
+    for (let i = 0; i < browseState.entries.length; i++) {
+      const sec = parseEntrySecondsOfDay(browseState.entries[i])
+      if (sec !== null) {
+        earliest = sec
+        break
+      }
+    }
+    for (let i = browseState.entries.length - 1; i >= 0; i--) {
+      const sec = parseEntrySecondsOfDay(browseState.entries[i])
+      if (sec !== null) {
+        latest = sec
+        break
+      }
+    }
+    return {
+      latestKnownSeconds: latest,
+      loadedCrossesMidnight: earliest !== null && latest !== null && earliest > latest
+    }
+  }, [browseState.entries])
+
+  const crossesMidnight = fileTimeSpan
+    ? fileTimeSpan.start > fileTimeSpan.end
+    : loadedCrossesMidnight
+
   return {
     chunkMeta,
     trimmedNewerEntries: browseState.trimmedNewer,
+    trimmedOlderEntries: browseState.trimmedOlder,
     logsLoading,
     loadingEarlier,
+    loadingLater,
+    jumpingTime,
+    fileTimeSpan,
+    latestKnownSeconds,
+    crossesMidnight,
+    pinnedFields,
+    togglePinField,
     query,
     setQuery,
     parsedQuery,
     isRegex,
     invalidRegex,
     caseSensitive,
-    selectedLevels,
+    selectedLevels: parsedQuery.levels,
     sortOrder,
     setSortOrder,
     allStacksExpanded,
@@ -580,15 +803,17 @@ export function useLogWorkspace({
     executeRemoteSearch,
     handleSubmitSearch,
     handleLoadEarlier,
+    handleLoadLater,
+    handleJumpToTime,
+    handleJumpToStart,
     handleClearSearch,
     handleToggleLevel,
     handleToggleRegex,
     handleToggleCaseSensitive,
-    handleRemoveExcludeTerm,
     handleToggleSortOrder,
     handleApplyIssueFilter,
     handlePickFieldValue,
-    handleApplySavedSearch,
+    handleApplyRecentSearch,
     applySearchForFile,
     handleSelectTimeBucket
   }

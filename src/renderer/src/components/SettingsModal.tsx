@@ -20,12 +20,13 @@ import type {
 } from '../../../shared/types'
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence'
 import { useI18n, type MessageKey } from '../i18n'
-import { cleanIpcError } from '../utils/format'
 import { THEME_OPTIONS, getThemeOption } from '../utils/themes'
 import { McpSettingsPanel } from './McpSettingsPanel'
-import { SegmentedPicker, SwitchToggle } from './SlideOverDrawer'
+import { SegmentedPicker, SettingSwitchRow } from './SlideOverDrawer'
 import {
-  formatUpdateTransfer,
+  deriveUpdateView,
+  runUpdateIpc,
+  triggerUpdatePrimaryAction,
   UpdatePrimaryButton,
   UpdateProgressBar
 } from './UpdateControls'
@@ -135,9 +136,6 @@ export function SettingsModal({
   onClose
 }: SettingsModalProps): React.JSX.Element | null {
   const { locale, setLocale, t } = useI18n()
-  const runUpdateIpc = (fn: () => Promise<unknown>): void => {
-    void fn().catch((err) => showToast('error', cleanIpcError(err)))
-  }
   const { mounted, visible } = useAnimatedPresence(open, 180)
   const [offset, setOffset] = useState<DialogOffset>({ x: 0, y: 0 })
   const [dragging, setDragging] = useState(false)
@@ -218,18 +216,19 @@ export function SettingsModal({
   const activeNav = navItems.find((item) => item.id === activeTab) ?? navItems[0]
   const currentTheme = getThemeOption(theme)
   const idleEnabled = idlePolicy.timeoutMinutes > 0
-  const displayVersion = updateState?.currentVersion ?? ''
-  const updateStatus = updateState?.status ?? 'idle'
-  const updateMode = updateState?.installMode ?? 'manual'
-  const latestVersion = updateState?.latestVersion
-  const checkingUpdate = updateStatus === 'checking'
-  const downloadingUpdate = updateStatus === 'downloading'
-  const downloadedUpdate = updateStatus === 'downloaded' && Boolean(latestVersion)
-  const updateAvailable = Boolean(latestVersion && (updateStatus === 'available' || downloadingUpdate || downloadedUpdate))
-  const downloadPercent = updateState?.downloadProgress ?? 0
-  const transferText = downloadingUpdate
-    ? formatUpdateTransfer(updateState?.downloadedBytes, updateState?.totalBytes)
-    : null
+  const upd = deriveUpdateView(updateState)
+  const {
+    currentVersion: displayVersion,
+    latestVersion,
+    status: updateStatus,
+    mode: updateMode,
+    checking: checkingUpdate,
+    downloading: downloadingUpdate,
+    downloaded: downloadedUpdate,
+    available: updateAvailable,
+    downloadPercent,
+    transferText
+  } = upd
   const downloadSizeSuffix = transferText ? ` · ${transferText}` : ''
 
   const translateY = offset.y + (visible ? 0 : 8)
@@ -466,16 +465,11 @@ export function SettingsModal({
                     />
                   </div>
 
-                  <div className="flex items-center justify-between gap-4 pt-0.5">
-                    <div className="min-w-0">
-                      <div className="text-xs text-[var(--vl-text-muted)]">
-                        {t('settings.reading.syntaxTitle')}
-                      </div>
-                      <p className="mt-0.5 text-[11px] text-[var(--vl-text-dim)]">
-                        {t('settings.reading.syntaxDesc')}
-                      </p>
-                    </div>
-                    <SwitchToggle
+                  <div className="pt-0.5">
+                    <SettingSwitchRow
+                      mutedTitle
+                      title={t('settings.reading.syntaxTitle')}
+                      description={t('settings.reading.syntaxDesc')}
                       checked={logSyntaxHighlight}
                       testId="settings-log-syntax-toggle"
                       onChange={() => onChangeLogSyntaxHighlight(!logSyntaxHighlight)}
@@ -518,7 +512,7 @@ export function SettingsModal({
                                           type="button"
                                           data-testid="settings-update-fallback-btn"
                                           onClick={() =>
-                                            runUpdateIpc(() => window.viewLog.openUpdateDownload())
+                                            runUpdateIpc(() => window.viewLog.openUpdateDownload(), showToast)
                                           }
                                           className="ml-1.5 inline-flex items-center gap-0.5 text-[var(--vl-accent-text)] underline underline-offset-2 hover:opacity-85"
                                         >
@@ -553,7 +547,7 @@ export function SettingsModal({
                           <button
                             type="button"
                             data-testid="settings-update-cancel-btn"
-                            onClick={() => runUpdateIpc(() => window.viewLog.cancelUpdateDownload())}
+                            onClick={() => runUpdateIpc(() => window.viewLog.cancelUpdateDownload(), showToast)}
                             className="rounded-md border border-[var(--vl-border)] bg-[var(--vl-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--vl-text)] transition hover:bg-[var(--vl-hover)]"
                           >
                             {t('settings.update.cancelDownload')}
@@ -572,22 +566,14 @@ export function SettingsModal({
                                     : 'settings-update-download-btn'
                                 }
                                 className="gap-1 px-2.5 py-1.5 text-xs"
-                                onClick={() =>
-                                  runUpdateIpc(() =>
-                                    downloadedUpdate
-                                      ? window.viewLog.installUpdate()
-                                      : updateMode === 'manual'
-                                        ? window.viewLog.openUpdateDownload()
-                                        : window.viewLog.downloadUpdate()
-                                  )
-                                }
+                                onClick={() => triggerUpdatePrimaryAction(upd, showToast)}
                               />
                             )}
                             <button
                               type="button"
                               data-testid="settings-update-check-btn"
                               disabled={checkingUpdate}
-                              onClick={() => runUpdateIpc(() => window.viewLog.checkForUpdates())}
+                              onClick={() => runUpdateIpc(() => window.viewLog.checkForUpdates(), showToast)}
                               className="rounded-md border border-[var(--vl-border)] bg-[var(--vl-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--vl-text)] transition hover:bg-[var(--vl-hover)] disabled:opacity-50"
                             >
                               {checkingUpdate
@@ -607,25 +593,18 @@ export function SettingsModal({
                     )}
                   </div>
 
-                  <div className="flex items-center justify-between gap-4">
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-[var(--vl-text)]">
-                        {t('settings.update.autoTitle')}
-                      </div>
-                      <p className="mt-0.5 text-[11.5px] text-[var(--vl-text-muted)]">
-                        {t('settings.update.autoDesc')}
-                      </p>
-                    </div>
-                    <SwitchToggle
-                      checked={updateState?.autoCheck ?? true}
-                      testId="settings-update-auto-toggle"
-                      onChange={() =>
-                        runUpdateIpc(() =>
-                          window.viewLog.setUpdateAutoCheck(!(updateState?.autoCheck ?? true))
-                        )
-                      }
-                    />
-                  </div>
+                  <SettingSwitchRow
+                    title={t('settings.update.autoTitle')}
+                    description={t('settings.update.autoDesc')}
+                    checked={updateState?.autoCheck ?? true}
+                    testId="settings-update-auto-toggle"
+                    onChange={() =>
+                      runUpdateIpc(
+                        () => window.viewLog.setUpdateAutoCheck(!(updateState?.autoCheck ?? true)),
+                        showToast
+                      )
+                    }
+                  />
                 </div>
               </div>
             )}
@@ -653,19 +632,13 @@ export function SettingsModal({
                 </div>
 
                 <div
-                  className={`flex items-center justify-between gap-4 border-t border-[var(--vl-border-subtle)] pt-5 transition ${
+                  className={`border-t border-[var(--vl-border-subtle)] pt-5 transition ${
                     idleEnabled ? '' : 'opacity-45'
                   }`}
                 >
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium text-[var(--vl-text)]">
-                      {t('settings.idle.tailTitle')}
-                    </div>
-                    <p className="mt-0.5 text-[11.5px] text-[var(--vl-text-muted)]">
-                      {t('settings.idle.tailDesc')}
-                    </p>
-                  </div>
-                  <SwitchToggle
+                  <SettingSwitchRow
+                    title={t('settings.idle.tailTitle')}
+                    description={t('settings.idle.tailDesc')}
                     checked={idlePolicy.disconnectDuringTail}
                     disabled={!idleEnabled}
                     testId="settings-idle-tail-toggle"

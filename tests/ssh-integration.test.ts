@@ -1240,4 +1240,179 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
     expect(noTimeoutCmds[1]).not.toContain('timeout ')
     expect(noTimeoutRes.truncatedReason).toBe('budget')
   })
+
+  it('binary-searches remote logs by timestamp in one RTT, handles boundaries, and blocks symlink / .gz', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-ssh-timejump-'))
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-ssh-timejump-out-'))
+    const knownHostsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-ssh-timejump-kh-'))
+    cleanups.push(
+      () => fs.rmSync(dir, { recursive: true, force: true }),
+      () => fs.rmSync(outsideDir, { recursive: true, force: true }),
+      () => fs.rmSync(knownHostsDir, { recursive: true, force: true })
+    )
+
+    const pad = 'y'.repeat(240)
+    const lines: string[] = []
+    for (let i = 0; i < 2400; i++) {
+      const sec = 8 * 3600 + i * 18
+      const hh = String(Math.floor(sec / 3600)).padStart(2, '0')
+      const mm = String(Math.floor((sec % 3600) / 60)).padStart(2, '0')
+      const ss = String(sec % 60).padStart(2, '0')
+      lines.push(`2026-12-01 ${hh}:${mm}:${ss} [INFO] rseq=${i} payload=${pad}`)
+    }
+    fs.writeFileSync(path.join(dir, 'remote-2026-12-01.log'), lines.join('\n') + '\n')
+    const midnightLines: string[] = []
+    for (let i = 0; i < 600; i++) {
+      const sec = (23 * 3600 + i * 18) % 86400
+      const day = sec >= 23 * 3600 ? '2026-11-30' : '2026-12-01'
+      const hh = String(Math.floor(sec / 3600)).padStart(2, '0')
+      const mm = String(Math.floor((sec % 3600) / 60)).padStart(2, '0')
+      const ss = String(sec % 60).padStart(2, '0')
+      midnightLines.push(`${day} ${hh}:${mm}:${ss} [INFO] rmseq=${i} ${pad}`)
+    }
+    fs.writeFileSync(path.join(dir, 'remote-midnight.log'), midnightLines.join('\n') + '\n')
+    // 3-day rolling log (`2026-11-29 10:00` .. `2026-12-01 08:00`) to verify prev-day resolution matches localSource
+    const threeDayLines: string[] = []
+    const startEpoch = Date.UTC(2026, 10, 29, 10, 0, 0)
+    const endEpoch = Date.UTC(2026, 11, 1, 8, 0, 0)
+    for (let t = startEpoch; t <= endEpoch; t += 180_000) {
+      const d = new Date(t)
+      const iso = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}:00`
+      threeDayLines.push(`${iso} [INFO] multi=${iso} ${pad}`)
+    }
+    fs.writeFileSync(path.join(dir, 'remote-3day.log'), threeDayLines.join('\n') + '\n')
+    fs.writeFileSync(path.join(dir, 'plain-no-ts.log'), 'no timestamp here\n'.repeat(150))
+    fs.writeFileSync(path.join(dir, 'arc-2026-12-01.log.gz'), Buffer.from([0x1f, 0x8b, 0x08]))
+    const secretFile = path.join(outsideDir, 'secret.log')
+    fs.writeFileSync(secretFile, '2026-12-01 10:00:00 [INFO] secret\n')
+    fs.symlinkSync(secretFile, path.join(dir, 'escape.log'))
+
+    const server = await startEmbeddedSSHServer({
+      username: 'ops',
+      password: 'pw',
+      authMode: 'password'
+    })
+    cleanups.push(() => server.close())
+    const knownHosts = new KnownHostsStore(path.join(knownHostsDir, 'known_hosts.json'))
+    const conn = new SSHConnection(
+      {
+        host: '127.0.0.1',
+        port: server.port,
+        username: 'ops',
+        password: 'pw'
+      },
+      knownHosts
+    )
+    await conn.connect()
+    const source = new SSHLogSource(conn, dir)
+    cleanups.push(() => source.close())
+    try {
+      const mid = await source.jumpToTime({
+        file: 'remote-2026-12-01.log',
+        targetSeconds: 14 * 3600,
+        limitBytes: 64 * 1024
+      })
+      expect(mid.status).toBe('matched')
+      expect(mid.entries.length).toBeGreaterThan(0)
+      expect(mid.hasMoreBefore).toBe(true)
+      expect(mid.hasMoreAfter).toBe(true)
+      expect(mid.fileTimeSpan).toEqual({ start: '08:00:00', end: '19:59:42' })
+      const focused = mid.entries.find((e) => e.id === mid.focusEntryId)
+      expect(focused?.displayTime).toBe('14:00:00')
+
+      // Forward chunk pagination continues exact line numbers seamlessly
+      const later = await source.readChunk({
+        file: 'remote-2026-12-01.log',
+        offset: mid.endOffset,
+        limitBytes: 64 * 1024,
+        fromEnd: false,
+        knownStartLine: mid.endLine + 1
+      })
+      expect(later.startLine).toBe(mid.endLine + 1)
+
+      const before = await source.jumpToTime({
+        file: 'remote-2026-12-01.log',
+        targetSeconds: 5 * 3600,
+        limitBytes: 64 * 1024
+      })
+      expect(before.status).toBe('before_start')
+      expect(before.startOffset).toBe(0)
+
+      const after = await source.jumpToTime({
+        file: 'remote-2026-12-01.log',
+        targetSeconds: 23 * 3600,
+        limitBytes: 64 * 1024
+      })
+      expect(after.status).toBe('after_end')
+      expect(after.hasMoreAfter).toBe(false)
+
+      const noTs = await source.jumpToTime({
+        file: 'plain-no-ts.log',
+        targetSeconds: 12 * 3600,
+        limitBytes: 32 * 1024
+      })
+      expect(noTs.status).toBe('no_timestamps')
+
+      // Cross-midnight remote file: 00:30 hits day 2, 23:30 hits day 1, 12:00 reports after_end (matches localSource)
+      const crossDay2 = await source.jumpToTime({
+        file: 'remote-midnight.log',
+        targetSeconds: 30 * 60,
+        limitBytes: 48 * 1024
+      })
+      expect(crossDay2.status).toBe('matched')
+      expect(crossDay2.entries.find((e) => e.id === crossDay2.focusEntryId)?.displayTime).toBe(
+        '00:30:00'
+      )
+
+      const crossDay1 = await source.jumpToTime({
+        file: 'remote-midnight.log',
+        targetSeconds: 23 * 3600 + 30 * 60,
+        limitBytes: 48 * 1024
+      })
+      expect(crossDay1.status).toBe('matched')
+      expect(crossDay1.entries.find((e) => e.id === crossDay1.focusEntryId)?.displayTime).toBe(
+        '23:30:00'
+      )
+
+      const crossMidday = await source.jumpToTime({
+        file: 'remote-midnight.log',
+        targetSeconds: 12 * 3600,
+        limitBytes: 48 * 1024
+      })
+      expect(crossMidday.status).toBe('after_end')
+
+      // 3-day remote log (`2026-11-29 10:00` .. `2026-12-01 08:00`): 23:00 and 09:00 both land on `2026-11-30`
+      const threeDay23 = await source.jumpToTime({
+        file: 'remote-3day.log',
+        targetSeconds: 23 * 3600,
+        limitBytes: 48 * 1024
+      })
+      expect(threeDay23.status).toBe('matched')
+      expect(threeDay23.entries.find((e) => e.id === threeDay23.focusEntryId)?.timestamp).toBe(
+        '2026-11-30 23:00:00'
+      )
+
+      const threeDay09 = await source.jumpToTime({
+        file: 'remote-3day.log',
+        targetSeconds: 9 * 3600,
+        limitBytes: 48 * 1024
+      })
+      expect(threeDay09.status).toBe('matched')
+      expect(threeDay09.entries.find((e) => e.id === threeDay09.focusEntryId)?.timestamp).toBe(
+        '2026-11-30 09:00:00'
+      )
+
+      await expect(
+        source.jumpToTime({ file: 'arc-2026-12-01.log.gz', targetSeconds: 10 * 3600 })
+      ).rejects.toThrow(/\.gz|压缩|compressed/i)
+      await expect(
+        source.jumpToTime({ file: 'escape.log', targetSeconds: 10 * 3600 })
+      ).rejects.toThrow(/软链|symlink/i)
+      await expect(
+        source.jumpToTime({ file: '../secret.log', targetSeconds: 10 * 3600 })
+      ).rejects.toThrow(/越界|非法|超出|escape/i)
+    } finally {
+      source.close()
+    }
+  })
 })

@@ -44,6 +44,7 @@ import { LogToolbar } from './components/LogToolbar'
 import { QuickDecodePopover } from './components/QuickDecodePopover'
 import type { SettingsTab } from './components/SettingsModal'
 import { TailWatchPill } from './components/TailWatchPill'
+import { TimeJumpPopover } from './components/TimeJumpPopover'
 import { TimelineSparkline } from './components/TimelineSparkline'
 import { TitleBar } from './components/TitleBar'
 import { VirtualLogList, type VirtualLogListHandle } from './components/VirtualLogList'
@@ -56,7 +57,7 @@ import { MAX_BROWSE_ENTRIES, useLogWorkspace } from './hooks/useLogWorkspace'
 import { useI18n } from './i18n'
 import { profileToConnectInput } from './components/connection/formHelpers'
 import { getIdeDisplayLabel } from './utils/constants'
-import { cleanIpcError, copyToClipboard } from './utils/format'
+import { cleanIpcError, copyToClipboard, formatBytes } from './utils/format'
 
 const LazyConnectionModal = lazy(() =>
   import('./components/ConnectionModal').then((m) => ({ default: m.ConnectionModal }))
@@ -434,15 +435,19 @@ export default function App(): React.JSX.Element {
     else if (res.error) showToast('error', res.error)
   }, [manualRefreshing, filesLoading, loadFilesAndMaybeSelectFirst, showToast, t])
 
+  const setConnectionStatus = useCallback((st: ConnectionStatus) => {
+    prevIdleDisconnectedRef.current = Boolean(st.idleDisconnected)
+    setStatus(st)
+  }, [])
+
   const applyConnectionStatus = useCallback(
     async (st: ConnectionStatus) => {
-      prevIdleDisconnectedRef.current = Boolean(st.idleDisconnected)
-      setStatus(st)
+      setConnectionStatus(st)
       setQuickConnectError(null)
       if (st.connected) await loadFilesAndMaybeSelectFirst(false)
       else resetWorkspaceViewState()
     },
-    [loadFilesAndMaybeSelectFirst, resetWorkspaceViewState]
+    [setConnectionStatus, loadFilesAndMaybeSelectFirst, resetWorkspaceViewState]
   )
 
   const refreshConnectionState = useCallback(async () => {
@@ -515,8 +520,7 @@ export default function App(): React.JSX.Element {
     setReconnecting(true)
     try {
       const nextStatus = await window.viewLog.reconnect()
-      prevIdleDisconnectedRef.current = Boolean(nextStatus.idleDisconnected)
-      setStatus(nextStatus)
+      setConnectionStatus(nextStatus)
       setViewError(null)
       await Promise.all([loadFilesAndMaybeSelectFirst(true), loadProfiles()])
       showToast('info', t('app.reconnectedToast'))
@@ -525,7 +529,7 @@ export default function App(): React.JSX.Element {
     } finally {
       setReconnecting(false)
     }
-  }, [reconnecting, loadFilesAndMaybeSelectFirst, loadProfiles, showToast, t])
+  }, [reconnecting, setConnectionStatus, loadFilesAndMaybeSelectFirst, loadProfiles, showToast, t])
 
   const handleChangeDefaultSortOrder = useCallback(
     (order: 'asc' | 'desc') => {
@@ -560,8 +564,7 @@ export default function App(): React.JSX.Element {
     void (async () => {
       await loadProfiles()
       const st = await window.viewLog.getConnectionStatus()
-      prevIdleDisconnectedRef.current = Boolean(st.idleDisconnected)
-      setStatus(st)
+      setConnectionStatus(st)
       if (st.connected && !st.idleDisconnected) {
         await loadFilesAndMaybeSelectFirst(false)
       }
@@ -572,8 +575,7 @@ export default function App(): React.JSX.Element {
     const unsub = window.viewLog.onConnectionStatusChange?.((nextStatus) => {
       if (!nextStatus.connected && quickConnectingRef.current) return
       const becameIdle = Boolean(nextStatus.idleDisconnected) && !prevIdleDisconnectedRef.current
-      prevIdleDisconnectedRef.current = Boolean(nextStatus.idleDisconnected)
-      setStatus(nextStatus)
+      setConnectionStatus(nextStatus)
       if (becameIdle) {
         workspace.cancelPendingRequests()
         reopenGlobalSearchRef.current = false
@@ -933,10 +935,7 @@ export default function App(): React.JSX.Element {
       else if (globalSearchOpen) setGlobalSearchOpen(false)
       else if (
         !showingHome &&
-        (workspace.searchResult ||
-          workspace.query ||
-          workspace.activeTimeBucket ||
-          workspace.selectedLevels.length > 0)
+        (workspace.searchResult || workspace.query || workspace.activeTimeBucket)
       ) {
         workspace.handleClearSearch()
       }
@@ -1006,11 +1005,16 @@ export default function App(): React.JSX.Element {
     tail.sentinelConfig.isRegex
   ])
 
+  const levelToggleHandler = workspace.isRegex ? undefined : workspace.handleToggleLevel
+
   const viewerContextValue = useMemo<LogViewerContextValue>(
     () => ({
       syntaxHighlight: layout.logSyntaxHighlight,
       canOpenInIde,
       preferredIdeLabel,
+      pinnedFields: workspace.pinnedFields,
+      onTogglePinField: workspace.togglePinField,
+      onToggleLevel: levelToggleHandler,
       onOpenCodeLocation: handleOpenCodeLocation,
       onCrossFileTrace: handleCrossFileTrace
     }),
@@ -1018,12 +1022,34 @@ export default function App(): React.JSX.Element {
       layout.logSyntaxHighlight,
       canOpenInIde,
       preferredIdeLabel,
+      workspace.pinnedFields,
+      workspace.togglePinField,
+      levelToggleHandler,
       handleOpenCodeLocation,
       handleCrossFileTrace
     ]
   )
 
-  const canViewContext = !tail.tailMode && !selectedFile?.isGzip
+  const canViewContext =
+    !tail.tailMode && !selectedFile?.isGzip && !workspace.chunkMeta?.approximateLineNumbers
+
+  const handleJumpToTimeSeconds = useCallback(
+    async (targetSeconds: number): Promise<boolean> => {
+      const res = await workspace.handleJumpToTime(targetSeconds)
+      if (res.focusEntryId) {
+        setPendingFocusEntryId(res.focusEntryId)
+      }
+      if (res.status === 'no_timestamps') {
+        showToast('info', t('timeJump.noTimestamps'))
+      } else if (res.status === 'before_start') {
+        showToast('info', t('timeJump.beforeStart'))
+      } else if (res.status === 'after_end') {
+        showToast('info', t('timeJump.afterEnd'))
+      }
+      return res.ok
+    },
+    [workspace.handleJumpToTime, showToast, t]
+  )
 
   const renderLogRow = useCallback(
     (entry: LogEntry) => (
@@ -1046,64 +1072,144 @@ export default function App(): React.JSX.Element {
     ]
   )
 
-  const loadEarlierBanner = useMemo(
-    () =>
-      !tail.tailMode && !workspace.searchResult && workspace.chunkMeta?.hasMoreBefore ? (
-        <div
-          className={`flex items-center justify-center bg-[var(--vl-surface)] py-2 ${
-            workspace.sortOrder === 'desc'
-              ? 'border-t border-[var(--vl-border-subtle)]'
-              : 'border-b border-[var(--vl-border-subtle)]'
-          }`}
-        >
-          <button
-            type="button"
-            disabled={workspace.loadingEarlier}
-            onClick={() => void workspace.handleLoadEarlier()}
-            className="flex items-center gap-1.5 rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] px-3 py-1 text-xs font-medium text-[var(--vl-text-secondary)] transition hover:bg-[var(--vl-hover)] disabled:opacity-50"
-          >
-            {workspace.sortOrder === 'desc' ? <ArrowDown size={13} /> : <ArrowUp size={13} />}
-            <span>
-              {workspace.loadingEarlier
-                ? t('app.loadingEarlier')
-                : t('app.loadEarlier', { line: workspace.chunkMeta.startLine })}
-            </span>
-          </button>
-        </div>
-      ) : null,
-    [
-      tail.tailMode,
-      workspace.searchResult,
-      workspace.chunkMeta,
-      workspace.sortOrder,
-      workspace.loadingEarlier,
-      workspace.handleLoadEarlier,
-      t
-    ]
-  )
+  const { loadEarlierBanner, backToLatestBanner } = useMemo(() => {
+    if (tail.tailMode || workspace.searchResult) {
+      return { loadEarlierBanner: null, backToLatestBanner: null }
+    }
+    const disabled = workspace.loadingEarlier || workspace.loadingLater
+    const isDesc = workspace.sortOrder === 'desc'
+    const navBtnClass =
+      'flex items-center gap-1.5 rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] px-3 py-1 text-xs font-medium text-[var(--vl-text-secondary)] transition hover:bg-[var(--vl-hover)] disabled:opacity-50'
+    const accentBtnClass = 'rounded px-2.5 py-1 font-medium transition hover:opacity-85'
+    const accentBtnStyle = { backgroundColor: 'var(--vl-accent-soft)', color: 'var(--vl-accent-text)' }
+    const wrap = (borderTop: boolean, content: ReactNode) => (
+      <div
+        className={`flex items-center justify-center gap-2 bg-[var(--vl-surface)] py-2 text-xs text-[var(--vl-text-muted)] ${
+          borderTop ? 'border-t' : 'border-b'
+        } border-[var(--vl-border-subtle)]`}
+      >
+        {content}
+      </div>
+    )
 
-  const backToLatestBanner = useMemo(
+    const hasMoreBefore = Boolean(workspace.chunkMeta?.hasMoreBefore)
+    const earlier =
+      hasMoreBefore || workspace.trimmedOlderEntries
+        ? wrap(
+            isDesc,
+            hasMoreBefore && workspace.chunkMeta ? (
+              <button
+                type="button"
+                data-testid="load-earlier-btn"
+                disabled={disabled}
+                onClick={() => void workspace.handleLoadEarlier()}
+                className={navBtnClass}
+              >
+                {isDesc ? <ArrowDown size={13} /> : <ArrowUp size={13} />}
+                <span>
+                  {workspace.loadingEarlier
+                    ? t('app.loadingEarlier')
+                    : workspace.chunkMeta.approximateLineNumbers
+                      ? t('app.loadEarlierApprox', { offset: formatBytes(workspace.chunkMeta.startOffset) })
+                      : t('app.loadEarlier', { line: workspace.chunkMeta.startLine })}
+                </span>
+              </button>
+            ) : (
+              <>
+                <span>{t('app.trimmedOlderHint', { limit: MAX_BROWSE_ENTRIES })}</span>
+                <button
+                  type="button"
+                  onClick={() => void workspace.handleJumpToStart()}
+                  className={accentBtnClass}
+                  style={accentBtnStyle}
+                >
+                  {t('timeJump.fileStart')}
+                </button>
+              </>
+            )
+          )
+        : null
+
+    const hasMoreAfter = Boolean(workspace.chunkMeta?.hasMoreAfter)
+    const later =
+      selectedFile && (hasMoreAfter || workspace.trimmedNewerEntries)
+        ? wrap(
+            !isDesc,
+            <>
+              {hasMoreAfter ? (
+                <button
+                  type="button"
+                  data-testid="load-later-btn"
+                  disabled={disabled}
+                  onClick={() => void workspace.handleLoadLater()}
+                  className={navBtnClass}
+                >
+                  {isDesc ? <ArrowUp size={13} /> : <ArrowDown size={13} />}
+                  <span>{workspace.loadingLater ? t('app.loadingLater') : t('app.loadLater')}</span>
+                </button>
+              ) : (
+                <span>{t('app.trimmedNewerHint', { limit: MAX_BROWSE_ENTRIES })}</span>
+              )}
+              <button
+                type="button"
+                data-testid="back-to-latest-btn"
+                onClick={() => void workspace.loadFileTailChunk(selectedFile)}
+                className={accentBtnClass}
+                style={accentBtnStyle}
+              >
+                {t('app.backToLatest')}
+              </button>
+            </>
+          )
+        : null
+
+    return { loadEarlierBanner: earlier, backToLatestBanner: later }
+  }, [
+    tail.tailMode,
+    workspace.searchResult,
+    workspace.chunkMeta,
+    workspace.trimmedOlderEntries,
+    workspace.trimmedNewerEntries,
+    workspace.sortOrder,
+    workspace.loadingEarlier,
+    workspace.loadingLater,
+    workspace.handleLoadEarlier,
+    workspace.handleLoadLater,
+    workspace.handleJumpToStart,
+    workspace.loadFileTailChunk,
+    selectedFile,
+    t
+  ])
+
+  const timeJumpSlot = useMemo(
     () =>
-      !tail.tailMode && !workspace.searchResult && workspace.trimmedNewerEntries && selectedFile ? (
-        <div className="flex items-center justify-center gap-2 border-b border-[var(--vl-border-subtle)] bg-[var(--vl-surface)] py-1.5 text-xs text-[var(--vl-text-muted)]">
-          <span>{t('app.trimmedNewerHint', { limit: MAX_BROWSE_ENTRIES })}</span>
-          <button
-            type="button"
-            onClick={() => void workspace.loadFileTailChunk(selectedFile)}
-            className="rounded px-2 py-0.5 font-medium transition hover:opacity-85"
-            style={{ backgroundColor: 'var(--vl-accent-soft)', color: 'var(--vl-accent-text)' }}
-          >
-            {t('app.backToLatest')}
-          </button>
-        </div>
-      ) : null,
+      !tail.tailMode && !workspace.searchResult && selectedFile && !selectedFile.isGzip ? (
+        <TimeJumpPopover
+          referenceSeconds={workspace.latestKnownSeconds}
+          fileTimeSpan={workspace.fileTimeSpan}
+          crossesMidnight={workspace.crossesMidnight}
+          jumping={workspace.jumpingTime}
+          canJumpToLatest={Boolean(
+            workspace.chunkMeta?.hasMoreAfter || workspace.trimmedNewerEntries
+          )}
+          onJumpToSeconds={handleJumpToTimeSeconds}
+          onJumpToStart={workspace.handleJumpToStart}
+          onJumpToLatest={() => workspace.loadFileTailChunk(selectedFile)}
+        />
+      ) : undefined,
     [
       tail.tailMode,
       workspace.searchResult,
-      workspace.trimmedNewerEntries,
       selectedFile,
-      workspace.loadFileTailChunk,
-      t
+      workspace.latestKnownSeconds,
+      workspace.fileTimeSpan,
+      workspace.crossesMidnight,
+      workspace.jumpingTime,
+      workspace.chunkMeta?.hasMoreAfter,
+      workspace.trimmedNewerEntries,
+      handleJumpToTimeSeconds,
+      workspace.handleJumpToStart,
+      workspace.loadFileTailChunk
     ]
   )
 
@@ -1156,7 +1262,13 @@ export default function App(): React.JSX.Element {
         isFullScreen={layout.isFullScreen}
         refreshing={filesLoading || workspace.logsLoading || manualRefreshing}
         selectedFile={selectedFile}
-        entryCount={workspace.displayedEntries.length}
+        entryCount={
+          workspace.searchResult &&
+          !tail.tailMode &&
+          workspace.displayedEntries.length === workspace.searchResult.totalHits
+            ? undefined
+            : workspace.displayedEntries.length
+        }
         mcpState={mcpState}
         updateState={updateState}
         connectionSlot={
@@ -1219,7 +1331,6 @@ export default function App(): React.JSX.Element {
                   file={selectedFile}
                   searchInputRef={searchInputRef}
                   query={workspace.query}
-                  excludeTerms={workspace.parsedQuery.excludeTerms}
                   isRegex={workspace.isRegex}
                   invalidRegex={workspace.invalidRegex}
                   caseSensitive={workspace.caseSensitive}
@@ -1238,13 +1349,10 @@ export default function App(): React.JSX.Element {
                       : undefined
                   }
                   tailMode={tail.tailMode}
-                  savedSearches={layout.savedSearches}
                   recentSearches={layout.recentSearches}
-                  onSavedSearchesChange={layout.setSavedSearches}
                   onRecentSearchesChange={layout.setRecentSearches}
-                  onApplySavedSearch={workspace.handleApplySavedSearch}
+                  onApplyRecentSearch={workspace.handleApplyRecentSearch}
                   onQueryChange={workspace.setQuery}
-                  onRemoveExcludeTerm={workspace.handleRemoveExcludeTerm}
                   onSubmitSearch={workspace.handleSubmitSearch}
                   onClearSearch={workspace.handleClearSearch}
                   onToggleRegex={workspace.handleToggleRegex}
@@ -1276,6 +1384,11 @@ export default function App(): React.JSX.Element {
                 <TimelineSparkline
                   entries={workspace.sparklineSourceEntries}
                   activeBucket={workspace.activeTimeBucket}
+                  selectedLevels={workspace.selectedLevels}
+                  pinnedFields={workspace.pinnedFields}
+                  onToggleLevel={levelToggleHandler}
+                  onTogglePinField={workspace.togglePinField}
+                  timeJumpSlot={timeJumpSlot}
                   onSelectBucket={workspace.handleSelectTimeBucket}
                   onPickFieldValue={workspace.handlePickFieldValue}
                 />
@@ -1367,11 +1480,9 @@ export default function App(): React.JSX.Element {
           sessionRef={globalSearchSessionRef}
           dateGroups={dateGroups}
           defaultSortOrder={layout.defaultSortOrder}
-          savedSearches={layout.savedSearches}
           recentSearches={layout.recentSearches}
           prefillQuery={globalSearchPrefill}
           onConsumePrefill={handleConsumeGlobalSearchPrefill}
-          onSavedSearchesChange={layout.setSavedSearches}
           onRecentSearchesChange={layout.setRecentSearches}
           onRecordRecentSearch={layout.recordRecentSearch}
           onViewContext={handleViewContext}

@@ -1,6 +1,6 @@
 import fs from 'fs'
 import path from 'path'
-import { extractBusinessCodeLocations } from '../../shared/codeLocation'
+import { CODE_EXT_LANG_MAP, extractBusinessCodeLocations } from '../../shared/codeLocation'
 import { pickLocaleText, type Locale } from '../../shared/locale'
 import { desensitizeText, getEntryRawText } from '../../shared/logEntry'
 import type {
@@ -21,39 +21,6 @@ const CONTEXT_FETCH_TIMEOUT_MS = 1500
 const DEFAULT_SNIPPET_RADIUS = 15
 const MAX_SNIPPETS_PER_BRIEF = 3
 const MAX_TRACE_ENTRIES = 40
-
-const EXT_LANG_MAP: Record<string, string> = {
-  '.go': 'go',
-  '.ts': 'ts',
-  '.tsx': 'tsx',
-  '.js': 'js',
-  '.jsx': 'jsx',
-  '.mjs': 'js',
-  '.cjs': 'js',
-  '.py': 'python',
-  '.java': 'java',
-  '.kt': 'kotlin',
-  '.kts': 'kotlin',
-  '.scala': 'scala',
-  '.rs': 'rust',
-  '.rb': 'ruby',
-  '.php': 'php',
-  '.c': 'c',
-  '.cc': 'cpp',
-  '.cpp': 'cpp',
-  '.cxx': 'cpp',
-  '.h': 'c',
-  '.hpp': 'cpp',
-  '.swift': 'swift',
-  '.cs': 'csharp',
-  '.dart': 'dart',
-  '.ex': 'elixir',
-  '.exs': 'elixir',
-  '.lua': 'lua',
-  '.sh': 'bash',
-  '.vue': 'vue',
-  '.svelte': 'svelte'
-}
 
 interface DebugBriefContextProvider {
   getStatus: () => ConnectionStatus
@@ -116,7 +83,7 @@ export function readLocalCodeSnippet(
     targetLine,
     startLine,
     endLine,
-    language: EXT_LANG_MAP[ext] ?? '',
+    language: CODE_EXT_LANG_MAP[ext] ?? '',
     code: formatted.join('\n')
   }
 }

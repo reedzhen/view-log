@@ -5,13 +5,13 @@ export interface Base64Meta {
   mediaLabel?: string
 }
 
-export interface MessageToken {
+interface MessageToken {
   kind: MessageTokenKind
   text: string
   base64?: Base64Meta
 }
 
-export interface HighlightedMessageRun {
+interface HighlightedMessageRun {
   kind: MessageTokenKind
   text: string
   highlighted?: boolean
@@ -601,12 +601,4 @@ export function overlayMessageHighlights(
   }
 
   return runs
-}
-
-export function buildHighlightedMessageRuns(
-  text: string,
-  regex: RegExp | null
-): readonly HighlightedMessageRun[] {
-  if (!text) return []
-  return overlayMessageHighlights(tokenizeLogMessage(text), text, regex)
 }

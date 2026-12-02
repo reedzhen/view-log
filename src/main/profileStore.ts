@@ -91,15 +91,14 @@ export class ProfileStore {
     if (!plain || plain.length === 0) return existingEncrypted
     if (!this.cipher.isEncryptionAvailable()) {
       throw new Error(
-        isJump
-          ? pickLocaleText(
-              '当前环境不支持安全存储跳板机密码（safeStorage 不可用）',
-              'Secure credential storage (safeStorage) is unavailable for jump host password.'
-            )
-          : pickLocaleText(
-              '当前环境不支持安全存储密码（safeStorage 不可用），请取消勾选「记住密码」',
-              'Secure credential storage (safeStorage) is unavailable. Please uncheck "Remember credentials".'
-            )
+        pickLocaleText(
+          isJump
+            ? '当前环境不支持安全存储跳板机密码（safeStorage 不可用）'
+            : '当前环境不支持安全存储密码（safeStorage 不可用），请取消勾选「记住密码」',
+          isJump
+            ? 'Secure credential storage (safeStorage) is unavailable for jump host password.'
+            : 'Secure credential storage (safeStorage) is unavailable. Please uncheck "Remember credentials".'
+        )
       )
     }
     return this.cipher.encryptString(plain).toString('base64')
@@ -107,32 +106,24 @@ export class ProfileStore {
 
   private decryptSecret(encryptedBase64: string | undefined, isJump: boolean): string | undefined {
     if (!encryptedBase64) return undefined
+    const zhTarget = isJump ? '跳板机密码' : '密码'
+    const enTarget = isJump ? 'jump host password' : 'password'
     if (!this.cipher.isEncryptionAvailable()) {
       throw new Error(
-        isJump
-          ? pickLocaleText(
-              '系统安全加密（macOS 钥匙串 / Windows DPAPI / Linux 密钥环）当前不可用，请手动输入跳板机密码',
-              'OS secure encryption (Keychain / Windows DPAPI / Linux Keyring) is unavailable. Please enter the jump host password manually.'
-            )
-          : pickLocaleText(
-              '系统安全加密（macOS 钥匙串 / Windows DPAPI / Linux 密钥环）当前不可用，请手动输入密码',
-              'OS secure encryption (Keychain / Windows DPAPI / Linux Keyring) is unavailable. Please enter your password manually.'
-            )
+        pickLocaleText(
+          `系统安全加密（macOS 钥匙串 / Windows DPAPI / Linux 密钥环）当前不可用，请手动输入${zhTarget}`,
+          `OS secure encryption (Keychain / Windows DPAPI / Linux Keyring) is unavailable. Please enter ${isJump ? 'the ' : 'your '}${enTarget} manually.`
+        )
       )
     }
     try {
       return this.cipher.decryptString(Buffer.from(encryptedBase64, 'base64'))
     } catch {
       throw new Error(
-        isJump
-          ? pickLocaleText(
-              '已保存的跳板机密码无法在当前设备/账户下解密（可能因跨设备迁移配置目录导致），请重新输入密码并保存',
-              'Saved jump host password cannot be decrypted on this device/account (e.g. after moving portable data). Please re-enter and save it.'
-            )
-          : pickLocaleText(
-              '已保存的密码无法在当前设备/账户下解密（可能因跨设备迁移配置目录导致），请重新输入密码并保存',
-              'Saved password cannot be decrypted on this device/account (e.g. after moving portable data). Please re-enter and save it.'
-            )
+        pickLocaleText(
+          `已保存的${zhTarget}无法在当前设备/账户下解密（可能因跨设备迁移配置目录导致），请重新输入密码并保存`,
+          `Saved ${enTarget} cannot be decrypted on this device/account (e.g. after moving portable data). Please re-enter and save it.`
+        )
       )
     }
   }

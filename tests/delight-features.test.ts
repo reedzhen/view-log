@@ -24,7 +24,8 @@ import { tryQuickDecode } from '../src/shared/quickDecode'
 import {
   matchesExcludeTerms,
   parseSearchQuery,
-  removeExcludeTermFromQuery
+  setLevelsInQuery,
+  toggleLevelInQuery
 } from '../src/shared/searchQuery'
 import { DEFAULT_SENTINEL_CONFIG } from '../src/shared/sentinel'
 import type { DateGroup, LogEntry, LogFileItem } from '../src/shared/types'
@@ -262,25 +263,47 @@ describe('#3 Single-file temporary LocalLogSource & SessionManager', () => {
 })
 
 describe('#4 Search Noise-Exclusion (parser + Local + SSH integration)', () => {
-  it('parses -term, -"phrase", literal "-flag", and preserves regex mode', () => {
+  it('parses level:ERRO,WARN, -term, -"phrase", literal quotes, and preserves regex mode', () => {
     expect(parseSearchQuery('timeout -health -"kube probe"', false)).toEqual({
       query: 'timeout',
       positiveTerms: ['timeout'],
-      excludeTerms: ['health', 'kube probe']
+      excludeTerms: ['health', 'kube probe'],
+      levels: []
     })
-    expect(parseSearchQuery('"-flag" -noise', false)).toEqual({
-      query: '-flag',
-      positiveTerms: ['-flag'],
-      excludeTerms: ['noise']
+    expect(parseSearchQuery('"-flag" "level:ERRO" -noise', false)).toEqual({
+      query: '-flag level:ERRO',
+      positiveTerms: ['-flag', 'level:ERRO'],
+      excludeTerms: ['noise'],
+      levels: []
     })
-    expect(parseSearchQuery('timeout -health', true)).toEqual({
-      query: 'timeout -health',
+    expect(parseSearchQuery('level:error,warning 353013 -health', false)).toEqual({
+      query: '353013',
+      positiveTerms: ['353013'],
+      excludeTerms: ['health'],
+      levels: ['ERRO', 'WARN']
+    })
+    expect(parseSearchQuery('level:warn level:ERRO level:unknown_val', false)).toEqual({
+      query: 'level:unknown_val',
+      positiveTerms: ['level:unknown_val'],
+      excludeTerms: [],
+      levels: ['ERRO', 'WARN']
+    })
+    expect(parseSearchQuery('level:ERRO timeout -health', true)).toEqual({
+      query: 'level:ERRO timeout -health',
       positiveTerms: [],
-      excludeTerms: []
+      excludeTerms: [],
+      levels: []
     })
 
-    expect(removeExcludeTermFromQuery('timeout -health -probe', 'health')).toBe('timeout -probe')
-    expect(removeExcludeTermFromQuery('"-flag" -health', 'health')).toBe('"-flag"')
+    expect(toggleLevelInQuery('353013 -health', false, 'WARN')).toBe('level:WARN 353013 -health')
+    expect(toggleLevelInQuery('level:WARN 353013 -health', false, 'ERRO')).toBe(
+      'level:ERRO,WARN 353013 -health'
+    )
+    expect(toggleLevelInQuery('level:ERRO,WARN 353013 -health', false, 'WARN')).toBe(
+      'level:ERRO 353013 -health'
+    )
+    expect(toggleLevelInQuery('level:ERRO 353013 -health', false, 'ERRO')).toBe('353013 -health')
+    expect(setLevelsInQuery('foo.*bar', true, ['ERRO', 'WARN'])).toBe('level:ERRO,WARN')
     expect(matchesExcludeTerms('GET /healthz 200', ['health'], false)).toBe(true)
     expect(matchesExcludeTerms('GET /HEALTHZ 200', ['health'], true)).toBe(false)
   })

@@ -9,8 +9,7 @@ import { compileHighlightRegex, isValidRegex } from '../../../shared/logEntry'
 import {
   buildRemoteSearchTerms,
   parseSearchQuery,
-  removeExcludeTermFromQuery,
-  type SavedSearch,
+  toggleLevelInQuery,
   type SearchCondition
 } from '../../../shared/searchQuery'
 import {
@@ -28,24 +27,18 @@ import {
   matchesGlobalSearchDir
 } from '../../../shared/utils'
 import { useI18n, type MessageKey } from '../i18n'
+import { LEVEL_CHIPS } from '../utils/constants'
 import { cleanIpcError, formatBytes } from '../utils/format'
 import { LogEntryRow } from './LogEntryRow'
-import {
-  CompactSelect,
-  ExcludeTermChips,
-  LevelFilterGroup,
-  LogSearchForm,
-  SortAndStackControls
-} from './LogToolbar'
+import { CompactSelect, LogSearchForm, SortAndStackControls } from './LogToolbar'
 import { SlideOverDrawer } from './SlideOverDrawer'
 import { VirtualLogList } from './VirtualLogList'
 
-/** Submitted search conditions; `query` is the raw input including `-exclude` terms. */
+/** Submitted search conditions; `query` is the raw input including `level:` and `-exclude` terms. */
 export interface GlobalSearchOpenFileOptions {
   query: string
   isRegex: boolean
   caseSensitive: boolean
-  levels: LogLevel[]
 }
 
 export interface GlobalSearchSessionSnapshot {
@@ -53,7 +46,6 @@ export interface GlobalSearchSessionSnapshot {
   submittedSearch: GlobalSearchOpenFileOptions | null
   isRegex: boolean
   caseSensitive: boolean
-  selectedLevels: LogLevel[]
   days: GlobalSearchDays
   directory: string
   includeGzip: boolean
@@ -69,11 +61,9 @@ interface GlobalSearchDrawerProps {
   sessionRef: MutableRefObject<GlobalSearchSessionSnapshot | null>
   dateGroups: DateGroup[]
   defaultSortOrder: 'asc' | 'desc'
-  savedSearches: SavedSearch[]
   recentSearches: SearchCondition[]
   prefillQuery?: string | null
   onConsumePrefill?: () => void
-  onSavedSearchesChange: (next: SavedSearch[]) => void
   onRecentSearchesChange: (next: SearchCondition[]) => void
   onRecordRecentSearch: (cond: SearchCondition) => void
   onViewContext: (entry: LogEntry, highlightRegex: RegExp | null) => void
@@ -102,11 +92,9 @@ export function GlobalSearchDrawer({
   sessionRef,
   dateGroups,
   defaultSortOrder,
-  savedSearches,
   recentSearches,
   prefillQuery = null,
   onConsumePrefill,
-  onSavedSearchesChange,
   onRecentSearchesChange,
   onRecordRecentSearch,
   onViewContext,
@@ -123,7 +111,6 @@ export function GlobalSearchDrawer({
         submittedSearch: null,
         isRegex: false,
         caseSensitive: false,
-        selectedLevels: [],
         days: 3,
         directory: '',
         includeGzip: false,
@@ -139,7 +126,6 @@ export function GlobalSearchDrawer({
     submittedSearch,
     isRegex,
     caseSensitive,
-    selectedLevels,
     days,
     directory,
     includeGzip,
@@ -243,6 +229,7 @@ export function GlobalSearchDrawer({
   }, [dateGroups, days, directory, includeGzip])
 
   const parsedQuery = useMemo(() => parseSearchQuery(query, isRegex), [query, isRegex])
+  const selectedLevels = parsedQuery.levels
   const invalidRegex = isRegex && !isValidRegex(query.trim())
   const canSubmit =
     !invalidRegex &&
@@ -261,8 +248,7 @@ export function GlobalSearchDrawer({
     const submitted: GlobalSearchOpenFileOptions = {
       query,
       isRegex,
-      caseSensitive,
-      levels: selectedLevels
+      caseSensitive
     }
     setSearching(true)
     setError(null)
@@ -270,7 +256,10 @@ export function GlobalSearchDrawer({
     patch({ activeFileFilter: null })
 
     try {
-      const { query: primary, extraTerms, excludeTerms } = buildRemoteSearchTerms(query, isRegex)
+      const { query: primary, extraTerms, excludeTerms, levels } = buildRemoteSearchTerms(
+        query,
+        isRegex
+      )
       const res = await window.viewLog.globalSearch({
         searchId,
         query: primary,
@@ -278,7 +267,7 @@ export function GlobalSearchDrawer({
         excludeTerms,
         isRegex,
         caseSensitive,
-        levels: selectedLevels.length > 0 ? selectedLevels : undefined,
+        levels: levels.length > 0 ? levels : undefined,
         days,
         directory: scopeMeta.directory || undefined,
         includeGzip
@@ -305,11 +294,13 @@ export function GlobalSearchDrawer({
 
   const handleToggleLevel = useCallback(
     (level: LogLevel) => {
-      patch((s) => ({
-        selectedLevels: s.selectedLevels.includes(level)
-          ? s.selectedLevels.filter((l) => l !== level)
-          : [...s.selectedLevels, level]
-      }))
+      patch((s) => {
+        if (s.isRegex && s.query.trim()) return {}
+        return {
+          query: toggleLevelInQuery(s.query, s.isRegex, level),
+          isRegex: false
+        }
+      })
     },
     [patch]
   )
@@ -486,12 +477,10 @@ export function GlobalSearchDrawer({
             onToggleCaseSensitive={() => patch((s) => ({ caseSensitive: !s.caseSensitive }))}
             onToggleRegex={() => patch((s) => ({ isRegex: !s.isRegex }))}
             onSubmit={() => void runSearch()}
-            savedSearches={savedSearches}
             recentSearches={recentSearches}
-            onSavedSearchesChange={onSavedSearchesChange}
             onRecentSearchesChange={onRecentSearchesChange}
             // Global search scans many files, so a picked search is only filled in; Enter runs it
-            onApplySavedSearch={(item) =>
+            onApplyRecentSearch={(item) =>
               patch({ query: item.query, isRegex: item.isRegex, caseSensitive: item.caseSensitive })
             }
             action={
@@ -567,7 +556,29 @@ export function GlobalSearchDrawer({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <LevelFilterGroup selectedLevels={selectedLevels} onToggleLevel={handleToggleLevel} />
+          <div className="inline-flex h-7 items-center gap-0.5 rounded-md bg-[var(--vl-surface-2)] p-0.5">
+            {LEVEL_CHIPS.map(({ level, label, colorVar }) => {
+              const active = selectedLevels.includes(level)
+              return (
+                <button
+                  key={level}
+                  type="button"
+                  disabled={isRegex}
+                  onClick={() => handleToggleLevel(level)}
+                  className={`flex h-full items-center rounded px-2 font-mono text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                    active ? 'shadow-2xs' : 'enabled:hover:text-[var(--vl-text)]'
+                  }`}
+                  style={
+                    active
+                      ? { backgroundColor: `color-mix(in srgb, ${colorVar} 14%, var(--vl-bg))`, color: colorVar }
+                      : { color: 'var(--vl-text-muted)' }
+                  }
+                >
+                  {label}
+                </button>
+              )
+            })}
+          </div>
 
           {!searching && !error && data ? (
             <div className="flex min-w-0 items-center gap-2">
@@ -627,15 +638,6 @@ export function GlobalSearchDrawer({
             </span>
           ) : null}
         </div>
-
-        <ExcludeTermChips
-          isRegex={isRegex}
-          excludeTerms={parsedQuery.excludeTerms}
-          className=""
-          onRemoveExcludeTerm={(term) =>
-            patch((s) => ({ query: removeExcludeTermFromQuery(s.query, term) }))
-          }
-        />
 
         {searching && (
           <div className="space-y-1 pt-0.5">

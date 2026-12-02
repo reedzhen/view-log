@@ -536,66 +536,52 @@ export async function openCodeLocationInIde(
 ): Promise<OpenInIdeResult> {
   const openExternal = typeof launcher === 'function' ? launcher : launcher.openExternal
   const openPath = typeof launcher === 'function' ? undefined : launcher.openPath
+  const fail = (
+    zh: string,
+    en: string,
+    extra?: Partial<Pick<OpenInIdeResult, 'filePath' | 'url'>>
+  ): OpenInIdeResult => ({
+    ok: false,
+    ...extra,
+    message: pickLocaleText(zh, en)
+  })
 
   if (!localProjectDir || !localProjectDir.trim()) {
-    return {
-      ok: false,
-      message: pickLocaleText(
-        '请先在连接配置中设置「本地源码目录」',
-        'Please set a Local Source Directory in Connection Settings first'
-      )
-    }
+    return fail(
+      '请先在连接配置中设置「本地源码目录」',
+      'Please set a Local Source Directory in Connection Settings first'
+    )
   }
   const root = path.resolve(localProjectDir.trim())
   if (!isDirectorySync(root)) {
-    return {
-      ok: false,
-      message: pickLocaleText(
-        `本地源码目录不存在：${root}`,
-        `Local source directory does not exist: ${root}`
-      )
-    }
+    return fail(`本地源码目录不存在：${root}`, `Local source directory does not exist: ${root}`)
   }
 
   const resolved = resolveLocalCodeFile(root, codeLocation)
   if (!resolved) {
-    return {
-      ok: false,
-      message: pickLocaleText(
-        `无法解析代码位置：${codeLocation}`,
-        `Unable to parse code location: ${codeLocation}`
-      )
-    }
+    return fail(`无法解析代码位置：${codeLocation}`, `Unable to parse code location: ${codeLocation}`)
   }
   if (!resolved.exists) {
-    return {
-      ok: false,
-      filePath: resolved.filePath,
-      message: pickLocaleText(
-        `在本地源码目录中未找到文件：${codeLocation}`,
-        `File not found in local source directory: ${codeLocation}`
-      )
-    }
+    return fail(
+      `在本地源码目录中未找到文件：${codeLocation}`,
+      `File not found in local source directory: ${codeLocation}`,
+      { filePath: resolved.filePath }
+    )
   }
 
   if (ide === 'system') {
     if (!openPath) {
-      return {
-        ok: false,
-        message: pickLocaleText(
-          '当前环境不支持系统默认打开',
-          'System default app launcher is unavailable in this environment'
-        )
-      }
+      return fail(
+        '当前环境不支持系统默认打开',
+        'System default app launcher is unavailable in this environment'
+      )
     }
     try {
       const errMsg = await openPath(resolved.filePath)
       if (errMsg) {
-        return {
-          ok: false,
-          filePath: resolved.filePath,
-          message: pickLocaleText(`打开文件失败：${errMsg}`, `Failed to open file: ${errMsg}`)
-        }
+        return fail(`打开文件失败：${errMsg}`, `Failed to open file: ${errMsg}`, {
+          filePath: resolved.filePath
+        })
       }
       return {
         ok: true,
@@ -607,11 +593,9 @@ export async function openCodeLocationInIde(
       }
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err)
-      return {
-        ok: false,
-        filePath: resolved.filePath,
-        message: pickLocaleText(`打开文件失败：${reason}`, `Failed to open file: ${reason}`)
-      }
+      return fail(`打开文件失败：${reason}`, `Failed to open file: ${reason}`, {
+        filePath: resolved.filePath
+      })
     }
   }
 
@@ -621,17 +605,15 @@ export async function openCodeLocationInIde(
 
   const url = buildIdeUrl(ide, resolved.filePath, resolved.line, resolved.column, customIdeUrl)
   if (!url) {
-    return {
-      ok: false,
-      filePath: resolved.filePath,
-      message:
-        ide === 'custom'
-          ? pickLocaleText(
-              '请先配置合法的自定义 IDE URL 模板，例如 windsurf://file{file}:{line}',
-              'Please configure a valid custom IDE URL template, e.g. windsurf://file{file}:{line}'
-            )
-          : pickLocaleText('无法生成 IDE 跳转链接', 'Unable to build IDE deep-link URL')
-    }
+    return ide === 'custom'
+      ? fail(
+          '请先配置合法的自定义 IDE URL 模板，例如 windsurf://file{file}:{line}',
+          'Please configure a valid custom IDE URL template, e.g. windsurf://file{file}:{line}',
+          { filePath: resolved.filePath }
+        )
+      : fail('无法生成 IDE 跳转链接', 'Unable to build IDE deep-link URL', {
+          filePath: resolved.filePath
+        })
   }
 
   try {
@@ -639,11 +621,9 @@ export async function openCodeLocationInIde(
     return buildOpenedResult(resolved.filePath, resolved.line, url)
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err)
-    return {
-      ok: false,
+    return fail(`唤起 IDE 失败：${reason}`, `Failed to launch IDE: ${reason}`, {
       filePath: resolved.filePath,
-      url,
-      message: pickLocaleText(`唤起 IDE 失败：${reason}`, `Failed to launch IDE: ${reason}`)
-    }
+      url
+    })
   }
 }
