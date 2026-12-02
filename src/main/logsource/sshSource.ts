@@ -27,10 +27,11 @@ import { clampInt, hasCaseFoldableChars } from '../../shared/utils'
 import { groupFilesByDate, isSupportedLogName, type RawFileEntry } from '../parser/files'
 import { parseGrepContextOutput, parseRawText } from '../parser/logParser'
 import {
+  buildMountedRoots,
   LogFileAccessError,
-  normalizeRemoteBaseDir,
-  resolveSafeRemotePath,
-  shellQuote
+  resolveMountedRemotePath,
+  shellQuote,
+  type MountedRoot
 } from '../ssh/shell'
 import { RemoteExecTimeoutError, type SSHConnection } from '../ssh/sshManager'
 import {
@@ -279,14 +280,18 @@ function assertRemoteFileExecOk(
 
 export class SSHLogSource implements LogSource {
   private readonly conn: SSHConnection
-  private readonly baseDir: string
+  private readonly roots: MountedRoot[]
   private capsCache: RemoteCapabilities | null = null
   private traceSeq = 0
   private readonly activeTails = new Set<TailHandle>()
 
-  constructor(conn: SSHConnection, logDir: string) {
+  constructor(conn: SSHConnection, logDirs: string | readonly string[]) {
     this.conn = conn
-    this.baseDir = normalizeRemoteBaseDir(logDir)
+    this.roots = buildMountedRoots(logDirs, 'remote')
+  }
+
+  private resolveRemoteTarget(file: string): { baseDir: string; remotePath: string } {
+    return resolveMountedRemotePath(this.roots, file)
   }
 
   /**
@@ -336,32 +341,50 @@ export class SSHLogSource implements LogSource {
 
   async listFiles(): Promise<DateGroup[]> {
     const caps = await this.getRemoteCapabilities()
-    const quotedDir = shellQuote(this.baseDir)
+    const quotedDirs = this.roots.map((r) => shellQuote(r.baseDir))
+    const checkLines = quotedDirs.flatMap((qDir) => [
+      `DIR=${qDir}`,
+      `if [ ! -d "$DIR" ]; then printf '__VIEWLOG_NO_DIR__\\t%s\\n' "$DIR" >&2; exit 2; fi`,
+      `if [ ! -r "$DIR" ]; then printf '__VIEWLOG_NO_PERM__\\t%s\\n' "$DIR" >&2; exit 3; fi`
+    ])
+    const findLines = quotedDirs.map(
+      (qDir, idx) =>
+        `  ${caps.lowPrioPrefix}find ${qDir} -maxdepth 3 -type f \\( -iname '*.log' -o -iname '*.log.*' -o -iname '*.txt' -o -iname '*.gz' \\) ! -iname '*.tar.gz' ! -iname '*.tgz' -printf '${idx}\\t%P\\t%s\\t%T@\\n' 2>/dev/null`
+    )
     const cmd = [
-      `DIR=${quotedDir}`,
-      `if [ ! -d "$DIR" ]; then echo "__VIEWLOG_NO_DIR__" >&2; exit 2; fi`,
-      `if [ ! -r "$DIR" ]; then echo "__VIEWLOG_NO_PERM__" >&2; exit 3; fi`,
-      `if find "$DIR" -maxdepth 0 -printf '' 2>/dev/null; then`,
-      `  ${caps.lowPrioPrefix}find "$DIR" -maxdepth 3 -type f \\( -iname '*.log' -o -iname '*.log.*' -o -iname '*.txt' -o -iname '*.gz' \\) ! -iname '*.tar.gz' ! -iname '*.tgz' -printf '%P\\t%s\\t%T@\\n' 2>/dev/null`,
+      ...checkLines,
+      `if find ${quotedDirs[0]} -maxdepth 0 -printf '' 2>/dev/null; then`,
+      ...findLines,
       `else`,
-      `  ${caps.lowPrioPrefix}python3 -c 'import os,sys; base=sys.argv[1]\nfor r,ds,fs in os.walk(base):\n rel_r=os.path.relpath(r,base)\n d=0 if rel_r=="." else rel_r.count(os.sep)+1\n if d>=3: ds[:]=[]\n for f in fs:\n  l=f.lower()\n  if not l.endswith(".tar.gz") and not l.endswith(".tgz") and (l.endswith(".log") or ".log." in l or l.endswith(".txt") or l.endswith(".gz")):\n   p=os.path.join(r,f)\n   if os.path.islink(p): continue\n   try:\n    st=os.stat(p)\n    rel=f if rel_r=="." else os.path.join(rel_r,f)\n    print(f"{rel}\\t{st.st_size}\\t{st.st_mtime}")\n   except OSError: pass' "$DIR"`,
+      `  ${caps.lowPrioPrefix}python3 -c 'import os,sys\nfor idx,base in enumerate(sys.argv[1:]):\n for r,ds,fs in os.walk(base):\n  rel_r=os.path.relpath(r,base)\n  d=0 if rel_r=="." else rel_r.count(os.sep)+1\n  if d>=3: ds[:]=[]\n  for f in fs:\n   l=f.lower()\n   if not l.endswith(".tar.gz") and not l.endswith(".tgz") and (l.endswith(".log") or ".log." in l or l.endswith(".txt") or l.endswith(".gz")):\n    p=os.path.join(r,f)\n    if os.path.islink(p): continue\n    try:\n     st=os.stat(p)\n     rel=f if rel_r=="." else os.path.join(rel_r,f)\n     print(f"{idx}\\t{rel}\\t{st.st_size}\\t{st.st_mtime}")\n    except OSError: pass' ${quotedDirs.join(' ')}`,
       `fi`
     ].join('\n')
 
-    const res = await this.conn.exec(cmd, 15000, undefined, { slot: 'listFiles' })
+    const timeoutMs = Math.min(30000, 15000 + (this.roots.length - 1) * 2000)
+    const res = await this.conn.exec(cmd, timeoutMs, undefined, { slot: 'listFiles' })
+    const extractTaggedDir = (tag: string): string => {
+      for (const line of res.stderr.split('\n')) {
+        if (line.startsWith(`${tag}\t`)) {
+          return line.slice(tag.length + 1).trim()
+        }
+      }
+      return this.roots[0].baseDir
+    }
     if (res.exitCode === 2 || res.stderr.includes('__VIEWLOG_NO_DIR__')) {
+      const missingDir = extractTaggedDir('__VIEWLOG_NO_DIR__')
       throw new Error(
         pickLocaleText(
-          `远端日志目录不存在：${this.baseDir}`,
-          `Remote log directory does not exist: ${this.baseDir}`
+          `远端日志目录不存在：${missingDir}`,
+          `Remote log directory does not exist: ${missingDir}`
         )
       )
     }
     if (res.exitCode === 3 || res.stderr.includes('__VIEWLOG_NO_PERM__')) {
+      const deniedDir = extractTaggedDir('__VIEWLOG_NO_PERM__')
       throw new Error(
         pickLocaleText(
-          `无权限读取远端日志目录：${this.baseDir}`,
-          `Permission denied reading remote log directory: ${this.baseDir}`
+          `无权限读取远端日志目录：${deniedDir}`,
+          `Permission denied reading remote log directory: ${deniedDir}`
         )
       )
     }
@@ -379,11 +402,15 @@ export class SSHLogSource implements LogSource {
       const trimmed = line.trim()
       if (!trimmed) continue
       const parts = trimmed.split('\t')
-      if (parts.length < 3 || !isSupportedLogName(parts[0])) continue
+      if (parts.length < 4) continue
+      const root = this.roots[Number(parts[0])]
+      const rel = parts[1]
+      if (!root || !isSupportedLogName(rel)) continue
       rawFiles.push({
-        relativePath: parts[0],
-        size: Number(parts[1]) || 0,
-        mtimeMs: Math.round((Number(parts[2]) || 0) * 1000)
+        relativePath: root.label ? `${root.label}/${rel}` : rel,
+        ...(root.label ? { innerRelativePath: rel } : {}),
+        size: Number(parts[2]) || 0,
+        mtimeMs: Math.round((Number(parts[3]) || 0) * 1000)
       })
     }
 
@@ -396,8 +423,8 @@ export class SSHLogSource implements LogSource {
    */
   async readChunk(req: ChunkRequest): Promise<ChunkResponse> {
     const caps = await this.getRemoteCapabilities()
-    const remotePath = resolveSafeRemotePath(this.baseDir, req.file)
-    const fileGuard = buildRemoteFileGuard(shellQuote(this.baseDir), shellQuote(remotePath))
+    const { baseDir, remotePath } = this.resolveRemoteTarget(req.file)
+    const fileGuard = buildRemoteFileGuard(shellQuote(baseDir), shellQuote(remotePath))
     const limitBytes = clampInt(req.limitBytes, DEFAULT_CHUNK_BYTES, 1, 2 * 1024 * 1024)
 
     if (remotePath.toLowerCase().endsWith('.gz')) {
@@ -497,9 +524,9 @@ export class SSHLogSource implements LogSource {
    */
   async jumpToTime(req: TimeJumpRequest): Promise<TimeJumpResponse> {
     const caps = await this.getRemoteCapabilities()
-    const remotePath = resolveSafeRemotePath(this.baseDir, req.file)
+    const { baseDir, remotePath } = this.resolveRemoteTarget(req.file)
     assertTimeJumpNotGzip(remotePath)
-    const fileGuard = buildRemoteFileGuard(shellQuote(this.baseDir), shellQuote(remotePath))
+    const fileGuard = buildRemoteFileGuard(shellQuote(baseDir), shellQuote(remotePath))
     const targetSec = clampInt(req.targetSeconds, 0, 0, 86399)
     const limitBytes = clampInt(req.limitBytes, DEFAULT_CHUNK_BYTES, 1, 2 * 1024 * 1024)
     const stopSpan = Math.min(64 * 1024, Math.floor(limitBytes / 4))
@@ -674,8 +701,8 @@ export class SSHLogSource implements LogSource {
 
   async readContext(req: ContextRequest): Promise<ContextResponse> {
     const caps = await this.getRemoteCapabilities()
-    const remotePath = resolveSafeRemotePath(this.baseDir, req.file)
-    const fileGuard = buildRemoteFileGuard(shellQuote(this.baseDir), shellQuote(remotePath))
+    const { baseDir, remotePath } = this.resolveRemoteTarget(req.file)
+    const fileGuard = buildRemoteFileGuard(shellQuote(baseDir), shellQuote(remotePath))
     const focusLine = Math.max(1, Math.floor(req.line))
     const startLine = Math.max(1, focusLine - clampInt(req.before, 30, 5, MAX_CONTEXT_SIDE_LINES))
     const endLine = focusLine + clampInt(req.after, 30, 5, MAX_CONTEXT_SIDE_LINES)
@@ -713,8 +740,8 @@ export class SSHLogSource implements LogSource {
 
   private async searchWithSlot(req: SearchRequest, slot: string): Promise<BudgetedSearchResponse> {
     const startedAt = Date.now()
-    const remotePath = resolveSafeRemotePath(this.baseDir, req.file)
-    const fileGuard = buildRemoteFileGuard(shellQuote(this.baseDir), shellQuote(remotePath))
+    const { baseDir, remotePath } = this.resolveRemoteTarget(req.file)
+    const fileGuard = buildRemoteFileGuard(shellQuote(baseDir), shellQuote(remotePath))
     const maxMatches = clampInt(req.maxMatches, DEFAULT_MAX_MATCHES, 1, 1000)
     const { query, extraTerms } = resolveSearchTerms(req)
     const hasExtraTerms = extraTerms.length > 0
@@ -982,17 +1009,17 @@ export class SSHLogSource implements LogSource {
     return response
   }
 
-  private async prefilterRemoteBatch(
-    files: LogFileItem[],
+  private async prefilterRemoteBatchForRoot(
+    baseDir: string,
+    items: Array<{ relativePath: string; remotePath: string }>,
     spec: { pattern: string; isRegex: boolean; caseSensitive: boolean },
     caps: RemoteCapabilities
   ): Promise<{ matchedPaths: Set<string>; skippedPaths: Set<string> }> {
     const pathMap = new Map<string, string>()
     const quotedFiles: string[] = []
-    for (const file of files) {
-      const remotePath = resolveSafeRemotePath(this.baseDir, file.relativePath)
-      pathMap.set(remotePath, file.relativePath)
-      quotedFiles.push(shellQuote(remotePath))
+    for (const item of items) {
+      pathMap.set(item.remotePath, item.relativePath)
+      quotedFiles.push(shellQuote(item.remotePath))
     }
 
     const useRg = caps.hasRg
@@ -1009,7 +1036,7 @@ export class SSHLogSource implements LogSource {
     })
 
     const cmd = [
-      `BASE=${shellQuote(this.baseDir)}`,
+      `BASE=${shellQuote(baseDir)}`,
       `BASE_P=$(cd -P -- "$BASE" 2>/dev/null && pwd -P)`,
       `[ -n "$BASE_P" ] || { echo "__VIEWLOG_NO_PERM__" >&2; exit 3; }`,
       `LAST_DIR=""`,
@@ -1054,7 +1081,7 @@ export class SSHLogSource implements LogSource {
 
     assertRemoteFileExecOk(
       { exitCode: res.exitCode, stderr: errLines.join('\n') },
-      this.baseDir,
+      baseDir,
       { allowExit1: true }
     )
 
@@ -1064,6 +1091,50 @@ export class SSHLogSource implements LogSource {
       if (!line) continue
       const rel = pathMap.get(line)
       if (rel) matchedPaths.add(rel)
+    }
+    return { matchedPaths, skippedPaths }
+  }
+
+  private async prefilterRemoteBatch(
+    files: LogFileItem[],
+    spec: { pattern: string; isRegex: boolean; caseSensitive: boolean },
+    caps: RemoteCapabilities,
+    options: Pick<GlobalSearchRuntimeOptions, 'shouldAbort' | 'isUserCancelled'>
+  ): Promise<{ matchedPaths: Set<string>; skippedPaths: Set<string> }> {
+    const byRoot = new Map<string, Array<{ relativePath: string; remotePath: string }>>()
+    const matchedPaths = new Set<string>()
+    const skippedPaths = new Set<string>()
+    for (const file of files) {
+      try {
+        const { baseDir, remotePath } = this.resolveRemoteTarget(file.relativePath)
+        const list = byRoot.get(baseDir) ?? []
+        list.push({ relativePath: file.relativePath, remotePath })
+        byRoot.set(baseDir, list)
+      } catch (err) {
+        if (err instanceof LogFileAccessError) {
+          skippedPaths.add(file.relativePath)
+          continue
+        }
+        throw err
+      }
+    }
+    for (const [baseDir, items] of byRoot.entries()) {
+      if (options.shouldAbort() || options.isUserCancelled()) break
+      try {
+        const res = await this.prefilterRemoteBatchForRoot(baseDir, items, spec, caps)
+        for (const p of res.matchedPaths) matchedPaths.add(p)
+        for (const p of res.skippedPaths) skippedPaths.add(p)
+      } catch (err) {
+        if (options.shouldAbort() || options.isUserCancelled()) throw err
+        if (
+          err instanceof LogFileAccessError ||
+          (caps.hasTimeout && err instanceof RemoteExecTimeoutError)
+        ) {
+          for (const item of items) skippedPaths.add(item.relativePath)
+          continue
+        }
+        throw err
+      }
     }
     return { matchedPaths, skippedPaths }
   }
@@ -1097,7 +1168,7 @@ export class SSHLogSource implements LogSource {
       canPrefilterFile:
         !query && levels.includes('ERRO') ? (file) => !isErrorFileName(file.relativePath) : undefined,
       prefilterBatch: prefilter
-        ? (batch) => this.prefilterRemoteBatch(batch, prefilter, caps)
+        ? (batch) => this.prefilterRemoteBatch(batch, prefilter, caps, options)
         : undefined,
       searchFile: ({ file, maxMatches, sampledTail }) =>
         this.searchWithSlot(
@@ -1156,11 +1227,11 @@ export class SSHLogSource implements LogSource {
       onClose: () => void
     }
   ): Promise<TailHandle> {
-    const remotePath = resolveSafeRemotePath(this.baseDir, file)
+    const { baseDir, remotePath } = this.resolveRemoteTarget(file)
     assertTailNotGzip(remotePath)
     const caps = await this.getRemoteCapabilities()
     const lines = clampInt(initialLines, 100, 10, 500)
-    const quotedBase = shellQuote(this.baseDir)
+    const quotedBase = shellQuote(baseDir)
     const quotedFile = shellQuote(remotePath)
     const maxLineScanBytes = 16 * 1024 * 1024
     const cmd = [

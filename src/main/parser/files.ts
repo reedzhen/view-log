@@ -4,6 +4,8 @@ import { formatLocalYmd } from '../../shared/utils'
 
 export interface RawFileEntry {
   relativePath: string
+  /** Relative path within the mounted root (without synthetic mount label) for date extraction. */
+  innerRelativePath?: string
   size: number
   mtimeMs: number
 }
@@ -83,7 +85,10 @@ export function groupFilesByDate(rawFiles: RawFileEntry[]): DateGroup[] {
     const segments = cleanRel.split('/')
     const name = segments[segments.length - 1]
     const directory = segments.length > 1 ? segments.slice(0, -1).join('/') : ''
-    const date = extractDateFromFilename(cleanRel, raw.mtimeMs)
+    const dateTarget = raw.innerRelativePath
+      ? raw.innerRelativePath.replace(/\\/g, '/').replace(/^\/+/, '')
+      : cleanRel
+    const date = extractDateFromFilename(dateTarget, raw.mtimeMs)
     const item: LogFileItem = {
       relativePath: cleanRel,
       directory,

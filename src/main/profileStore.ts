@@ -1,7 +1,14 @@
 import crypto from 'crypto'
 import path from 'path'
 import { pickLocaleText } from '../shared/locale'
-import type { AuthType, IdeType, ProfileSaveInput, ServerProfile } from '../shared/types'
+import {
+  MAX_LOG_DIRS,
+  normalizeLogDirsInput,
+  type AuthType,
+  type IdeType,
+  type ProfileSaveInput,
+  type ServerProfile
+} from '../shared/types'
 import { readJsonFileSync, writeJsonFileAtomicSync } from './jsonStore'
 
 export interface SecretCipher {
@@ -30,7 +37,9 @@ interface StoredProfileRecord {
   authType?: AuthType
   privateKeyPath?: string
   jumpHost?: StoredJumpHostRecord
-  logDir: string
+  /** Legacy single-directory field kept on disk for backward compatibility. */
+  logDir?: string
+  logDirs?: string[]
   localProjectDir?: string
   preferredIde?: IdeType
   customIdeUrl?: string
@@ -52,6 +61,32 @@ function normalizeSshPort(raw: unknown): number {
   const port = Math.floor(num)
   if (port < 1 || port > 65535) return 22
   return port
+}
+
+function dedupeProfileLogDirs(rawDirs: readonly string[] | undefined, mode: 'ssh' | 'local'): string[] {
+  const cleaned = normalizeLogDirsInput(rawDirs)
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const dir of cleaned) {
+    let canonical = dir
+    if (mode === 'ssh') {
+      if (dir.startsWith('/')) {
+        const norm = path.posix.normalize(dir)
+        canonical = norm.length > 1 && norm.endsWith('/') ? norm.slice(0, -1) : norm
+      }
+    } else {
+      // Strip redundant trailing separators while preserving root ("/", "C:\\", "C:/")
+      const stripped = dir.replace(/[/\\]+$/, '')
+      canonical = stripped && !/^[A-Za-z]:$/.test(stripped) ? stripped : dir
+    }
+    const dedupeKey =
+      mode === 'local' && process.platform === 'win32' ? canonical.toLowerCase() : canonical
+    if (seen.has(dedupeKey)) continue
+    seen.add(dedupeKey)
+    out.push(canonical)
+    if (out.length >= MAX_LOG_DIRS) break
+  }
+  return out
 }
 
 export class ProfileStore {
@@ -129,6 +164,8 @@ export class ProfileStore {
   }
 
   private toPublic(record: StoredProfileRecord): ServerProfile {
+    const storedDirs = normalizeLogDirsInput(record.logDirs)
+    const logDirs = storedDirs.length > 0 ? storedDirs : normalizeLogDirsInput(record.logDir)
     return {
       id: record.id,
       name: record.name,
@@ -149,7 +186,7 @@ export class ProfileStore {
             hasSavedPassword: Boolean(record.jumpHost.encryptedPasswordBase64)
           }
         : undefined,
-      logDir: record.logDir,
+      logDirs,
       localProjectDir: record.localProjectDir,
       preferredIde: record.preferredIde,
       customIdeUrl: record.customIdeUrl,
@@ -221,9 +258,10 @@ export class ProfileStore {
         encryptedPasswordBase64: jumpEnc
       }
     }
-    const trimmedLogDir = input.logDir.trim()
+    const normalizedDirs = dedupeProfileLogDirs(input.logDirs, input.mode)
+    const primaryLogDir = normalizedDirs[0] ?? ''
     const fallbackLocalName =
-      path.basename(trimmedLogDir) || pickLocaleText('本地日志', 'Local Logs')
+      path.basename(primaryLogDir) || pickLocaleText('本地日志', 'Local Logs')
     const record: StoredProfileRecord = {
       id: existing?.id ?? crypto.randomUUID(),
       name:
@@ -241,7 +279,8 @@ export class ProfileStore {
           ? input.privateKeyPath?.trim() || undefined
           : undefined,
       jumpHost: jumpHostRecord,
-      logDir: trimmedLogDir,
+      logDir: primaryLogDir,
+      logDirs: normalizedDirs,
       localProjectDir: input.localProjectDir?.trim() || undefined,
       preferredIde: input.preferredIde || undefined,
       customIdeUrl: input.customIdeUrl?.trim() || undefined,

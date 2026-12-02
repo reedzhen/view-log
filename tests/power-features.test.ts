@@ -176,7 +176,7 @@ Host direct-box
         authType: 'password',
         password: 'jump-password-secret'
       },
-      logDir: '/var/log/app',
+      logDirs: ['/var/log/app'],
       localProjectDir: '/Users/dev/my-app',
       preferredIde: 'goland',
       rememberPassword: true
@@ -361,7 +361,7 @@ describe('Feature 1: Local IDE code jump resolver', () => {
       host: '10.0.0.1',
       port: 99999,
       username: 'ops',
-      logDir: '/var/log',
+      logDirs: ['/var/log'],
       rememberPassword: false
     })
     expect(savedSsh.port).toBe(22)
@@ -372,7 +372,7 @@ describe('Feature 1: Local IDE code jump resolver', () => {
       host: '',
       port: 0,
       username: '',
-      logDir: '/',
+      logDirs: ['/'],
       rememberPassword: false
     })
     expect(savedLocal.name.length).toBeGreaterThan(0)
@@ -827,7 +827,7 @@ describe('Responsive sidebar resizing & window bounds persistence', () => {
       port: 22,
       username: 'ops',
       authType: 'password',
-      logDir: '/var/log/api',
+      logDirs: ['/var/log/api'],
       rememberPassword: true,
       hasSavedPassword: false,
       createdAt: '2026-11-27T00:00:00Z',

@@ -10,6 +10,7 @@ import {
   X
 } from '@phosphor-icons/react'
 import {
+  formatLogDirsSummary,
   matchesProfileQuery,
   type ConnectionStatus,
   type ServerProfile
@@ -141,9 +142,12 @@ export function WelcomeScreen({
                   { label: activeStatus.label ?? '' }
                 )}
               </span>
-              {activeStatus.logDir && (
-                <span className="hidden truncate font-mono text-[11px] text-[var(--vl-text-muted)] sm:inline">
-                  {activeStatus.logDir}
+              {activeStatus.logDirs && activeStatus.logDirs.length > 0 && (
+                <span
+                  title={activeStatus.logDirs.join('\n')}
+                  className="hidden truncate font-mono text-[11px] text-[var(--vl-text-muted)] sm:inline"
+                >
+                  {formatLogDirsSummary(activeStatus.logDirs)}
                 </span>
               )}
             </div>
@@ -384,7 +388,9 @@ export function WelcomeScreen({
                               <span className="opacity-40">·</span>
                             </>
                           )}
-                          <span className="truncate">{p.logDir}</span>
+                          <span title={p.logDirs.join('\n')} className="truncate">
+                            {formatLogDirsSummary(p.logDirs)}
+                          </span>
                         </div>
                       </div>
                     </div>

@@ -1,5 +1,5 @@
 import { Folder, HardDrives, Plus, Trash } from '@phosphor-icons/react'
-import type { ServerProfile } from '../../../../shared/types'
+import { formatLogDirsSummary, type ServerProfile } from '../../../../shared/types'
 import { useI18n } from '../../i18n'
 import { ConfirmDeleteButtons, useConfirmDelete } from '../SlideOverDrawer'
 
@@ -76,12 +76,13 @@ export function ProfileListSidebar({
                     </span>
                   </div>
                   <p
+                    title={p.mode === 'local' ? p.logDirs.join('\n') : undefined}
                     className={`mt-0.5 truncate pl-[22px] font-mono text-[10.5px] ${
                       selected ? 'text-[var(--vl-text-muted)]' : 'text-[var(--vl-text-dim)]'
                     }`}
                   >
                     {p.mode === 'local'
-                      ? p.logDir
+                      ? formatLogDirsSummary(p.logDirs)
                       : `${p.username}@${p.host}${p.jumpHost?.enabled ? ` · ${t('conn.jumpBadge')}` : ''}`}
                   </p>
                 </div>

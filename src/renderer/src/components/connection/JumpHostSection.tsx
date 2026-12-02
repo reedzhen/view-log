@@ -1,20 +1,8 @@
 import { useState } from 'react'
 import { CaretDown, CaretRight, Eye, EyeSlash } from '@phosphor-icons/react'
-import type { AuthType } from '../../../../shared/types'
 import { useI18n } from '../../i18n'
 import { SegmentedPicker, SwitchToggle } from '../SlideOverDrawer'
-import { COMPACT_MONO_INPUT_CLASS } from './formHelpers'
-
-export interface JumpHostFields {
-  jumpEnabled: boolean
-  jumpHost: string
-  jumpPort: string
-  jumpUsername: string
-  jumpAuthType: AuthType
-  jumpPrivateKeyPath: string
-  jumpPassword: string
-  jumpHasSavedPassword: boolean
-}
+import { COMPACT_MONO_INPUT_CLASS, type JumpHostFields } from './formHelpers'
 
 interface JumpHostSectionProps {
   fields: JumpHostFields

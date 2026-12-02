@@ -237,7 +237,7 @@ describe('legacy config migration & DPAPI error handling', () => {
       port: 22,
       username: 'ops',
       password: 'secret',
-      logDir: '/var/log',
+      logDirs: ['/var/log'],
       rememberPassword: true
     })
 

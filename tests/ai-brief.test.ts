@@ -138,7 +138,7 @@ describe('AI Debug Brief builder (Stage 1)', () => {
     const brief = await buildDebugBrief(
       { kind: 'issue-cluster', file: 'error-20261127.log', cluster: report.clusters[0], locale: 'zh-CN' },
       makeProvider(
-        { connected: true, mode: 'ssh', label: 'prod-api', logDir: '/var/log/app', localProjectDir: repoDir },
+        { connected: true, mode: 'ssh', label: 'prod-api', logDirs: ['/var/log/app'], localProjectDir: repoDir },
         async () => {
           throw new Error('should not fetch context when stack is present')
         }

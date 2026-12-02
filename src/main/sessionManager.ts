@@ -4,6 +4,7 @@ import { pickLocaleText } from '../shared/locale'
 import {
   DEFAULT_IDLE_POLICY,
   normalizeIdlePolicy,
+  normalizeLogDirsInput,
   type AnalyzeFileRequest,
   type ChunkRequest,
   type ChunkResponse,
@@ -32,6 +33,7 @@ import type { LogSource, TailHandle } from './logsource/shared'
 import { SSHLogSource } from './logsource/sshSource'
 import type { ProfileStore } from './profileStore'
 import { HostKeyMismatchError, KnownHostsStore } from './ssh/knownHosts'
+import { buildMountedRoots } from './ssh/shell'
 import {
   RemoteExecCancelledError,
   SSHConnection,
@@ -265,14 +267,16 @@ export class SessionManager {
     }
   }
 
-  private createSource(input: ConnectInput): LogSource {
+  private createSource(input: ConnectInput): { source: LogSource; logDirs: string[] } {
+    const dirs = normalizeLogDirsInput(input.logDirs)
     if (input.mode === 'local') {
-      if (!input.logDir.trim()) {
+      if (dirs.length === 0) {
         throw new Error(
           pickLocaleText('请选择或输入本地日志目录', 'Please select or enter a local log directory')
         )
       }
-      return new LocalLogSource(input.logDir.trim())
+      const mountedDirs = buildMountedRoots(dirs, 'local').map((r) => r.baseDir)
+      return { source: new LocalLogSource(mountedDirs), logDirs: mountedDirs }
     }
 
     const targetOpts = this.buildSshEndpointOptions(
@@ -282,7 +286,7 @@ export class SessionManager {
       input.trustHostFingerprint,
       false
     )
-    if (!input.logDir.trim()) {
+    if (dirs.length === 0) {
       throw new Error(
         pickLocaleText(
           '请输入远端日志目录，例如 /var/log/app',
@@ -301,21 +305,30 @@ export class SessionManager {
         )
       : undefined
 
+    const mountedDirs = buildMountedRoots(dirs, 'remote').map((r) => r.baseDir)
     const conn = new SSHConnection({ ...targetOpts, jumpHost: jumpHostOpts }, this.knownHosts)
-    return new SSHLogSource(conn, input.logDir.trim())
+    return { source: new SSHLogSource(conn, mountedDirs), logDirs: mountedDirs }
   }
 
   async testConnection(input: ConnectInput): Promise<TestConnectionResult> {
     let tempSource: LogSource | null = null
     try {
-      tempSource = this.createSource(input)
+      const created = this.createSource(input)
+      tempSource = created.source
       const res = await tempSource.testConnection()
+      const dirCount = created.logDirs.length
       return {
         ok: true,
-        message: pickLocaleText(
-          `连接成功，目录可读，共发现 ${res.fileCount} 个日志文件`,
-          `Connected. Directory readable -- found ${res.fileCount} log file(s)`
-        ),
+        message:
+          dirCount > 1
+            ? pickLocaleText(
+                `连接成功，${dirCount} 个目录均可读，共发现 ${res.fileCount} 个日志文件`,
+                `Connected. All ${dirCount} directories readable -- found ${res.fileCount} log file(s)`
+              )
+            : pickLocaleText(
+                `连接成功，目录可读，共发现 ${res.fileCount} 个日志文件`,
+                `Connected. Directory readable -- found ${res.fileCount} log file(s)`
+              ),
         fileCount: res.fileCount,
         fingerprint: res.fingerprint
       }
@@ -342,7 +355,7 @@ export class SessionManager {
 
   async connect(input: ConnectInput): Promise<ConnectionStatus> {
     const seq = ++this.connectSeq
-    const nextSource = this.createSource(input)
+    const { source: nextSource, logDirs: mountedDirs } = this.createSource(input)
     try {
       const testRes = await nextSource.testConnection()
       if (seq !== this.connectSeq) {
@@ -358,11 +371,15 @@ export class SessionManager {
         !isTemporary && input.profileId
           ? this.profiles.list().find((p) => p.id === input.profileId)
           : undefined
+      const firstDir = mountedDirs[0] ?? ''
+      const firstBase = path.basename(firstDir) || firstDir
       const fallbackLocalLabel = isTemporary
-        ? pickLocaleText(
-            `临时 · ${path.basename(input.logDir.trim()) || input.logDir.trim()}`,
-            `Temp · ${path.basename(input.logDir.trim()) || input.logDir.trim()}`
-          )
+        ? mountedDirs.length > 1
+          ? pickLocaleText(
+              `临时 · ${firstBase} 等 ${mountedDirs.length} 个目录`,
+              `Temp · ${firstBase} (+${mountedDirs.length - 1})`
+            )
+          : pickLocaleText(`临时 · ${firstBase}`, `Temp · ${firstBase}`)
         : pickLocaleText('本地目录', 'Local Directory')
       const label =
         input.profileName?.trim() ||
@@ -382,7 +399,7 @@ export class SessionManager {
         host: input.mode === 'ssh' ? input.host.trim() : undefined,
         port: input.mode === 'ssh' ? Number(input.port) || 22 : undefined,
         username: input.mode === 'ssh' ? input.username.trim() : undefined,
-        logDir: input.logDir.trim(),
+        logDirs: mountedDirs,
         localProjectDir: input.localProjectDir?.trim() || savedProfile?.localProjectDir,
         preferredIde: input.preferredIde ?? savedProfile?.preferredIde,
         customIdeUrl: input.customIdeUrl?.trim() || savedProfile?.customIdeUrl

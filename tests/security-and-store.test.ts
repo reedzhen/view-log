@@ -4,12 +4,17 @@ import path from 'path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { HostKeyMismatchError, KnownHostsStore } from '../src/main/ssh/knownHosts'
 import {
+  buildMountedRoots,
   normalizeRemoteBaseDir,
+  resolveMountedLocalPath,
+  resolveMountedRemotePath,
   resolveSafeLocalPath,
   resolveSafeRemotePath,
   shellQuote
 } from '../src/main/ssh/shell'
 import { ProfileStore, type SecretCipher } from '../src/main/profileStore'
+import { EMPTY_FORM, validateConnectionForm } from '../src/renderer/src/components/connection/formHelpers'
+import { formatLogDirsSummary, MAX_LOG_DIRS } from '../src/shared/types'
 
 const tmpDirs: string[] = []
 
@@ -114,7 +119,7 @@ describe('ProfileStore with encrypted secret storage', () => {
       port: 22,
       username: 'ops',
       password: 'SuperSecretPassword!99',
-      logDir: '/var/log/myapp/service',
+      logDirs: ['/var/log/myapp/service'],
       rememberPassword: true
     })
 
@@ -131,7 +136,7 @@ describe('ProfileStore with encrypted secret storage', () => {
       host: '10.1.2.3',
       port: 22,
       username: 'ops',
-      logDir: '/var/log/myapp/service',
+      logDirs: ['/var/log/myapp/service'],
       rememberPassword: true
     })
     expect(updated.hasSavedPassword).toBe(true)
@@ -147,7 +152,7 @@ describe('ProfileStore with encrypted secret storage', () => {
       username: 'ops',
       authType: 'privateKey',
       privateKeyPath: '~/.ssh/id_ed25519',
-      logDir: '/var/log/myapp/service',
+      logDirs: ['/var/log/myapp/service'],
       rememberPassword: true
     })
     expect(switchedToKey.hasSavedPassword).toBe(false)
@@ -163,7 +168,7 @@ describe('ProfileStore with encrypted secret storage', () => {
       username: 'ops',
       authType: 'password',
       password: 'SuperSecretPassword!99',
-      logDir: '/var/log/myapp/service',
+      logDirs: ['/var/log/myapp/service'],
       rememberPassword: true
     })
     const cleared = store.save({
@@ -173,7 +178,7 @@ describe('ProfileStore with encrypted secret storage', () => {
       host: '10.1.2.3',
       port: 22,
       username: 'ops',
-      logDir: '/var/log/myapp/service',
+      logDirs: ['/var/log/myapp/service'],
       rememberPassword: false
     })
     expect(cleared.hasSavedPassword).toBe(false)
@@ -196,7 +201,7 @@ describe('ProfileStore with encrypted secret storage', () => {
       host: '',
       port: 22,
       username: '',
-      logDir: '/tmp/alpha',
+      logDirs: ['/tmp/alpha'],
       rememberPassword: false
     })
     const second = store.save({
@@ -205,7 +210,7 @@ describe('ProfileStore with encrypted secret storage', () => {
       host: '',
       port: 22,
       username: '',
-      logDir: '/tmp/beta',
+      logDirs: ['/tmp/beta'],
       rememberPassword: false
     })
 
@@ -226,7 +231,7 @@ describe('ProfileStore with encrypted secret storage', () => {
       host: '',
       port: 22,
       username: '',
-      logDir: '/tmp/alpha',
+      logDirs: ['/tmp/alpha'],
       rememberPassword: false
     })
     expect(edited.lastConnectedAt).toBe('2026-11-26T12:00:00.000Z')
@@ -234,5 +239,236 @@ describe('ProfileStore with encrypted secret storage', () => {
     // Deleting removes the profile cleanly
     expect(store.delete(first.id)).toBe(true)
     expect(store.list().map((p) => p.id)).toEqual([second.id])
+  })
+
+  it('migrates legacy single logDir JSON on read and persists multi-directory logDirs cleanly', () => {
+    const dir = makeTmpDir()
+    const filePath = path.join(dir, 'profiles.json')
+    const mockCipher: SecretCipher = {
+      isEncryptionAvailable: () => true,
+      encryptString: (plain) => Buffer.from(plain, 'utf8'),
+      decryptString: (buf) => buf.toString('utf8')
+    }
+
+    fs.writeFileSync(
+      filePath,
+      JSON.stringify({
+        version: 1,
+        profiles: [
+          {
+            id: 'legacy-1',
+            name: 'Legacy Server',
+            mode: 'ssh',
+            host: '10.0.0.2',
+            port: 22,
+            username: 'ops',
+            logDir: '/var/log/legacy',
+            rememberPassword: false,
+            createdAt: '2026-11-01T00:00:00.000Z',
+            updatedAt: '2026-11-01T00:00:00.000Z'
+          },
+          {
+            id: 'legacy-empty-arr',
+            name: 'Legacy Empty Array',
+            mode: 'ssh',
+            host: '10.0.0.4',
+            port: 22,
+            username: 'ops',
+            logDir: '/var/log/fallback',
+            logDirs: [],
+            rememberPassword: false,
+            createdAt: '2026-11-01T00:00:00.000Z',
+            updatedAt: '2026-11-01T00:00:00.000Z'
+          }
+        ]
+      }),
+      'utf8'
+    )
+
+    const store = new ProfileStore(filePath, mockCipher)
+    const loaded = store.list()
+    expect(loaded).toHaveLength(2)
+    expect(loaded.find((p) => p.id === 'legacy-1')?.logDirs).toEqual(['/var/log/legacy'])
+    expect(loaded.find((p) => p.id === 'legacy-empty-arr')?.logDirs).toEqual(['/var/log/fallback'])
+
+    const savedMulti = store.save({
+      name: 'Multi Dir Server',
+      mode: 'ssh',
+      host: '10.0.0.3',
+      port: 22,
+      username: 'ops',
+      logDirs: [' /home/order/logs/ ', '/var/log//nginx/', '/home/order/logs', ''],
+      rememberPassword: false
+    })
+    expect(savedMulti.logDirs).toEqual(['/home/order/logs', '/var/log/nginx'])
+
+    const rawOnDisk = JSON.parse(fs.readFileSync(filePath, 'utf8'))
+    const diskEntry = rawOnDisk.profiles.find((p: { id: string }) => p.id === savedMulti.id)
+    expect(diskEntry.logDir).toBe('/home/order/logs')
+    expect(diskEntry.logDirs).toEqual(['/home/order/logs', '/var/log/nginx'])
+
+    // Equivalent duplicates must be collapsed BEFORE enforcing MAX_LOG_DIRS
+    const tenUniquePlusDup = [
+      '/var/log/svc-0/',
+      '/var/log/svc-0',
+      ...Array.from({ length: MAX_LOG_DIRS - 1 }, (_, i) => `/var/log/svc-${i + 1}`)
+    ]
+    const savedCap = store.save({
+      name: 'Cap After Dedupe',
+      mode: 'ssh',
+      host: '10.0.0.5',
+      port: 22,
+      username: 'ops',
+      logDirs: tenUniquePlusDup,
+      rememberPassword: false
+    })
+    expect(savedCap.logDirs).toHaveLength(MAX_LOG_DIRS)
+    expect(savedCap.logDirs[MAX_LOG_DIRS - 1]).toBe(`/var/log/svc-${MAX_LOG_DIRS - 1}`)
+  })
+})
+
+describe('multi-directory mounted roots and path safety', () => {
+  it('assigns empty label for single dir, disambiguates colliding basenames, and enforces caps', () => {
+    expect(buildMountedRoots('/var/log/app/', 'remote')).toEqual([
+      { label: '', baseDir: '/var/log/app' }
+    ])
+    expect(buildMountedRoots(['/var/log/app', '/var/log/app/'], 'remote')).toEqual([
+      { label: '', baseDir: '/var/log/app' }
+    ])
+
+    const roots = buildMountedRoots(
+      ['/home/order/logs', '/home/payment/logs', '/var/log/nginx'],
+      'remote'
+    )
+    expect(roots).toEqual([
+      { label: 'order·logs', baseDir: '/home/order/logs' },
+      { label: 'payment·logs', baseDir: '/home/payment/logs' },
+      { label: 'nginx', baseDir: '/var/log/nginx' }
+    ])
+
+    expect(formatLogDirsSummary(['/var/log/app'])).toBe('/var/log/app')
+    expect(formatLogDirsSummary(['/home/order/logs', '/home/payment/logs', '/var/log/nginx'])).toBe(
+      '/home/order/logs +2'
+    )
+
+    const tooMany = Array.from({ length: MAX_LOG_DIRS + 1 }, (_, i) => `/var/log/svc-${i}`)
+    expect(() => buildMountedRoots(tooMany, 'remote')).toThrow(/10/)
+    expect(() => buildMountedRoots([], 'remote')).toThrow()
+    expect(() => buildMountedRoots(['relative/path'], 'remote')).toThrow()
+  })
+
+  it('routes valid mounted remote & local paths and blocks cross-root traversal or symlink escape', () => {
+    const remoteRoots = buildMountedRoots(
+      ['/home/order/logs', '/home/payment/logs', '/var/log/nginx'],
+      'remote'
+    )
+    expect(resolveMountedRemotePath(remoteRoots, 'order·logs/service/2026-12-02.log')).toEqual({
+      baseDir: '/home/order/logs',
+      remotePath: '/home/order/logs/service/2026-12-02.log'
+    })
+    expect(resolveMountedRemotePath(remoteRoots, 'nginx/access.log')).toEqual({
+      baseDir: '/var/log/nginx',
+      remotePath: '/var/log/nginx/access.log'
+    })
+    expect(() => resolveMountedRemotePath(remoteRoots, 'unknown/a.log')).toThrow()
+    expect(() => resolveMountedRemotePath(remoteRoots, 'nginx/../../etc/passwd')).toThrow()
+    expect(() => resolveMountedRemotePath(remoteRoots, '../etc/passwd')).toThrow()
+    expect(() => resolveMountedRemotePath(remoteRoots, 'nginx//etc/passwd')).toThrow()
+
+    const sandbox = makeTmpDir()
+    const rootA = path.join(sandbox, 'order', 'logs')
+    const rootB = path.join(sandbox, 'payment', 'logs')
+    fs.mkdirSync(rootA, { recursive: true })
+    fs.mkdirSync(rootB, { recursive: true })
+    fs.writeFileSync(path.join(rootA, 'a.log'), 'hello-a\n', 'utf8')
+    fs.writeFileSync(path.join(rootB, 'b.log'), 'hello-b\n', 'utf8')
+    // Symlink inside rootA pointing to rootB must still be blocked against rootA's boundary
+    fs.symlinkSync(path.join(rootB, 'b.log'), path.join(rootA, 'escape-to-b.log'))
+
+    const localRoots = buildMountedRoots([rootA, rootB], 'local')
+    expect(resolveMountedLocalPath(localRoots, 'order·logs/a.log').localPath).toBe(
+      path.join(rootA, 'a.log')
+    )
+    expect(() => resolveMountedLocalPath(localRoots, 'order·logs/escape-to-b.log')).toThrow(
+      /软链|Symlink/i
+    )
+    expect(() => resolveMountedLocalPath(localRoots, 'order·logs/../../payment/logs/b.log')).toThrow()
+  })
+
+  it('sanitizes tilde, leading-space, and root mount labels so mounted files stay readable', () => {
+    const specialRemote = buildMountedRoots(
+      ['/var/log/~backup', '/tmp/ svc/logs', '/tmp/other/logs', '/'],
+      'remote'
+    )
+    expect(specialRemote.map((r) => r.label)).toEqual(['_backup', 'svc·logs', 'other·logs', 'root'])
+    expect(resolveMountedRemotePath(specialRemote, '_backup/app.log').remotePath).toBe(
+      '/var/log/~backup/app.log'
+    )
+    expect(resolveMountedRemotePath(specialRemote, 'svc·logs/app.log').remotePath).toBe(
+      '/tmp/ svc/logs/app.log'
+    )
+    expect(resolveMountedRemotePath(specialRemote, 'root/var/log/syslog.log').remotePath).toBe(
+      '/var/log/syslog.log'
+    )
+
+    const sandbox = makeTmpDir()
+    const tildeDir = path.join(sandbox, '~backup')
+    const spaceDir = path.join(sandbox, ' spaced')
+    fs.mkdirSync(tildeDir, { recursive: true })
+    fs.mkdirSync(spaceDir, { recursive: true })
+    fs.writeFileSync(path.join(tildeDir, 'a.log'), 'tilde\n', 'utf8')
+    fs.writeFileSync(path.join(spaceDir, 'b.log'), 'space\n', 'utf8')
+    const localSpecial = buildMountedRoots([tildeDir, spaceDir], 'local')
+    expect(resolveMountedLocalPath(localSpecial, `${localSpecial[0].label}/a.log`).localPath).toBe(
+      path.join(tildeDir, 'a.log')
+    )
+    expect(resolveMountedLocalPath(localSpecial, `${localSpecial[1].label}/b.log`).localPath).toBe(
+      path.join(spaceDir, 'b.log')
+    )
+  })
+
+  it('validates multi-directory connection form rows and tracks invalid row indices', () => {
+    const t = (key: string): string => key
+    const sshMultiInvalid = validateConnectionForm(
+      {
+        ...EMPTY_FORM,
+        mode: 'ssh',
+        name: 'prod',
+        host: '10.0.0.1',
+        username: 'ops',
+        password: 'pw',
+        logDirs: ['/var/log/ok', 'relative/one', '', 'relative/two']
+      },
+      'connect',
+      t
+    )
+    expect(sshMultiInvalid.valid).toBe(false)
+    expect(sshMultiInvalid.invalidLogDirIndices).toEqual([1, 3])
+    expect(sshMultiInvalid.firstError).toBe('conn.logDirAbsoluteSsh')
+
+    const sshEmpty = validateConnectionForm(
+      {
+        ...EMPTY_FORM,
+        mode: 'ssh',
+        name: 'prod',
+        host: '10.0.0.1',
+        username: 'ops',
+        password: 'pw',
+        logDirs: ['', '   ']
+      },
+      'save',
+      t
+    )
+    expect(sshEmpty.valid).toBe(false)
+    expect(sshEmpty.invalidLogDirIndices).toEqual([0])
+    expect(sshEmpty.firstError).toBe('conn.logDirRequiredSsh')
+
+    const localValid = validateConnectionForm(
+      { ...EMPTY_FORM, mode: 'local', name: 'local-multi', logDirs: ['', '/tmp/logs'] },
+      'connect',
+      t
+    )
+    expect(localValid.valid).toBe(true)
+    expect(localValid.invalidLogDirIndices).toEqual([])
   })
 })

@@ -490,6 +490,8 @@ export const enUS: Record<MessageKey, string> = {
   'conn.jumpAuthPassword': 'Password',
   'conn.jumpPasswordPlaceholder': 'Jump host password',
   'conn.logDirLabel': 'Log Directory',
+  'conn.addLogDir': 'Add Directory',
+  'conn.removeLogDir': 'Remove Directory',
   'conn.ideSectionTitle': 'Local Source -> IDE Jump (optional)',
   'conn.localProjectPlaceholder': 'Local source root (click stack frames to open files)',
   'conn.targetIdeHint': 'Target IDE (click Save to apply immediately, no reconnect needed)',

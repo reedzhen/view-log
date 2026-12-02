@@ -507,7 +507,7 @@ describe('LocalLogSource end-to-end', () => {
         host: '',
         port: 22,
         username: '',
-        logDir: dir
+        logDirs: [dir]
       })
 
       const eventsA: string[] = []
@@ -917,7 +917,7 @@ describe('global search', () => {
       })
     )
     try {
-      await sm.connect({ mode: 'local', host: '', port: 22, username: '', logDir })
+      await sm.connect({ mode: 'local', host: '', port: 22, username: '', logDirs: [logDir] })
       const res = await sm.globalSearch({ searchId: 'sm-1', query: 'db_timeout', days: 99 })
       expect(res.days).toBe(7)
       expect(res.totalHits).toBe(1)
@@ -1080,6 +1080,142 @@ describe('global search', () => {
       expect(crossMidday.status).toBe('after_end')
     } finally {
       source.close()
+    }
+  })
+
+  it('supports scanning, reading, global searching, and tracing across multiple local directories', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-local-multidir-'))
+    tmpDirs.push(root)
+    const dirA = path.join(root, 'order', 'logs')
+    const dirB = path.join(root, 'payment', 'logs')
+    const dirC = path.join(root, 'nginx')
+    fs.mkdirSync(path.join(dirA, 'service'), { recursive: true })
+    fs.mkdirSync(dirB, { recursive: true })
+    fs.mkdirSync(dirC, { recursive: true })
+
+    const today = ymdOffset(0)
+    const traceId = 'tr-multi-99887766'
+    fs.writeFileSync(
+      path.join(dirA, 'service', `${today}.log`),
+      `${today} 10:00:01.000 [INFO] [${traceId}] order created\n`,
+      'utf8'
+    )
+    fs.writeFileSync(
+      path.join(dirB, `${today}.log`),
+      `${today} 10:00:02.000 [ERRO] [${traceId}] payment failed: multi_root_needle\n`,
+      'utf8'
+    )
+    fs.writeFileSync(
+      path.join(dirC, `access-${today}.log`),
+      `${today} 10:00:03.000 [HTTP] POST /pay 500 multi_root_needle\n`,
+      'utf8'
+    )
+
+    const source = new LocalLogSource([dirA, dirB, dirC])
+    try {
+      const groups = await source.listFiles()
+      const allFiles = groups.flatMap((g) => g.files)
+      expect(allFiles.map((f) => f.relativePath).sort()).toEqual([
+        `nginx/access-${today}.log`,
+        `order·logs/service/${today}.log`,
+        `payment·logs/${today}.log`
+      ])
+
+      const chunkA = await source.readChunk({
+        file: `order·logs/service/${today}.log`,
+        fromEnd: true
+      })
+      expect(chunkA.entries[0].message).toContain('order created')
+
+      const gsAll = await source.globalSearch(
+        { searchId: 'md-1', query: 'multi_root_needle', days: 7 },
+        groups,
+        { shouldAbort: () => false, isUserCancelled: () => false }
+      )
+      expect(gsAll.totalHits).toBe(2)
+
+      const gsFiltered = await source.globalSearch(
+        { searchId: 'md-2', query: 'multi_root_needle', days: 7, directory: 'nginx' },
+        groups,
+        { shouldAbort: () => false, isUserCancelled: () => false }
+      )
+      expect(gsFiltered.totalHits).toBe(1)
+      expect(gsFiltered.fileSummaries[0].file).toBe(`nginx/access-${today}.log`)
+
+      const traceRes = await source.traceSearch({
+        traceId,
+        files: allFiles.map((f) => f.relativePath)
+      })
+      expect(traceRes.entries).toHaveLength(2)
+      expect(traceRes.entries.map((e) => e.sourceFile).sort()).toEqual([
+        `order·logs/service/${today}.log`,
+        `payment·logs/${today}.log`
+      ])
+    } finally {
+      source.close()
+    }
+
+    // Strict validation: missing directory or non-directory file in multi-dir mode fails clearly
+    const missingDir = path.join(root, 'missing-service-logs')
+    const badMissing = new LocalLogSource([dirA, missingDir])
+    await expect(badMissing.listFiles()).rejects.toThrow(missingDir)
+
+    const filePath = path.join(dirB, `${today}.log`)
+    const badFile = new LocalLogSource([dirA, filePath])
+    await expect(badFile.listFiles()).rejects.toThrow(filePath)
+  })
+
+  it('isolates date-bearing mount labels from date grouping and collapses equivalent dirs in SessionManager', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-local-date-label-'))
+    tmpDirs.push(root)
+    const datedMount = path.join(root, 'release-2025-01-01', 'logs')
+    const plainMount = path.join(root, 'release-2025-02-01', 'logs')
+    fs.mkdirSync(path.join(datedMount, '2026-11-26'), { recursive: true })
+    fs.mkdirSync(plainMount, { recursive: true })
+
+    const today = ymdOffset(0)
+    fs.writeFileSync(path.join(datedMount, `app-${today}.log`), `${today} 09:00:00 [INFO] dated\n`, 'utf8')
+    fs.writeFileSync(path.join(datedMount, 'app.log'), `${today} 09:01:00 [INFO] mtime-based\n`, 'utf8')
+    fs.writeFileSync(path.join(datedMount, '2026-11-26', 'sub.log'), '2026-11-26 09:00:00 [INFO] inner-date\n', 'utf8')
+    fs.writeFileSync(path.join(plainMount, `${today}.log`), `${today} 09:02:00 [INFO] plain\n`, 'utf8')
+
+    const source = new LocalLogSource([datedMount, plainMount])
+    try {
+      const groups = await source.listFiles()
+      const byRel = new Map(groups.flatMap((g) => g.files).map((f) => [f.relativePath, f.date]))
+      expect(byRel.get(`release-2025-01-01·logs/app-${today}.log`)).toBe(today)
+      expect(byRel.get('release-2025-01-01·logs/app.log')).toBe(today)
+      expect(byRel.get('release-2025-01-01·logs/2026-11-26/sub.log')).toBe('2026-11-26')
+    } finally {
+      source.close()
+    }
+
+    const smDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-sm-dedupe-'))
+    tmpDirs.push(smDir)
+    const sm = new SessionManager(
+      new KnownHostsStore(path.join(smDir, 'kh.json')),
+      new ProfileStore(path.join(smDir, 'profiles.json'), {
+        isEncryptionAvailable: () => true,
+        encryptString: (s) => Buffer.from(s, 'utf8'),
+        decryptString: (b) => b.toString('utf8')
+      })
+    )
+    try {
+      const dupInput = {
+        mode: 'local' as const,
+        host: '',
+        port: 22,
+        username: '',
+        logDirs: [plainMount, `${plainMount}${path.sep}`]
+      }
+      const tested = await sm.testConnection(dupInput)
+      expect(tested.ok).toBe(true)
+      expect(tested.message).not.toMatch(/2 个目录|All 2 directories/)
+
+      const status = await sm.connect(dupInput)
+      expect(status.logDirs).toEqual([path.resolve(plainMount)])
+    } finally {
+      sm.disconnect()
     }
   })
 })

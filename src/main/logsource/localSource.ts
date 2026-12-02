@@ -37,7 +37,11 @@ import {
   parseRawText,
   type NumberedLine
 } from '../parser/logParser'
-import { resolveSafeLocalPath } from '../ssh/shell'
+import {
+  buildMountedRoots,
+  resolveMountedLocalPath,
+  type MountedRoot
+} from '../ssh/shell'
 import {
   assertTailNotGzip,
   assertTimeJumpNotGzip,
@@ -348,52 +352,95 @@ async function assertReadableTextOrGzipFile(fullPath: string): Promise<void> {
 }
 
 export class LocalLogSource implements LogSource {
-  private readonly rawPath: string
-  private baseDir: string
+  private readonly rawPaths: string[]
+  private roots: MountedRoot[]
   private singleFileName: string | null = null
   private readonly activeTails = new Set<TailHandle>()
 
-  constructor(logDir: string) {
-    this.rawPath = path.resolve(logDir)
-    this.baseDir = this.rawPath
-    try {
-      const stat = fs.statSync(this.rawPath)
-      if (stat.isFile()) {
-        this.baseDir = path.dirname(this.rawPath)
-        this.singleFileName = path.basename(this.rawPath)
+  constructor(logDirs: string | readonly string[]) {
+    this.roots = buildMountedRoots(logDirs, 'local')
+    this.rawPaths = this.roots.map((r) => r.baseDir)
+    if (this.roots.length === 1) {
+      try {
+        const stat = fs.statSync(this.rawPaths[0])
+        if (stat.isFile()) {
+          this.roots = [{ label: '', baseDir: path.dirname(this.rawPaths[0]) }]
+          this.singleFileName = path.basename(this.rawPaths[0])
+        }
+      } catch {
+        // Deferred validation in testConnection / listFiles
       }
-    } catch {
-      // Deferred validation in testConnection / listFiles
     }
   }
 
-  private async inspectTarget(): Promise<fs.Stats> {
-    const stat = await fs.promises.stat(this.rawPath).catch(() => null)
-    if (!stat) {
+  private async inspectTargets(): Promise<fs.Stats | null> {
+    if (this.rawPaths.length === 1) {
+      const rawPath = this.rawPaths[0]
+      const stat = await fs.promises.stat(rawPath).catch(() => null)
+      if (!stat) {
+        throw new Error(
+          pickLocaleText(
+            `本地日志目录不存在：${rawPath}`,
+            `Local log directory does not exist: ${rawPath}`
+          )
+        )
+      }
+      if (stat.isFile()) {
+        await assertReadableTextOrGzipFile(rawPath)
+        this.roots = [{ label: '', baseDir: path.dirname(rawPath) }]
+        this.singleFileName = path.basename(rawPath)
+        return stat
+      }
+      if (stat.isDirectory()) {
+        await fs.promises.access(rawPath, fs.constants.R_OK).catch(() => {
+          throw new Error(
+            pickLocaleText(
+              `无权限读取本地日志目录：${rawPath}`,
+              `Permission denied reading local log directory: ${rawPath}`
+            )
+          )
+        })
+        this.roots = [{ label: '', baseDir: rawPath }]
+        this.singleFileName = null
+        return stat
+      }
       throw new Error(
         pickLocaleText(
-          `本地日志目录不存在：${this.rawPath}`,
-          `Local log directory does not exist: ${this.rawPath}`
+          `不支持的本地路径类型：${rawPath}`,
+          `Unsupported local path type: ${rawPath}`
         )
       )
     }
-    if (stat.isFile()) {
-      await assertReadableTextOrGzipFile(this.rawPath)
-      this.baseDir = path.dirname(this.rawPath)
-      this.singleFileName = path.basename(this.rawPath)
-      return stat
+
+    this.singleFileName = null
+    for (const root of this.roots) {
+      const stat = await fs.promises.stat(root.baseDir).catch(() => null)
+      if (!stat) {
+        throw new Error(
+          pickLocaleText(
+            `本地日志目录不存在：${root.baseDir}`,
+            `Local log directory does not exist: ${root.baseDir}`
+          )
+        )
+      }
+      if (!stat.isDirectory()) {
+        throw new Error(
+          pickLocaleText(
+            `多目录模式下仅支持文件夹路径：${root.baseDir}`,
+            `Only directory paths are supported in multi-directory mode: ${root.baseDir}`
+          )
+        )
+      }
+      await fs.promises.access(root.baseDir, fs.constants.R_OK).catch(() => {
+        throw new Error(
+          pickLocaleText(
+            `无权限读取本地日志目录：${root.baseDir}`,
+            `Permission denied reading local log directory: ${root.baseDir}`
+          )
+        )
+      })
     }
-    if (stat.isDirectory()) {
-      this.baseDir = this.rawPath
-      this.singleFileName = null
-      return stat
-    }
-    throw new Error(
-      pickLocaleText(
-        `不支持的本地路径类型：${this.rawPath}`,
-        `Unsupported local path type: ${this.rawPath}`
-      )
-    )
+    return null
   }
 
   private resolveSafeFilePath(file: string): string {
@@ -406,9 +453,9 @@ export class LocalLogSource implements LogSource {
           )
         )
       }
-      return this.rawPath
+      return this.rawPaths[0]
     }
-    return resolveSafeLocalPath(this.baseDir, file)
+    return resolveMountedLocalPath(this.roots, file).localPath
   }
 
   async testConnection(): Promise<{ fileCount: number; fingerprint?: string; groups?: DateGroup[] }> {
@@ -417,15 +464,15 @@ export class LocalLogSource implements LogSource {
   }
 
   async listFiles(): Promise<DateGroup[]> {
-    const stat = await this.inspectTarget()
-    if (this.singleFileName !== null) {
+    const singleStat = await this.inspectTargets()
+    if (this.singleFileName !== null && singleStat) {
       return groupFilesByDate([
-        { relativePath: this.singleFileName, size: stat.size, mtimeMs: stat.mtimeMs }
+        { relativePath: this.singleFileName, size: singleStat.size, mtimeMs: singleStat.mtimeMs }
       ])
     }
 
-    const candidatePaths: string[] = []
-    const walk = async (dir: string, depth: number): Promise<void> => {
+    const candidates: Array<{ root: MountedRoot; fullPath: string }> = []
+    const walk = async (root: MountedRoot, dir: string, depth: number): Promise<void> => {
       let entries: fs.Dirent[]
       try {
         entries = await fs.promises.readdir(dir, { withFileTypes: true })
@@ -439,23 +486,25 @@ export class LocalLogSource implements LogSource {
         if (entry.isDirectory()) {
           if (depth < 2) subDirs.push(fullPath)
         } else if (entry.isFile() && isSupportedLogName(entry.name)) {
-          candidatePaths.push(fullPath)
+          candidates.push({ root, fullPath })
         }
       }
       if (subDirs.length > 0) {
-        await Promise.all(subDirs.map((sub) => walk(sub, depth + 1)))
+        await Promise.all(subDirs.map((sub) => walk(root, sub, depth + 1)))
       }
     }
 
-    await walk(this.baseDir, 0)
+    await Promise.all(this.roots.map((root) => walk(root, root.baseDir, 0)))
 
     const rawFiles: RawFileEntry[] = []
     await Promise.all(
-      candidatePaths.map(async (fullPath) => {
+      candidates.map(async ({ root, fullPath }) => {
         try {
           const st = await fs.promises.stat(fullPath)
+          const rel = path.relative(root.baseDir, fullPath).split(path.sep).join('/')
           rawFiles.push({
-            relativePath: path.relative(this.baseDir, fullPath).split(path.sep).join('/'),
+            relativePath: root.label ? `${root.label}/${rel}` : rel,
+            ...(root.label ? { innerRelativePath: rel } : {}),
             size: st.size,
             mtimeMs: st.mtimeMs
           })

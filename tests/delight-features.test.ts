@@ -250,7 +250,7 @@ describe('#3 Single-file temporary LocalLogSource & SessionManager', () => {
       host: '',
       port: 22,
       username: '',
-      logDir: file
+      logDirs: [file]
     })
     expect(status.connected).toBe(true)
     expect(status.temporary).toBe(true)

@@ -187,7 +187,7 @@ describe('Local Read-Only MCP Server (Stage 2)', () => {
       host: '',
       port: 22,
       username: '',
-      logDir,
+      logDirs: [logDir],
       localProjectDir: repoDir
     })
 
@@ -253,7 +253,13 @@ describe('Local Read-Only MCP Server (Stage 2)', () => {
     }
 
     const stJson = JSON.parse((await callTool('viewlog_get_status')).content[0].text)
-    expect(stJson).toMatchObject({ connected: true, label: 'local-e2e', hasLocalProjectDir: true })
+    expect(stJson).toMatchObject({
+      connected: true,
+      label: 'local-e2e',
+      logDir: logDir,
+      logDirs: [logDir],
+      hasLocalProjectDir: true
+    })
     expect('password' in stJson).toBe(false)
 
     const filesJson = JSON.parse((await callTool('viewlog_list_files', { days: 7 })).content[0].text)
@@ -359,7 +365,7 @@ describe('Local Read-Only MCP Server (Stage 2)', () => {
         port: sshPort,
         username: 'ops',
         password: 'pw',
-        logDir
+        logDirs: [logDir]
       })
 
       const state = await mcp.updateConfig({ enabled: true, allowWakeIdleSession: false })
@@ -407,7 +413,7 @@ describe('Local Read-Only MCP Server (Stage 2)', () => {
     fs.writeFileSync(path.join(logDir, '2026-11-27-big.log'), `${bigLines.join('\n')}\n`, 'utf8')
 
     const { sessionManager, mcp } = createMcpHarness({ bindPortOverride: 0 })
-    await sessionManager.connect({ mode: 'local', host: '', port: 22, username: '', logDir })
+    await sessionManager.connect({ mode: 'local', host: '', port: 22, username: '', logDirs: [logDir] })
 
     const st = await mcp.updateConfig({ enabled: true, maxOutputChars: 8000 })
     const port = Number(new URL(st.endpoint).port)

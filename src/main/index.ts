@@ -413,16 +413,20 @@ if (!gotSingleInstanceLock) {
       })
     }
 
-    // Optional auto-connect to a local directory (useful for offline inspection or automated smoke tests)
+    // Optional auto-connect to one or more local directories (separated by path.delimiter)
     const localDir = process.env['VIEWLOG_LOCAL_DIR']
     if (localDir) {
       try {
+        const dirs = localDir
+          .split(path.delimiter)
+          .map((d) => d.trim())
+          .filter(Boolean)
         await sessionManager.connect({
           mode: 'local',
           host: '',
           port: 22,
           username: '',
-          logDir: localDir
+          logDirs: dirs.length > 0 ? dirs : [localDir]
         })
       } catch (err) {
         console.error('Failed to auto-connect VIEWLOG_LOCAL_DIR:', err)

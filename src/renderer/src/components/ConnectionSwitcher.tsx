@@ -14,6 +14,7 @@ import {
   X
 } from '@phosphor-icons/react'
 import {
+  formatLogDirsSummary,
   matchesProfileQuery,
   profileNeedsPasswordPrompt,
   type ConnectionStatus,
@@ -124,12 +125,13 @@ export function ConnectionSwitcher({
       ? 'var(--vl-warn)'
       : 'var(--vl-ctx)'
 
+  const dirTooltipText = status.logDirs?.join('\n') ?? ''
   const pillTooltip = status.connected
     ? isIdleDisconnected
       ? t('switcher.idleTooltip', { label: status.label ?? '' })
       : status.mode === 'ssh'
-        ? `${status.username}@${status.host}:${status.port} · ${status.logDir}${t('titlebar.switchConnection')}`
-        : `${status.logDir}${t('titlebar.switchConnection')}`
+        ? `${status.username}@${status.host}:${status.port} · ${formatLogDirsSummary(status.logDirs)}${t('titlebar.switchConnection')}${status.logDirs && status.logDirs.length > 1 ? `\n${dirTooltipText}` : ''}`
+        : `${formatLogDirsSummary(status.logDirs)}${t('titlebar.switchConnection')}${status.logDirs && status.logDirs.length > 1 ? `\n${dirTooltipText}` : ''}`
     : t('titlebar.connectHint')
 
   return (
@@ -283,8 +285,9 @@ export function ConnectionSwitcher({
                 const isSwitchingThis = switchingProfileId === p.id
                 const needsPassword = profileNeedsPasswordPrompt(p)
                 const isHighlighted = idx === highlightedIdx
+                const dirSummary = formatLogDirsSummary(p.logDirs)
                 const subtitle =
-                  p.mode === 'ssh' ? `${p.username}@${p.host} · ${p.logDir}` : p.logDir
+                  p.mode === 'ssh' ? `${p.username}@${p.host} · ${dirSummary}` : dirSummary
 
                 return (
                   <div

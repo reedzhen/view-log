@@ -12,6 +12,7 @@ import { SessionManager } from '../src/main/sessionManager'
 import { HostKeyMismatchError, KnownHostsStore } from '../src/main/ssh/knownHosts'
 import { RemoteExecTimeoutError, SSHConnection } from '../src/main/ssh/sshManager'
 import type { ConnectionStatus, LogEntry, TailEvent } from '../src/shared/types'
+import { formatLocalYmd } from '../src/shared/utils'
 
 interface TestSSHServerHandle {
   port: number
@@ -690,7 +691,7 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
       port: srv.port,
       username: 'ops',
       password: 'pw',
-      logDir
+      logDirs: [logDir]
     })
 
     // Start live tail and verify default disconnectDuringTail=true stops Tail & disconnects SSH
@@ -735,7 +736,7 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
       host: '',
       port: 22,
       username: '',
-      logDir
+      logDirs: [logDir]
     })
     await new Promise((r) => setTimeout(r, 550))
     expect(manager.getStatus().connected).toBe(true)
@@ -1413,6 +1414,194 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
       ).rejects.toThrow(/越界|非法|超出|escape/i)
     } finally {
       source.close()
+    }
+  })
+
+  it('supports multi-directory SSH scanning, cross-root global search prefilter, trace, tail, and strict errors', async () => {
+    const srv = await startEmbeddedSSHServer({
+      username: 'ops',
+      password: 'pw',
+      authMode: 'password'
+    })
+    cleanups.push(srv.close)
+
+    const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-ssh-multidir-'))
+    cleanups.push(() => fs.rmSync(sandbox, { recursive: true, force: true }))
+    const dirA = path.join(sandbox, 'order', 'logs')
+    const dirB = path.join(sandbox, 'payment', 'logs')
+    const dirC = path.join(sandbox, 'nginx')
+    const outsideSecret = path.join(sandbox, 'secret.txt')
+    fs.mkdirSync(path.join(dirA, 'service'), { recursive: true })
+    fs.mkdirSync(dirB, { recursive: true })
+    fs.mkdirSync(dirC, { recursive: true })
+    fs.writeFileSync(outsideSecret, 'TOP_SECRET_OUTSIDE\n', 'utf8')
+
+    const today = formatLocalYmd(new Date())
+    const traceId = 'tr-ssh-multi-12345'
+    fs.writeFileSync(
+      path.join(dirA, 'service', `${today}.log`),
+      `${today} 11:00:01.000 [INFO] [${traceId}] ssh order accepted\n`,
+      'utf8'
+    )
+    fs.writeFileSync(
+      path.join(dirB, `${today}.log`),
+      `${today} 11:00:02.000 [ERRO] [${traceId}] ssh payment timeout: cross_root_hit\n`,
+      'utf8'
+    )
+    fs.writeFileSync(
+      path.join(dirC, `access-${today}.log`),
+      `${today} 11:00:03.000 [HTTP] POST /checkout 502 cross_root_hit\n`,
+      'utf8'
+    )
+    fs.symlinkSync(outsideSecret, path.join(dirA, `escape-${today}.log`))
+
+    const khDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-ssh-multi-kh-'))
+    cleanups.push(() => fs.rmSync(khDir, { recursive: true, force: true }))
+    const knownHosts = new KnownHostsStore(path.join(khDir, 'known_hosts.json'))
+    const conn = new SSHConnection(
+      { host: '127.0.0.1', port: srv.port, username: 'ops', password: 'pw' },
+      knownHosts
+    )
+    const source = new SSHLogSource(conn, [dirA, dirB, dirC])
+
+    try {
+      const testRes = await source.testConnection()
+      expect(testRes.fileCount).toBe(3)
+      const groups = testRes.groups ?? []
+      const allFiles = groups.flatMap((g) => g.files)
+      expect(allFiles.map((f) => f.relativePath).sort()).toEqual([
+        `nginx/access-${today}.log`,
+        `order·logs/service/${today}.log`,
+        `payment·logs/${today}.log`
+      ])
+
+      const chunk = await source.readChunk({
+        file: `order·logs/service/${today}.log`,
+        fromEnd: true
+      })
+      expect(chunk.entries[0].message).toContain('ssh order accepted')
+
+      // Global search batches files from multiple remote baseDirs and runs per-root prefilter safely
+      const gsRes = await source.globalSearch(
+        { searchId: 'ssh-md-1', query: 'cross_root_hit', days: 7 },
+        groups,
+        { shouldAbort: () => false, isUserCancelled: () => false }
+      )
+      expect(gsRes.totalHits).toBe(2)
+      expect(gsRes.fileSummaries.map((f) => f.file).sort()).toEqual([
+        `nginx/access-${today}.log`,
+        `payment·logs/${today}.log`
+      ])
+
+      const traceRes = await source.traceSearch({
+        traceId,
+        files: allFiles.map((f) => f.relativePath)
+      })
+      expect(traceRes.entries).toHaveLength(2)
+
+      // Exercise readContext, jumpToTime, and startTail on a mounted virtual path
+      const ctxRes = await source.readContext({
+        file: `order·logs/service/${today}.log`,
+        line: 1,
+        before: 5,
+        after: 5
+      })
+      expect(ctxRes.entries[0].message).toContain('ssh order accepted')
+
+      const jumpRes = await source.jumpToTime({
+        file: `order·logs/service/${today}.log`,
+        targetSeconds: 11 * 3600 + 1
+      })
+      expect(jumpRes.status).toBe('matched')
+
+      const tailEntries: LogEntry[] = []
+      const tailHandle = await source.startTail(`order·logs/service/${today}.log`, 10, {
+        onEntries: (items) => tailEntries.push(...items),
+        onError: () => {},
+        onClose: () => {}
+      })
+      try {
+        await new Promise((r) => setTimeout(r, 200))
+        fs.appendFileSync(
+          path.join(dirA, 'service', `${today}.log`),
+          `${today} 11:00:09.000 [INFO] ssh multi-root live line\n`,
+          'utf8'
+        )
+        const deadline = Date.now() + 3000
+        while (
+          Date.now() < deadline &&
+          !tailEntries.some((e) => e.message.includes('ssh multi-root live line'))
+        ) {
+          await new Promise((r) => setTimeout(r, 80))
+        }
+        expect(tailEntries.some((e) => e.message.includes('ssh multi-root live line'))).toBe(true)
+      } finally {
+        tailHandle.stop()
+      }
+
+      // Partial root failure isolation during cross-root prefilter: chmod 000 on dirB must NOT drop dirC hits
+      fs.chmodSync(dirB, 0o000)
+      try {
+        const partialGs = await source.globalSearch(
+          { searchId: 'ssh-md-partial', query: 'cross_root_hit', days: 7 },
+          groups,
+          { shouldAbort: () => false, isUserCancelled: () => false }
+        )
+        expect(partialGs.totalHits).toBe(1)
+        expect(partialGs.fileSummaries.map((f) => f.file)).toEqual([`nginx/access-${today}.log`])
+        expect(partialGs.skippedFiles).toBe(1)
+      } finally {
+        fs.chmodSync(dirB, 0o755)
+      }
+
+      // Symlink escape inside dirA must still be blocked
+      await expect(
+        source.readChunk({ file: `order·logs/escape-${today}.log`, fromEnd: true })
+      ).rejects.toThrow(/软链|symlink/i)
+    } finally {
+      source.close()
+    }
+
+    // Equivalent trailing-slash remote paths collapse to 1 mounted root in SessionManager
+    const smDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-ssh-sm-dedupe-'))
+    cleanups.push(() => fs.rmSync(smDir, { recursive: true, force: true }))
+    const sm = new SessionManager(
+      knownHosts,
+      new ProfileStore(path.join(smDir, 'profiles.json'), {
+        isEncryptionAvailable: () => true,
+        encryptString: (s) => Buffer.from(s, 'utf8'),
+        decryptString: (b) => b.toString('utf8')
+      })
+    )
+    try {
+      const dupSshInput = {
+        mode: 'ssh' as const,
+        host: '127.0.0.1',
+        port: srv.port,
+        username: 'ops',
+        password: 'pw',
+        logDirs: [dirA, `${dirA}/`]
+      }
+      const tested = await sm.testConnection(dupSshInput)
+      expect(tested.ok).toBe(true)
+      expect(tested.message).not.toMatch(/2 个目录|All 2 directories/)
+      const st = await sm.connect(dupSshInput)
+      expect(st.logDirs).toEqual([dirA])
+    } finally {
+      sm.disconnect()
+    }
+
+    // Strict check: missing 2nd remote directory reports exact missing path
+    const missingDir = path.join(sandbox, 'nonexistent-remote-dir')
+    const conn2 = new SSHConnection(
+      { host: '127.0.0.1', port: srv.port, username: 'ops', password: 'pw' },
+      knownHosts
+    )
+    const badSource = new SSHLogSource(conn2, [dirA, missingDir])
+    try {
+      await expect(badSource.testConnection()).rejects.toThrow(missingDir)
+    } finally {
+      badSource.close()
     }
   })
 })

@@ -1,14 +1,25 @@
-import type {
-  AuthType,
-  ConnectInput,
-  ConnectionMode,
-  IdeType,
-  ProfileSaveInput,
-  ServerProfile,
-  SshConfigHostEntry
+import {
+  normalizeLogDirsInput,
+  type AuthType,
+  type ConnectInput,
+  type ConnectionMode,
+  type IdeType,
+  type ProfileSaveInput,
+  type ServerProfile,
+  type SshConfigHostEntry
 } from '../../../../shared/types'
-import type { MessageKey } from '../../i18n'
-import type { JumpHostFields } from './JumpHostSection'
+import type { MessageKey } from '../../i18n/zh-CN'
+
+export interface JumpHostFields {
+  jumpEnabled: boolean
+  jumpHost: string
+  jumpPort: string
+  jumpUsername: string
+  jumpAuthType: AuthType
+  jumpPrivateKeyPath: string
+  jumpPassword: string
+  jumpHasSavedPassword: boolean
+}
 
 export const FORM_INPUT_CLASS =
   'h-[34px] w-full rounded-lg border border-[var(--vl-border)] bg-[var(--vl-elevated)] px-3 text-xs text-[var(--vl-text)] shadow-[var(--vl-elevated-shadow)] placeholder:text-[var(--vl-text-dim)] transition focus:border-[var(--vl-accent)] focus:shadow-[0_0_0_3px_var(--vl-focus-ring)] focus:outline-none'
@@ -26,7 +37,7 @@ export interface FormState extends JumpHostFields {
   authType: AuthType
   privateKeyPath: string
   password: string
-  logDir: string
+  logDirs: string[]
   localProjectDir: string
   preferredIde: IdeType
   customIdeUrl: string
@@ -34,7 +45,7 @@ export interface FormState extends JumpHostFields {
   hasSavedPassword: boolean
 }
 
-export type RequiredField = 'name' | 'host' | 'username' | 'password' | 'privateKeyPath' | 'logDir'
+export type RequiredField = 'name' | 'host' | 'username' | 'password' | 'privateKeyPath'
 
 export const EMPTY_FORM: FormState = {
   name: '',
@@ -53,7 +64,7 @@ export const EMPTY_FORM: FormState = {
   jumpPrivateKeyPath: '~/.ssh/id_ed25519',
   jumpPassword: '',
   jumpHasSavedPassword: false,
-  logDir: '',
+  logDirs: [''],
   localProjectDir: '',
   preferredIde: 'cursor',
   customIdeUrl: '',
@@ -80,7 +91,7 @@ export function profileToFormState(p: ServerProfile): FormState {
     jumpPrivateKeyPath: p.jumpHost?.privateKeyPath ?? '~/.ssh/id_ed25519',
     jumpPassword: '',
     jumpHasSavedPassword: Boolean(p.jumpHost?.hasSavedPassword),
-    logDir: p.logDir,
+    logDirs: p.logDirs.length > 0 ? [...p.logDirs] : [''],
     localProjectDir: p.localProjectDir ?? '',
     preferredIde: p.preferredIde ?? 'cursor',
     customIdeUrl: p.customIdeUrl ?? '',
@@ -148,7 +159,7 @@ export function buildConnectInputFromForm(
       form,
       saved ? !form.jumpPassword && Boolean(saved.jumpHost?.hasSavedPassword) : undefined
     ),
-    logDir: form.logDir.trim(),
+    logDirs: normalizeLogDirsInput(form.logDirs),
     localProjectDir: form.localProjectDir.trim() || undefined,
     preferredIde: form.preferredIde,
     customIdeUrl: form.preferredIde === 'custom' ? form.customIdeUrl.trim() || undefined : undefined,
@@ -176,7 +187,7 @@ export function buildSaveProfileInputFromForm(form: FormState): ProfileSaveInput
     privateKeyPath: base.privateKeyPath,
     password: base.password,
     jumpHost: base.jumpHost,
-    logDir: base.logDir,
+    logDirs: base.logDirs,
     localProjectDir: base.localProjectDir,
     preferredIde: base.preferredIde,
     customIdeUrl: base.customIdeUrl,
@@ -191,10 +202,12 @@ export function validateConnectionForm(
 ): {
   valid: boolean
   invalidFields: Partial<Record<RequiredField, boolean>>
+  invalidLogDirIndices: number[]
   firstError: string | null
   openJumpSection: boolean
 } {
   const invalidFields: Partial<Record<RequiredField, boolean>> = {}
+  const invalidLogDirIndices: number[] = []
   let firstError: string | null = null
   let openJumpSection = false
 
@@ -206,6 +219,9 @@ export function validateConnectionForm(
   if (action !== 'test' && !form.name.trim()) {
     mark('name', t('conn.nameRequired'))
   }
+  const trimmedEntries = form.logDirs.map((dir, idx) => ({ dir: dir.trim(), idx }))
+  const nonEmptyEntries = trimmedEntries.filter((item) => item.dir.length > 0)
+
   if (form.mode === 'ssh') {
     if (!form.host.trim()) mark('host', t('conn.hostRequired'))
     if (!form.username.trim()) mark('username', t('conn.usernameRequired'))
@@ -216,9 +232,17 @@ export function validateConnectionForm(
         mark('privateKeyPath', t('conn.privateKeyRequired'))
       }
     }
-    const trimmedDir = form.logDir.trim()
-    if (!trimmedDir) mark('logDir', t('conn.logDirRequiredSsh'))
-    else if (!trimmedDir.startsWith('/')) mark('logDir', t('conn.logDirAbsoluteSsh'))
+    if (nonEmptyEntries.length === 0) {
+      if (!firstError) firstError = t('conn.logDirRequiredSsh')
+      invalidLogDirIndices.push(0)
+    } else {
+      for (const item of nonEmptyEntries) {
+        if (!item.dir.startsWith('/')) {
+          if (!firstError) firstError = t('conn.logDirAbsoluteSsh')
+          invalidLogDirIndices.push(item.idx)
+        }
+      }
+    }
 
     if (action !== 'save' && form.jumpEnabled) {
       if (!form.jumpHost.trim()) {
@@ -239,13 +263,15 @@ export function validateConnectionForm(
         openJumpSection = true
       }
     }
-  } else if (!form.logDir.trim()) {
-    mark('logDir', t('conn.logDirRequiredLocal'))
+  } else if (nonEmptyEntries.length === 0) {
+    if (!firstError) firstError = t('conn.logDirRequiredLocal')
+    invalidLogDirIndices.push(0)
   }
 
   return {
     valid: firstError === null,
     invalidFields,
+    invalidLogDirIndices,
     firstError,
     openJumpSection
   }

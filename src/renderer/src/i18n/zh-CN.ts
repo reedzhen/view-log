@@ -488,6 +488,8 @@ export const zhCN = {
   'conn.jumpAuthPassword': '密码',
   'conn.jumpPasswordPlaceholder': '跳板机密码',
   'conn.logDirLabel': '日志目录',
+  'conn.addLogDir': '添加目录',
+  'conn.removeLogDir': '移除目录',
   'conn.ideSectionTitle': '本地源码跳转 IDE（可选）',
   'conn.localProjectPlaceholder': '本地项目目录，用于点击堆栈直接打开文件',
   'conn.targetIdeHint': '目标 IDE（点「保存」即时生效，无需重连）',

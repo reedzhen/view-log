@@ -673,26 +673,29 @@ export default function App(): React.JSX.Element {
     ]
   )
 
-  const handleOpenDroppedPath = useCallback(
-    async (filePath: string): Promise<void> => {
-      const cleanPath = filePath.trim()
-      if (!cleanPath) {
+  const handleOpenDroppedPaths = useCallback(
+    async (rawPaths: string[]): Promise<void> => {
+      const cleanPaths = Array.from(new Set(rawPaths.map((p) => p.trim()).filter(Boolean)))
+      if (cleanPaths.length === 0) {
         showToast('error', t('app.dropPathFailed'))
         return
       }
-      const baseName = cleanPath.split(/[/\\]/).filter(Boolean).pop() || cleanPath
+      const firstPath = cleanPaths[0]
+      const baseName = firstPath.split(/[/\\]/).filter(Boolean).pop() || firstPath
+      const displayName =
+        cleanPaths.length > 1 ? `${baseName} (+${cleanPaths.length - 1})` : baseName
       try {
         const nextStatus = await window.viewLog.connect({
           mode: 'local',
           temporary: true,
-          profileName: t('app.tempSessionLabel', { name: baseName }),
+          profileName: t('app.tempSessionLabel', { name: displayName }),
           host: '',
           port: 22,
           username: '',
-          logDir: cleanPath
+          logDirs: cleanPaths
         })
         await finalizeConnection(nextStatus, false)
-        showToast('info', t('app.droppedOpenedToast', { name: baseName }))
+        showToast('info', t('app.droppedOpenedToast', { name: displayName }))
       } catch (err) {
         if (!isCancelledIpcError(err)) showToast('error', cleanIpcError(err))
       }
@@ -725,9 +728,12 @@ export default function App(): React.JSX.Element {
       e.preventDefault()
       dragDepthRef.current = 0
       setDragOverlayActive(false)
-      const file = e.dataTransfer?.files?.[0]
-      if (!file) return
-      void handleOpenDroppedPath(window.viewLog.getPathForDroppedFile?.(file) || '')
+      const droppedFiles = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : []
+      if (droppedFiles.length === 0) return
+      const paths = droppedFiles
+        .map((f) => window.viewLog.getPathForDroppedFile?.(f) || '')
+        .filter(Boolean)
+      void handleOpenDroppedPaths(paths)
     }
     const resetDrag = (): void => {
       dragDepthRef.current = 0
@@ -748,7 +754,7 @@ export default function App(): React.JSX.Element {
       window.removeEventListener('blur', resetDrag)
       window.removeEventListener('dragend', resetDrag)
     }
-  }, [handleOpenDroppedPath])
+  }, [handleOpenDroppedPaths])
 
   const handleToggleTailMode = useCallback(async (): Promise<void> => {
     if (!selectedFile) return

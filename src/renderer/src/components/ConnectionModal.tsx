@@ -5,12 +5,14 @@ import {
   Eye,
   EyeSlash,
   Key,
+  Plus,
   ShieldWarning,
   WarningCircle,
   X
 } from '@phosphor-icons/react'
 import {
   isCancelledIpcError,
+  MAX_LOG_DIRS,
   type ConnectionMode,
   type ConnectionStatus,
   type ServerProfile,
@@ -80,6 +82,7 @@ export function ConnectionModal({
   const [testResult, setTestResult] = useState<TestConnectionResult | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [invalidFields, setInvalidFields] = useState<Partial<Record<RequiredField, boolean>>>({})
+  const [invalidLogDirIndices, setInvalidLogDirIndices] = useState<number[]>([])
   const [trustedFingerprint, setTrustedFingerprint] = useState<string | undefined>(undefined)
   const { mounted, visible } = useAnimatedPresence(open, 220)
 
@@ -92,11 +95,36 @@ export function ConnectionModal({
     clearFieldError(field)
   }
 
+  const updateLogDirAt = (idx: number, value: string): void => {
+    setForm((prev) => ({
+      ...prev,
+      logDirs: prev.logDirs.map((dir, i) => (i === idx ? value : dir))
+    }))
+    setInvalidLogDirIndices((prev) => (prev.includes(idx) ? prev.filter((i) => i !== idx) : prev))
+  }
+
+  const addLogDirRow = (): void => {
+    setForm((prev) =>
+      prev.logDirs.length >= MAX_LOG_DIRS ? prev : { ...prev, logDirs: [...prev.logDirs, ''] }
+    )
+  }
+
+  const removeLogDirRow = (idx: number): void => {
+    setForm((prev) => {
+      if (prev.logDirs.length <= 1) return prev
+      return { ...prev, logDirs: prev.logDirs.filter((_, i) => i !== idx) }
+    })
+    setInvalidLogDirIndices((prev) =>
+      prev.filter((i) => i !== idx).map((i) => (i > idx ? i - 1 : i))
+    )
+  }
+
   const resetTransientFeedback = (): void => {
     setSshConfigMenuOpen(false)
     setTestResult(null)
     setErrorMsg(null)
     setInvalidFields({})
+    setInvalidLogDirIndices([])
     setTrustedFingerprint(undefined)
   }
 
@@ -108,7 +136,7 @@ export function ConnectionModal({
   }
 
   const startNew = (mode: ConnectionMode = 'ssh'): void => {
-    setForm({ ...EMPTY_FORM, mode })
+    setForm({ ...EMPTY_FORM, logDirs: [''], mode })
     setJumpSectionOpen(false)
     setIdeSectionOpen(false)
     resetTransientFeedback()
@@ -174,6 +202,7 @@ export function ConnectionModal({
   const validateForm = (action: 'test' | 'save' | 'connect'): boolean => {
     const res = validateConnectionForm(form, action, t)
     setInvalidFields(res.invalidFields)
+    setInvalidLogDirIndices(res.invalidLogDirIndices)
     if (res.openJumpSection) setJumpSectionOpen(true)
     if (!res.valid && res.firstError) {
       setErrorMsg(res.firstError)
@@ -203,6 +232,7 @@ export function ConnectionModal({
       ...prev,
       id: saved.id,
       name: saved.name,
+      logDirs: saved.logDirs.length > 0 ? [...saved.logDirs] : [''],
       hasSavedPassword: saved.hasSavedPassword,
       jumpHasSavedPassword: Boolean(saved.jumpHost?.hasSavedPassword)
     }))
@@ -263,13 +293,17 @@ export function ConnectionModal({
     }
   }
 
-  const handlePickLocalDir = async (field: 'logDir' | 'localProjectDir'): Promise<void> => {
-    const dir = await window.viewLog.selectLocalDirectory(
-      field === 'logDir' ? t('conn.dialogSelectLogDir') : t('conn.dialogSelectProjectDir')
-    )
+  const handlePickLocalLogDir = async (idx: number): Promise<void> => {
+    const dir = await window.viewLog.selectLocalDirectory(t('conn.dialogSelectLogDir'))
     if (dir) {
-      setForm((prev) => ({ ...prev, [field]: dir }))
-      if (field === 'logDir') clearFieldError('logDir')
+      updateLogDirAt(idx, dir)
+    }
+  }
+
+  const handlePickLocalProjectDir = async (): Promise<void> => {
+    const dir = await window.viewLog.selectLocalDirectory(t('conn.dialogSelectProjectDir'))
+    if (dir) {
+      setForm((prev) => ({ ...prev, localProjectDir: dir }))
     }
   }
 
@@ -279,6 +313,75 @@ export function ConnectionModal({
       setForm((prev) => ({ ...prev, [field]: file }))
     }
   }
+
+  const isLocalMode = form.mode === 'local'
+  const logDirsField = (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <label className="block text-xs text-[var(--vl-text-muted)]">
+          {t('conn.logDirLabel')} <span style={{ color: 'var(--vl-erro)' }}>*</span>
+        </label>
+        <div className="flex items-center gap-2.5">
+          {!isLocalMode && (
+            <span className="text-[11px] text-[var(--vl-text-dim)]">{t('conn.logDirHintSsh')}</span>
+          )}
+          <button
+            type="button"
+            onClick={addLogDirRow}
+            disabled={form.logDirs.length >= MAX_LOG_DIRS}
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--vl-accent-text)] transition hover:bg-[var(--vl-accent-soft)] disabled:opacity-40"
+          >
+            <Plus size={11} weight="bold" />
+            <span>{t('conn.addLogDir')}</span>
+          </button>
+        </div>
+      </div>
+      <div className="space-y-2">
+        {form.logDirs.map((dir, idx) => (
+          <div key={idx} className="flex items-center gap-2">
+            <input
+              type="text"
+              value={dir}
+              onChange={(e) => updateLogDirAt(idx, e.target.value)}
+              placeholder={
+                isLocalMode
+                  ? isWin
+                    ? 'C:\\logs\\app'
+                    : '/path/to/logs'
+                  : idx === 0
+                    ? '/var/log/app'
+                    : '/var/log/nginx'
+              }
+              style={
+                invalidLogDirIndices.includes(idx) ? { borderColor: 'var(--vl-erro)' } : undefined
+              }
+              className={`${FORM_MONO_INPUT_CLASS} min-w-0 flex-1`}
+            />
+            {isLocalMode && (
+              <button
+                type="button"
+                onClick={() => void handlePickLocalLogDir(idx)}
+                className="h-[34px] shrink-0 rounded-lg border border-[var(--vl-border)] bg-[var(--vl-elevated)] px-3 text-xs font-medium text-[var(--vl-text-secondary)] shadow-[var(--vl-elevated-shadow)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+              >
+                {t('conn.browse')}
+              </button>
+            )}
+            {form.logDirs.length > 1 && (
+              <button
+                type="button"
+                onClick={() => removeLogDirRow(idx)}
+                title={t('conn.removeLogDir')}
+                aria-label={t('conn.removeLogDir')}
+                className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg border border-[var(--vl-border)] bg-[var(--vl-elevated)] text-[var(--vl-text-muted)] transition hover:border-[var(--vl-erro)]/50 hover:text-[var(--vl-erro)]"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
 
   return (
     <div
@@ -546,24 +649,7 @@ export function ConnectionModal({
                   </span>
                 </label>
 
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="block text-xs text-[var(--vl-text-muted)]">
-                      {t('conn.logDirLabel')} <span style={{ color: 'var(--vl-erro)' }}>*</span>
-                    </label>
-                    <span className="text-[11px] text-[var(--vl-text-dim)]">
-                      {t('conn.logDirHintSsh')}
-                    </span>
-                  </div>
-                  <input
-                    type="text"
-                    value={form.logDir}
-                    onChange={(e) => updateValidatedField('logDir', e.target.value)}
-                    placeholder="/var/log/app"
-                    style={invalidFields.logDir ? { borderColor: 'var(--vl-erro)' } : undefined}
-                    className={FORM_MONO_INPUT_CLASS}
-                  />
-                </div>
+                {logDirsField}
 
                 <JumpHostSection
                   fields={form}
@@ -574,8 +660,8 @@ export function ConnectionModal({
                 />
               </>
             ) : (
-              <div className="grid grid-cols-12 gap-3">
-                <div className="col-span-5 space-y-1.5">
+              <div className="space-y-4">
+                <div className="space-y-1.5">
                   <label className="block text-xs text-[var(--vl-text-muted)]">
                     {t('conn.nameLabel')} <span style={{ color: 'var(--vl-erro)' }}>*</span>
                   </label>
@@ -588,28 +674,7 @@ export function ConnectionModal({
                     className={FORM_INPUT_CLASS}
                   />
                 </div>
-                <div className="col-span-7 space-y-1.5">
-                  <label className="block text-xs text-[var(--vl-text-muted)]">
-                    {t('conn.logDirLabel')} <span style={{ color: 'var(--vl-erro)' }}>*</span>
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={form.logDir}
-                      onChange={(e) => updateValidatedField('logDir', e.target.value)}
-                      placeholder={isWin ? 'C:\\logs\\app' : '/path/to/logs'}
-                      style={invalidFields.logDir ? { borderColor: 'var(--vl-erro)' } : undefined}
-                      className={`${FORM_MONO_INPUT_CLASS} min-w-0 flex-1`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handlePickLocalDir('logDir')}
-                      className="h-[34px] shrink-0 rounded-lg border border-[var(--vl-border)] bg-[var(--vl-elevated)] px-3 text-xs font-medium text-[var(--vl-text-secondary)] shadow-[var(--vl-elevated-shadow)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
-                    >
-                      {t('conn.browse')}
-                    </button>
-                  </div>
-                </div>
+                {logDirsField}
               </div>
             )}
 
@@ -624,7 +689,7 @@ export function ConnectionModal({
               onChangeProjectDir={(dir) => setForm((prev) => ({ ...prev, localProjectDir: dir }))}
               onChangePreferredIde={(ide) => setForm((prev) => ({ ...prev, preferredIde: ide }))}
               onChangeCustomIdeUrl={(url) => setForm((prev) => ({ ...prev, customIdeUrl: url }))}
-              onBrowseProjectDir={() => void handlePickLocalDir('localProjectDir')}
+              onBrowseProjectDir={() => void handlePickLocalProjectDir()}
             />
 
             {testResult && testResult.ok && (
