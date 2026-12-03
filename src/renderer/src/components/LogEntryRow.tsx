@@ -40,7 +40,6 @@ import { getLevelStyle } from '../utils/constants'
 import { formatBytes } from '../utils/format'
 
 export interface LogViewerContextValue {
-  syntaxHighlight: boolean
   canOpenInIde: boolean
   preferredIdeLabel: string
   pinnedFields: readonly string[]
@@ -53,7 +52,6 @@ export interface LogViewerContextValue {
 const EMPTY_PINNED_FIELDS: readonly string[] = []
 
 const DEFAULT_LOG_VIEWER_CTX: LogViewerContextValue = {
-  syntaxHighlight: true,
   canOpenInIde: false,
   preferredIdeLabel: 'IDE',
   pinnedFields: EMPTY_PINNED_FIELDS,
@@ -600,7 +598,6 @@ export const LogEntryRow = memo(function LogEntryRow({
 }: LogEntryRowProps): React.JSX.Element {
   const { t } = useI18n()
   const {
-    syntaxHighlight,
     canOpenInIde,
     preferredIdeLabel,
     pinnedFields,
@@ -884,11 +881,7 @@ export const LogEntryRow = memo(function LogEntryRow({
               )}
             </div>
           ) : (
-            <LogMessageText
-              text={entry.message}
-              regex={highlightRegex}
-              syntaxHighlight={syntaxHighlight}
-            />
+            <LogMessageText text={entry.message} regex={highlightRegex} syntaxHighlight />
           )}
         </div>
 

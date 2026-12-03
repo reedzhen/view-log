@@ -1,3 +1,4 @@
+import { getActiveLocale, pickLocaleText, type Locale } from './locale'
 import type { DateGroup } from './types'
 
 export const CANCELLED_SUPERSEDED_MSG = 'Remote command superseded by newer request'
@@ -14,6 +15,108 @@ export const MCP_TOOL_NAMES = [
   'viewlog_trace',
   'viewlog_resolve_code_location'
 ] as const
+
+export type McpPromptName =
+  | 'daily_bug_triage'
+  | 'investigate_top_errors'
+  | 'trace_request'
+  | 'release_regression_check'
+
+export interface McpPromptTextArgs {
+  date?: string
+  file?: string
+  traceId?: string
+}
+
+/**
+ * Single source of truth for ViewLog MCP scenario prompts shared by
+ * MCP `prompts/get` (main process) and the Settings copy cards (renderer).
+ */
+export function buildMcpPromptText(
+  name: McpPromptName,
+  args: McpPromptTextArgs = {},
+  locale: Locale = getActiveLocale()
+): string {
+  const date = args.date?.trim() || ''
+  const file = args.file?.trim() || ''
+  const traceId = args.traceId?.trim() || ''
+  const dateParam = date ? `date: ${JSON.stringify(date)}, ` : ''
+
+  switch (name) {
+    case 'daily_bug_triage':
+      return pickLocaleText(
+        [
+          `请使用 ViewLog MCP 对${date ? `日期 ${date}` : '今天（最新日期）'}的日志做一次每日 Bug 巡检：`,
+          `1. 先调用 viewlog_analyze_file(${dateParam}compareWithYesterday: true) 分析核心报错日志；若返回的 otherFilesInDate 中还有其他 error/service 日志，也一并做昨日对比分析。`,
+          '2. 将去重后的异常按严重程度分为 P0（阻断/5xx 激增/核心链路失败）、P1（高频业务报错/今日新增异常）、P2（低频警告/可延后观察）。',
+          '3. 每条标注：出现次数、较昨日变化或「今日新增」、影响接口/上下文、疑似本地源码路径（如有）以及建议修复动作。',
+          '4. 最后给出今天优先处理的 Top 3 待办清单。'
+        ].join('\n'),
+        [
+          `Use ViewLog MCP to run a daily bug triage on ${date ? `date ${date}` : 'today (latest date)'}:`,
+          `1. Call viewlog_analyze_file(${dateParam}compareWithYesterday: true) on the primary log; also inspect other error/service files listed in otherFilesInDate.`,
+          '2. Classify deduplicated issues into P0 (outage / 5xx spike / core path failure), P1 (high-frequency error / newly introduced today), and P2 (low-frequency warning).',
+          '3. For each item, include count, delta vs yesterday or "NEW", affected endpoint/context, mapped local source path (if any), and suggested fix.',
+          '4. End with the Top 3 priority action items for today.'
+        ].join('\n'),
+        locale
+      )
+    case 'investigate_top_errors': {
+      const fileLiteral = file ? JSON.stringify(file) : ''
+      return pickLocaleText(
+        [
+          `请使用 ViewLog MCP 排查${file ? `日志文件 ${fileLiteral}` : '当前最新核心日志'}中频次最高的前 3 个异常：`,
+          `1. 调用 viewlog_analyze_file(${file ? `file: ${fileLiteral}` : ''}) 获取去重异常聚类。`,
+          '2. 对前 3 个高优异常，按需调用 viewlog_read_context 补充上下文，并结合本地代码定位具体根因。',
+          '3. 按「现象 -> 根因 -> 影响范围 -> 最小修复方案」输出结论。'
+        ].join('\n'),
+        [
+          `Use ViewLog MCP to investigate the top 3 most frequent errors in ${file ? `file ${fileLiteral}` : 'the latest primary log'}:`,
+          `1. Call viewlog_analyze_file(${file ? `file: ${fileLiteral}` : ''}) to fetch deduplicated issue clusters.`,
+          '2. For the top 3 issues, call viewlog_read_context as needed and inspect the mapped local source code.',
+          '3. Summarize each issue as Symptom -> Root Cause -> Impact -> Minimal Fix.'
+        ].join('\n'),
+        locale
+      )
+    }
+    case 'trace_request': {
+      const effectiveTrace = traceId || pickLocaleText('<粘贴 TraceId>', '<paste traceId>', locale)
+      const traceLiteral = JSON.stringify(effectiveTrace)
+      const dateArg = date ? `, date: ${JSON.stringify(date)}` : ''
+      return pickLocaleText(
+        [
+          `请使用 ViewLog MCP 追踪请求 traceId ${traceLiteral}${date ? `（日期 ${date}）` : ''}：`,
+          `1. 调用 viewlog_trace(traceId: ${traceLiteral}${dateArg}) 获取跨文件时间线。`,
+          '2. 如需更多前后日志，调用 viewlog_read_context 查看首个出错或耗时异常行的上下文。',
+          '3. 按时间顺序梳理完整调用链，明确指出首个失败/异常节点、错误原因及建议修复点。'
+        ].join('\n'),
+        [
+          `Use ViewLog MCP to trace request ${traceLiteral}${date ? ` on ${date}` : ''}:`,
+          `1. Call viewlog_trace(traceId: ${traceLiteral}${dateArg}) to build the cross-file timeline.`,
+          '2. Use viewlog_read_context around the first failing or slow log line when extra context helps.',
+          '3. Walk through the chronological call chain and pinpoint the first failing step, root cause, and suggested fix.'
+        ].join('\n'),
+        locale
+      )
+    }
+    case 'release_regression_check':
+      return pickLocaleText(
+        [
+          `请使用 ViewLog MCP 对${date ? `日期 ${date}` : '今日'}日志做发版后回归核对：`,
+          `1. 调用 viewlog_analyze_file(${dateParam}compareWithYesterday: true) 对比今日与前一日同类日志；如有其他 error/service 文件也一并检查。`,
+          '2. 重点列出「今日新增异常（isNew）」和「报错量显著上升（countDelta > 0）」的条目，忽略已解决或无变化的低频告警。',
+          '3. 结合映射的本地代码路径判断是否为近期发版引入的回归，并给出是否需要回滚或热修的建议。'
+        ].join('\n'),
+        [
+          `Use ViewLog MCP to run a post-release regression check on ${date ? `date ${date}` : 'today'}:`,
+          `1. Call viewlog_analyze_file(${dateParam}compareWithYesterday: true) and inspect other error/service files if present.`,
+          '2. Focus on newly introduced clusters (`isNew`) and significant spikes (`countDelta > 0`), skipping unchanged low-noise warnings.',
+          '3. Correlate with mapped local source files to judge whether this is a release regression and recommend rollback vs hotfix.'
+        ].join('\n'),
+        locale
+      )
+  }
+}
 
 /**
  * Safely parse and clamp an integer within `[min, max]`, preserving explicit `0`

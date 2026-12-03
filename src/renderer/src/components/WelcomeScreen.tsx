@@ -13,15 +13,18 @@ import {
   formatLogDirsSummary,
   matchesProfileQuery,
   type ConnectionStatus,
-  type ServerProfile
+  type ServerProfile,
+  type ThemeId
 } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { AppLogo } from './AppLogo'
 import { ConfirmDeleteButtons, SegmentedPicker, useConfirmDelete } from './SlideOverDrawer'
+import { StarfieldBackdrop } from './StarfieldBackdrop'
 
 interface WelcomeScreenProps {
   profiles: ServerProfile[]
   activeStatus: ConnectionStatus
+  theme: ThemeId
   resolvedMode: 'light' | 'dark'
   quickConnectingId: string | null
   errorMsg: string | null
@@ -38,6 +41,7 @@ type ModeFilter = 'all' | 'ssh' | 'local'
 export function WelcomeScreen({
   profiles,
   activeStatus,
+  theme,
   resolvedMode,
   quickConnectingId,
   errorMsg,
@@ -96,7 +100,7 @@ export function WelcomeScreen({
   const cardBg =
     resolvedMode === 'light'
       ? 'color-mix(in srgb, #ffffff 84%, var(--vl-bg))'
-      : 'color-mix(in srgb, var(--vl-bg) 48%, var(--vl-surface-2))'
+      : 'color-mix(in srgb, var(--vl-surface) 82%, transparent)'
 
   const cardShadow =
     resolvedMode === 'light'
@@ -109,6 +113,8 @@ export function WelcomeScreen({
     <main className="relative -mt-10 flex flex-1 items-center justify-center overflow-hidden bg-[var(--vl-bg)] px-5 pt-15 pb-8 sm:px-8">
       {/* Seamless zenith daylight wash flowing from window top edge */}
       <div aria-hidden="true" className="vl-home-zenith pointer-events-none absolute inset-0" />
+      {/* Deep-space starfield & accent shooting stars (dark mode only) */}
+      <StarfieldBackdrop theme={theme} resolvedMode={resolvedMode} />
       {/* Ultra-subtle paper film grain */}
       <div
         aria-hidden="true"
@@ -219,7 +225,9 @@ export function WelcomeScreen({
 
         {/* Unified Crisp Launchpad Panel */}
         <section
-          className="flex flex-col overflow-hidden rounded-2xl border border-[var(--vl-border)]"
+          className={`flex flex-col overflow-hidden rounded-2xl border border-[var(--vl-border)] ${
+            resolvedMode === 'dark' ? 'backdrop-blur-[6px]' : ''
+          }`}
           style={{
             backgroundColor: cardBg,
             boxShadow: cardShadow

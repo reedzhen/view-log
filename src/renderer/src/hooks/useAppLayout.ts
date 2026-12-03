@@ -82,9 +82,6 @@ export function useAppLayout() {
   const [defaultDateRange, setDefaultDateRangeState] = useState<DefaultDateRange>(
     loadSavedDefaultDateRange
   )
-  const [logSyntaxHighlight, setLogSyntaxHighlightState] = useState<boolean>(
-    () => localStorage.getItem('viewlog-log-syntax-highlight') !== 'false'
-  )
   const [recentSearches, setRecentSearches] = useState<SearchCondition[]>(loadRecentSearches)
   const [systemDark, setSystemDark] = useState<boolean>(() =>
     window.matchMedia('(prefers-color-scheme: dark)').matches
@@ -116,11 +113,6 @@ export function useAppLayout() {
   const setDefaultDateRange = useCallback((range: DefaultDateRange) => {
     setDefaultDateRangeState(range)
     localStorage.setItem('viewlog-default-date-range', range)
-  }, [])
-
-  const setLogSyntaxHighlight = useCallback((enabled: boolean) => {
-    setLogSyntaxHighlightState(enabled)
-    localStorage.setItem('viewlog-log-syntax-highlight', String(enabled))
   }, [])
 
   useEffect(() => {
@@ -247,8 +239,6 @@ export function useAppLayout() {
     setDefaultSortOrder,
     defaultDateRange,
     setDefaultDateRange,
-    logSyntaxHighlight,
-    setLogSyntaxHighlight,
     recentSearches,
     setRecentSearches,
     recordRecentSearch,

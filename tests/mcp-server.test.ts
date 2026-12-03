@@ -6,12 +6,14 @@ import net from 'net'
 import os from 'os'
 import path from 'path'
 import { Server as SSHServer } from 'ssh2'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { McpConfigStore } from '../src/main/mcp/mcpConfigStore'
-import { LocalMcpServer, VIEWLOG_MCP_TOOLS } from '../src/main/mcp/mcpServer'
+import { LocalMcpServer, VIEWLOG_MCP_PROMPTS, VIEWLOG_MCP_TOOLS } from '../src/main/mcp/mcpServer'
 import { ProfileStore } from '../src/main/profileStore'
 import { SessionManager } from '../src/main/sessionManager'
 import { KnownHostsStore } from '../src/main/ssh/knownHosts'
+import { buildMcpPromptText } from '../src/shared/utils'
+import { getActiveLocale, setActiveLocale } from '../src/shared/locale'
 
 const cleanups: Array<() => Promise<void> | void> = []
 
@@ -456,6 +458,444 @@ describe('Local Read-Only MCP Server (Stage 2)', () => {
       (analyzeRpc.json.result as { content: Array<{ text: string }> }).content[0].text
     ) as { clusters: Array<{ affectedCtx: string[] }> }
     expect(analyzeJson.clusters[0].affectedCtx.join(',')).toContain('198.51.*.*')
+  })
+
+  it('supports MCP prompts/list, prompts/get, and viewlog_analyze_file auto-selection + yesterday baseline diff', async () => {
+    const logDir = makeTmpDir('viewlog-mcp-daily-triage-')
+    const today = new Date()
+    const yesterday = new Date(today.getTime() - 86_400_000)
+    const fmt = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    const todayStr = fmt(today)
+    const yesterdayStr = fmt(yesterday)
+
+    fs.writeFileSync(
+      path.join(logDir, `error-${yesterdayStr}.log`),
+      [
+        `${yesterdayStr}T09:00:00.000+08:00 [ERRO] db connection timeout`,
+        `${yesterdayStr}T09:05:00.000+08:00 [WARN] legacy cache miss`
+      ].join('\n') + '\n',
+      'utf8'
+    )
+    fs.writeFileSync(
+      path.join(logDir, `error-${todayStr}.log`),
+      [
+        `${todayStr}T09:00:00.000+08:00 [ERRO] db connection timeout`,
+        `${todayStr}T09:01:00.000+08:00 [ERRO] db connection timeout`,
+        `${todayStr}T09:02:00.000+08:00 [ERRO] db connection timeout`,
+        `${todayStr}T09:10:00.000+08:00 [ERRO] payment gateway 502`
+      ].join('\n') + '\n',
+      'utf8'
+    )
+    fs.writeFileSync(
+      path.join(logDir, `access-${todayStr}.log`),
+      `198.51.100.10 - - [02/Dec/2026:09:00:00 +0800] "GET /health HTTP/1.1" 200 2 "-" "curl/8.4"\n`,
+      'utf8'
+    )
+
+    const { sessionManager, mcp } = createMcpHarness({ bindPortOverride: 0 })
+    await sessionManager.connect({ mode: 'local', host: '', port: 22, username: '', logDirs: [logDir] })
+    const st = await mcp.updateConfig({ enabled: true })
+    const port = Number(new URL(st.endpoint).port)
+    const token = st.config.token
+
+    const initRes = await callMcpRpc(port, token, {
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } }
+    })
+    expect(
+      (initRes.json.result as { capabilities: { prompts?: { listChanged: boolean } } }).capabilities
+        .prompts
+    ).toEqual({ listChanged: false })
+
+    const listPromptsRes = await callMcpRpc(port, token, { id: 2, method: 'prompts/list' })
+    const prompts = (listPromptsRes.json.result as { prompts: typeof VIEWLOG_MCP_PROMPTS }).prompts
+    expect(prompts.map((p) => p.name)).toEqual([
+      'daily_bug_triage',
+      'investigate_top_errors',
+      'trace_request',
+      'release_regression_check'
+    ])
+
+    const triagePrompt = await callMcpRpc(port, token, {
+      id: 3,
+      method: 'prompts/get',
+      params: { name: 'daily_bug_triage', arguments: { date: todayStr } }
+    })
+    const triageMessages = (
+      triagePrompt.json.result as { messages: Array<{ role: string; content: { text: string } }> }
+    ).messages
+    expect(triageMessages).toHaveLength(1)
+    expect(triageMessages[0].role).toBe('user')
+    expect(triageMessages[0].content.text).toContain(`viewlog_analyze_file(date: "${todayStr}", compareWithYesterday: true)`)
+
+    const invalidDatePrompt = await callMcpRpc(port, token, {
+      id: 31,
+      method: 'prompts/get',
+      params: { name: 'daily_bug_triage', arguments: { date: 'yesterday' } }
+    })
+    expect((invalidDatePrompt.json.error as { code: number }).code).toBe(-32602)
+
+    const quotedTracePrompt = await callMcpRpc(port, token, {
+      id: 32,
+      method: 'prompts/get',
+      params: { name: 'trace_request', arguments: { traceId: 'abc"def' } }
+    })
+    expect(
+      (quotedTracePrompt.json.result as { messages: Array<{ content: { text: string } }> })
+        .messages[0].content.text
+    ).toContain('traceId: "abc\\"def"')
+
+    const prevLocale = getActiveLocale()
+    try {
+      setActiveLocale('en-US')
+      const enTriagePrompt = await callMcpRpc(port, token, {
+        id: 33,
+        method: 'prompts/get',
+        params: { name: 'daily_bug_triage', arguments: {} }
+      })
+      expect(
+        (enTriagePrompt.json.result as { messages: Array<{ content: { text: string } }> })
+          .messages[0].content.text
+      ).toContain('Use ViewLog MCP to run a daily bug triage')
+    } finally {
+      setActiveLocale(prevLocale)
+    }
+
+    const missingTraceArg = await callMcpRpc(port, token, {
+      id: 4,
+      method: 'prompts/get',
+      params: { name: 'trace_request', arguments: {} }
+    })
+    expect((missingTraceArg.json.error as { code: number }).code).toBe(-32602)
+
+    const validTracePrompt = await callMcpRpc(port, token, {
+      id: 41,
+      method: 'prompts/get',
+      params: { name: 'trace_request', arguments: { traceId: 'abc-999', date: todayStr } }
+    })
+    expect(
+      (validTracePrompt.json.result as { messages: Array<{ content: { text: string } }> })
+        .messages[0].content.text
+    ).toContain('abc-999')
+
+    const topErrorsPrompt = await callMcpRpc(port, token, {
+      id: 42,
+      method: 'prompts/get',
+      params: { name: 'investigate_top_errors', arguments: { file: `error-${todayStr}.log` } }
+    })
+    expect(
+      (topErrorsPrompt.json.result as { messages: Array<{ content: { text: string } }> })
+        .messages[0].content.text
+    ).toContain(`error-${todayStr}.log`)
+
+    const regressionPrompt = await callMcpRpc(port, token, {
+      id: 43,
+      method: 'prompts/get',
+      params: { name: 'release_regression_check', arguments: {} }
+    })
+    expect(
+      (regressionPrompt.json.result as { messages: Array<{ content: { text: string } }> })
+        .messages[0].content.text
+    ).toContain('compareWithYesterday: true')
+
+    const unknownPrompt = await callMcpRpc(port, token, {
+      id: 5,
+      method: 'prompts/get',
+      params: { name: 'no_such_prompt' }
+    })
+    expect((unknownPrompt.json.error as { code: number }).code).toBe(-32602)
+
+    // Auto-select primary error file for latest date + compareWithYesterday
+    const autoRes = await callMcpRpc(port, token, {
+      id: 6,
+      method: 'tools/call',
+      params: {
+        name: 'viewlog_analyze_file',
+        arguments: { compareWithYesterday: true }
+      }
+    })
+    const autoJson = JSON.parse(
+      (autoRes.json.result as { content: Array<{ text: string }> }).content[0].text
+    ) as {
+      file: string
+      date: string
+      autoSelectedFile: boolean
+      otherFilesInDate: string[]
+      baseline: {
+        file: string
+        date: string
+        newClusterCount: number
+        resolvedCount: number
+        truncated: boolean
+      } | null
+      clusters: Array<{ title: string; count: number; isNew?: boolean; countDelta?: number }>
+    }
+    expect(autoJson.file).toBe(`error-${todayStr}.log`)
+    expect(autoJson.date).toBe(todayStr)
+    expect(autoJson.autoSelectedFile).toBe(true)
+    expect(autoJson.otherFilesInDate).toEqual([`access-${todayStr}.log`])
+    expect(autoJson.baseline).toEqual({
+      file: `error-${yesterdayStr}.log`,
+      date: yesterdayStr,
+      newClusterCount: 1,
+      resolvedCount: 1,
+      truncated: false
+    })
+    const existingCluster = autoJson.clusters.find((c) => c.title.includes('db connection timeout'))
+    const newCluster = autoJson.clusters.find((c) => c.title.includes('payment gateway 502'))
+    expect(existingCluster?.count).toBe(3)
+    expect(existingCluster?.isNew).toBeUndefined()
+    expect(existingCluster?.countDelta).toBe(2)
+    expect(newCluster?.isNew).toBe(true)
+    expect(newCluster?.countDelta).toBeUndefined()
+
+    // Explicit file with leading "./" still matches yesterday baseline via path normalization
+    const dotPrefixRes = await callMcpRpc(port, token, {
+      id: 61,
+      method: 'tools/call',
+      params: {
+        name: 'viewlog_analyze_file',
+        arguments: { file: `./error-${todayStr}.log`, compareWithYesterday: true }
+      }
+    })
+    const dotPrefixJson = JSON.parse(
+      (dotPrefixRes.json.result as { content: Array<{ text: string }> }).content[0].text
+    ) as { baseline: { file: string } | null }
+    expect(dotPrefixJson.baseline?.file).toBe(`error-${yesterdayStr}.log`)
+
+    // Omitting file with explicit historical date selects that date's primary log
+    const histDateRes = await callMcpRpc(port, token, {
+      id: 62,
+      method: 'tools/call',
+      params: { name: 'viewlog_analyze_file', arguments: { date: yesterdayStr } }
+    })
+    const histDateJson = JSON.parse(
+      (histDateRes.json.result as { content: Array<{ text: string }> }).content[0].text
+    ) as { file: string; date: string; autoSelectedFile: boolean }
+    expect(histDateJson).toMatchObject({
+      file: `error-${yesterdayStr}.log`,
+      date: yesterdayStr,
+      autoSelectedFile: true
+    })
+
+    // String "false" for compareWithYesterday must not be coerced to true
+    const stringFalseRes = await callMcpRpc(port, token, {
+      id: 63,
+      method: 'tools/call',
+      params: {
+        name: 'viewlog_analyze_file',
+        arguments: { file: `error-${todayStr}.log`, compareWithYesterday: 'false' }
+      }
+    })
+    const stringFalseJson = JSON.parse(
+      (stringFalseRes.json.result as { content: Array<{ text: string }> }).content[0].text
+    ) as { baseline?: unknown }
+    expect(stringFalseJson.baseline).toBeUndefined()
+
+    // No earlier baseline returns baseline: null cleanly
+    const earliestRes = await callMcpRpc(port, token, {
+      id: 7,
+      method: 'tools/call',
+      params: {
+        name: 'viewlog_analyze_file',
+        arguments: { file: `error-${yesterdayStr}.log`, compareWithYesterday: true }
+      }
+    })
+    const earliestJson = JSON.parse(
+      (earliestRes.json.result as { content: Array<{ text: string }> }).content[0].text
+    ) as { baseline: unknown }
+    expect(earliestJson.baseline).toBeNull()
+
+    // Non-existent requested date returns error
+    const missingDateRes = await callMcpRpc(port, token, {
+      id: 8,
+      method: 'tools/call',
+      params: {
+        name: 'viewlog_analyze_file',
+        arguments: { date: '2020-01-01' }
+      }
+    })
+    expect((missingDateRes.json.result as { isError?: boolean }).isError).toBe(true)
+
+    // Multi-file priority: otherFilesInDate keeps error/service files ahead of >10 access files,
+    // and corrupt baseline .gz degrades gracefully with baseline: null + baselineError
+    const multiDir = makeTmpDir('viewlog-mcp-multi-prio-')
+    const apiDir = path.join(multiDir, 'api')
+    const workerDir = path.join(multiDir, 'worker')
+    fs.mkdirSync(apiDir, { recursive: true })
+    fs.mkdirSync(workerDir, { recursive: true })
+    for (let i = 1; i <= 11; i++) {
+      fs.writeFileSync(
+        path.join(apiDir, `access-${String(i).padStart(2, '0')}-${todayStr}.log`),
+        `198.51.100.1 - - [02/Dec/2026:09:00:00 +0800] "GET /ok HTTP/1.1" 200 2 "-" "curl"\n`,
+        'utf8'
+      )
+    }
+    fs.writeFileSync(
+      path.join(apiDir, `error-${todayStr}.log`),
+      `${todayStr}T09:00:00.000+08:00 [ERRO] api gateway upstream failure detail\n`,
+      'utf8'
+    )
+    fs.writeFileSync(
+      path.join(workerDir, `error-${todayStr}.log`),
+      `${todayStr}T09:00:00.000+08:00 [ERRO] worker boom\n`,
+      'utf8'
+    )
+    // Corrupt gzip baseline for api/error to exercise baselineError fallback
+    fs.writeFileSync(
+      path.join(apiDir, `error-${yesterdayStr}.log.gz`),
+      Buffer.from('not-a-valid-gzip-stream')
+    )
+
+    await sessionManager.connect({ mode: 'local', host: '', port: 22, username: '', logDirs: [multiDir] })
+    const multiRes = await callMcpRpc(port, token, {
+      id: 9,
+      method: 'tools/call',
+      params: { name: 'viewlog_analyze_file', arguments: { compareWithYesterday: true } }
+    })
+    const multiJson = JSON.parse(
+      (multiRes.json.result as { content: Array<{ text: string }> }).content[0].text
+    ) as {
+      file: string
+      errorCount: number
+      otherFilesInDate: string[]
+      baseline: unknown
+      baselineError?: string
+    }
+    expect(multiJson.file).toBe(`api/error-${todayStr}.log`)
+    expect(multiJson.errorCount).toBe(1)
+    expect(multiJson.otherFilesInDate).toHaveLength(10)
+    expect(multiJson.otherFilesInDate[0]).toBe(`worker/error-${todayStr}.log`)
+    expect(multiJson.baseline).toBeNull()
+    expect(multiJson.baselineError).toBeTruthy()
+
+    // Sensitive tokens/IPs inside baselineError are redacted when maskSensitive=true
+    const origAnalyze = sessionManager.analyzeFile.bind(sessionManager)
+    const spyAnalyze = vi.spyOn(sessionManager, 'analyzeFile').mockImplementation(async (req) => {
+      if (req.file.includes(yesterdayStr)) {
+        throw new Error('upstream 10.20.30.40 rejected Authorization: Bearer sk-secret-token-123456')
+      }
+      return origAnalyze(req)
+    })
+    try {
+      const redactedErrRes = await callMcpRpc(port, token, {
+        id: 91,
+        method: 'tools/call',
+        params: { name: 'viewlog_analyze_file', arguments: { compareWithYesterday: true } }
+      })
+      const redactedErrJson = JSON.parse(
+        (redactedErrRes.json.result as { content: Array<{ text: string }> }).content[0].text
+      ) as { baseline: unknown; baselineError?: string }
+      expect(redactedErrJson.baseline).toBeNull()
+      expect(redactedErrJson.baselineError).toBeTruthy()
+      expect(redactedErrJson.baselineError).not.toContain('10.20.30.40')
+      expect(redactedErrJson.baselineError).not.toContain('sk-secret-token-123456')
+    } finally {
+      spyAnalyze.mockRestore()
+    }
+
+    // 0-byte error log must not shadow a non-empty service log on auto-selection
+    const zeroErrDir = makeTmpDir('viewlog-mcp-zero-err-')
+    fs.writeFileSync(path.join(zeroErrDir, `error-${todayStr}.log`), '', 'utf8')
+    fs.writeFileSync(
+      path.join(zeroErrDir, `service-${todayStr}.log`),
+      `${todayStr}T10:00:00.000+08:00 [ERRO] order service timeout\n`,
+      'utf8'
+    )
+    await sessionManager.connect({ mode: 'local', host: '', port: 22, username: '', logDirs: [zeroErrDir] })
+    const zeroErrRes = await callMcpRpc(port, token, {
+      id: 92,
+      method: 'tools/call',
+      params: { name: 'viewlog_analyze_file', arguments: {} }
+    })
+    const zeroErrJson = JSON.parse(
+      (zeroErrRes.json.result as { content: Array<{ text: string }> }).content[0].text
+    ) as { file: string; errorCount: number; otherFilesInDate: string[] }
+    expect(zeroErrJson.file).toBe(`service-${todayStr}.log`)
+    expect(zeroErrJson.errorCount).toBe(1)
+    expect(zeroErrJson.otherFilesInDate).toEqual([`error-${todayStr}.log`])
+
+    // Empty log directory returns error cleanly when file is omitted
+    const emptyDir = makeTmpDir('viewlog-mcp-empty-')
+    await sessionManager.connect({ mode: 'local', host: '', port: 22, username: '', logDirs: [emptyDir] })
+    const emptyRes = await callMcpRpc(port, token, {
+      id: 10,
+      method: 'tools/call',
+      params: { name: 'viewlog_analyze_file', arguments: {} }
+    })
+    expect((emptyRes.json.result as { isError?: boolean }).isError).toBe(true)
+
+    // P1 regression: low-frequency newly introduced ERRO must not be truncated behind >15 baseline ERRO clusters
+    const regressionDir = makeTmpDir('viewlog-mcp-new-priority-')
+    const baselineLines: string[] = []
+    const todayLines: string[] = []
+    for (let i = 1; i <= 16; i++) {
+      for (let rep = 0; rep < 5; rep++) {
+        baselineLines.push(`${yesterdayStr}T09:0${rep}:00.000+08:00 [ERRO] legacy subsystem_${i} failed`)
+        todayLines.push(`${todayStr}T09:0${rep}:00.000+08:00 [ERRO] legacy subsystem_${i} failed`)
+      }
+    }
+    todayLines.push(`${todayStr}T10:15:00.000+08:00 [ERRO] brand_new_checkout_regression`)
+    todayLines.push(`${todayStr}T10:16:00.000+08:00 [WARN] brand_new_low_priority_warn`)
+    fs.writeFileSync(path.join(regressionDir, `error-${yesterdayStr}.log`), `${baselineLines.join('\n')}\n`, 'utf8')
+    fs.writeFileSync(path.join(regressionDir, `error-${todayStr}.log`), `${todayLines.join('\n')}\n`, 'utf8')
+    await sessionManager.connect({ mode: 'local', host: '', port: 22, username: '', logDirs: [regressionDir] })
+
+    const prioRes = await callMcpRpc(port, token, {
+      id: 11,
+      method: 'tools/call',
+      params: { name: 'viewlog_analyze_file', arguments: { compareWithYesterday: true } }
+    })
+    const prioJson = JSON.parse(
+      (prioRes.json.result as { content: Array<{ text: string }> }).content[0].text
+    ) as {
+      baseline: { newClusterCount: number } | null
+      clusters: Array<{ level: string; title: string; count: number; isNew?: boolean }>
+    }
+    expect(prioJson.baseline?.newClusterCount).toBe(2)
+    expect(prioJson.clusters).toHaveLength(15)
+    expect(prioJson.clusters[0]).toMatchObject({
+      level: 'ERRO',
+      count: 1,
+      isNew: true
+    })
+    expect(prioJson.clusters[0].title).toContain('brand_new_checkout_regression')
+    // ERRO clusters still rank ahead of newly introduced WARN
+    expect(prioJson.clusters.every((c) => c.level === 'ERRO')).toBe(true)
+
+    // Single-file mode with compareWithYesterday returns baseline: null cleanly
+    const singleFilePath = path.join(regressionDir, `error-${todayStr}.log`)
+    await sessionManager.connect({
+      mode: 'local',
+      temporary: true,
+      host: '',
+      port: 22,
+      username: '',
+      logDirs: [singleFilePath]
+    })
+    const singleRes = await callMcpRpc(port, token, {
+      id: 12,
+      method: 'tools/call',
+      params: { name: 'viewlog_analyze_file', arguments: { compareWithYesterday: true } }
+    })
+    const singleJson = JSON.parse(
+      (singleRes.json.result as { content: Array<{ text: string }> }).content[0].text
+    ) as { file: string; baseline: unknown }
+    expect(singleJson.file).toBe(`error-${todayStr}.log`)
+    expect(singleJson.baseline).toBeNull()
+
+    // Shared prompt text builder matches server prompts/get output (single source of truth)
+    const serverDefaultDaily = await callMcpRpc(port, token, {
+      id: 13,
+      method: 'prompts/get',
+      params: { name: 'daily_bug_triage', arguments: {} }
+    })
+    const serverText = (
+      serverDefaultDaily.json.result as { messages: Array<{ content: { text: string } }> }
+    ).messages[0].content.text
+    expect(serverText).toBe(buildMcpPromptText('daily_bug_triage'))
   })
 
   it('reports port-in-use error cleanly without crashing', async () => {

@@ -521,9 +521,14 @@ export class SessionManager {
     return res
   }
 
-  async listFiles(): Promise<DateGroup[]> {
+  async listFiles(options?: { reuseCache?: boolean }): Promise<DateGroup[]> {
     const source = this.requireSource()
     const cached = this.fileListCache
+    if (options?.reuseCache && cached && Date.now() - cached.at < FILE_LIST_REUSE_MS) {
+      cached.prefetched = false
+      this.touchActivity()
+      return cached.groups
+    }
     if (cached?.prefetched) {
       cached.prefetched = false
       if (Date.now() - cached.at < 3000) {
@@ -575,9 +580,7 @@ export class SessionManager {
     this.activeGlobalSearch = token
     try {
       // File sizes decide tail sampling and scan budgets, so refresh a stale list
-      const cached = this.fileListCache
-      const groups =
-        cached && Date.now() - cached.at < FILE_LIST_REUSE_MS ? cached.groups : await this.listFiles()
+      const groups = await this.listFiles({ reuseCache: true })
       if (token.superseded) {
         throw new RemoteExecCancelledError(this.status.idleDisconnected ? 'closed' : 'superseded')
       }

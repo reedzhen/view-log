@@ -624,8 +624,8 @@ export default function App(): React.JSX.Element {
     if (!pendingFocusEntryId) return
     if (!workspace.displayedEntries.some((e) => e.id === pendingFocusEntryId)) return
     const targetId = pendingFocusEntryId
-    setPendingFocusEntryId(null)
     const raf = requestAnimationFrame(() => {
+      setPendingFocusEntryId((cur) => (cur === targetId ? null : cur))
       tail.focusLogEntryById(targetId)
     })
     return () => cancelAnimationFrame(raf)
@@ -1015,7 +1015,6 @@ export default function App(): React.JSX.Element {
 
   const viewerContextValue = useMemo<LogViewerContextValue>(
     () => ({
-      syntaxHighlight: layout.logSyntaxHighlight,
       canOpenInIde,
       preferredIdeLabel,
       pinnedFields: workspace.pinnedFields,
@@ -1025,7 +1024,6 @@ export default function App(): React.JSX.Element {
       onCrossFileTrace: handleCrossFileTrace
     }),
     [
-      layout.logSyntaxHighlight,
       canOpenInIde,
       preferredIdeLabel,
       workspace.pinnedFields,
@@ -1303,6 +1301,7 @@ export default function App(): React.JSX.Element {
         <WelcomeScreen
           profiles={profiles}
           activeStatus={status}
+          theme={layout.theme}
           resolvedMode={layout.resolvedMode}
           quickConnectingId={quickConnectingId}
           errorMsg={quickConnectError}
@@ -1464,7 +1463,6 @@ export default function App(): React.JSX.Element {
           idlePolicy={layout.idlePolicy}
           defaultSortOrder={layout.defaultSortOrder}
           defaultDateRange={layout.defaultDateRange}
-          logSyntaxHighlight={layout.logSyntaxHighlight}
           mcpState={mcpState}
           updateState={updateState}
           onChangeTheme={layout.setTheme}
@@ -1472,7 +1470,6 @@ export default function App(): React.JSX.Element {
           onUpdateIdlePolicy={layout.updateIdlePolicy}
           onChangeDefaultSortOrder={handleChangeDefaultSortOrder}
           onChangeDefaultDateRange={layout.setDefaultDateRange}
-          onChangeLogSyntaxHighlight={layout.setLogSyntaxHighlight}
           showToast={showToast}
           onSelectTab={(tab) => setSettingsModal((prev) => ({ ...prev, tab }))}
           onClose={() => setSettingsModal((prev) => ({ ...prev, open: false }))}

@@ -33,6 +33,7 @@ import {
 } from '../src/shared/sentinel'
 import { enUS } from '../src/renderer/src/i18n/en-US'
 import { zhCN } from '../src/renderer/src/i18n/zh-CN'
+import { buildMcpPromptText } from '../src/shared/utils'
 import { findStackLocationSpan, parseCodeLocation } from '../src/shared/codeLocation'
 import { getActiveLocale, pickLocaleText, setActiveLocale } from '../src/shared/locale'
 import {
@@ -1029,5 +1030,15 @@ describe('Responsive sidebar resizing & window bounds persistence', () => {
     expect(findClosestEntryBySeconds(midnightChunk, 2 * 60)?.id).toBe('m3')
     expect(findClosestEntryBySeconds(midnightChunk, 3600 + 30 * 60)?.id).toBe('m4')
     expect(findClosestEntryBySeconds(midnightChunk, 23 * 3600 + 30 * 60)?.id).toBe('m2')
+  })
+
+  it('generates bilingual shared MCP scenario prompts consistently', () => {
+    expect(buildMcpPromptText('daily_bug_triage', {}, 'zh-CN')).toContain('otherFilesInDate')
+    expect(buildMcpPromptText('daily_bug_triage', {}, 'en-US')).toContain('otherFilesInDate')
+    expect(buildMcpPromptText('trace_request', {}, 'zh-CN')).toContain('<粘贴 TraceId>')
+    expect(buildMcpPromptText('trace_request', {}, 'en-US')).toContain('<paste traceId>')
+    expect(buildMcpPromptText('release_regression_check', { date: '2026-12-03' }, 'zh-CN')).toContain(
+      'date: "2026-12-03"'
+    )
   })
 })

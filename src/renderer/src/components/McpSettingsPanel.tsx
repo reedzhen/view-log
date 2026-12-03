@@ -9,13 +9,55 @@ import {
   WarningCircle
 } from '@phosphor-icons/react'
 import { DEFAULT_MCP_PORT, type McpConfigPatch, type McpRuntimeState } from '../../../shared/types'
-import { MCP_TOOL_NAMES, formatLocalHms } from '../../../shared/utils'
+import {
+  buildMcpPromptText,
+  formatLocalHms,
+  MCP_TOOL_NAMES,
+  type McpPromptName
+} from '../../../shared/utils'
 import { useCopyFeedback } from '../hooks/useCopyFeedback'
 import { useI18n, type MessageKey } from '../i18n'
 import { cleanIpcError } from '../utils/format'
 import { CopyFeedbackButton, SegmentedPicker, SettingSwitchRow, SwitchToggle } from './SlideOverDrawer'
 
-type McpSnippetFormat = 'json' | 'claude' | 'codex' | 'vscode'
+type McpSnippetFormat = 'json' | 'claude' | 'codex'
+type McpScenarioId = 'daily' | 'topErrors' | 'trace' | 'regression'
+
+interface McpScenarioCard {
+  id: McpScenarioId
+  promptName: McpPromptName
+  titleKey: MessageKey
+  badgeKey?: MessageKey
+  descKey: MessageKey
+}
+
+const MCP_SCENARIOS: readonly McpScenarioCard[] = [
+  {
+    id: 'daily',
+    promptName: 'daily_bug_triage',
+    titleKey: 'settings.mcp.scenarioDailyTitle',
+    badgeKey: 'settings.mcp.scenarioDailyBadge',
+    descKey: 'settings.mcp.scenarioDailyDesc'
+  },
+  {
+    id: 'topErrors',
+    promptName: 'investigate_top_errors',
+    titleKey: 'settings.mcp.scenarioTopErrorsTitle',
+    descKey: 'settings.mcp.scenarioTopErrorsDesc'
+  },
+  {
+    id: 'trace',
+    promptName: 'trace_request',
+    titleKey: 'settings.mcp.scenarioTraceTitle',
+    descKey: 'settings.mcp.scenarioTraceDesc'
+  },
+  {
+    id: 'regression',
+    promptName: 'release_regression_check',
+    titleKey: 'settings.mcp.scenarioRegressionTitle',
+    descKey: 'settings.mcp.scenarioRegressionDesc'
+  }
+]
 
 interface McpSettingsPanelProps {
   state: McpRuntimeState | null
@@ -25,8 +67,7 @@ interface McpSettingsPanelProps {
 const FORMAT_HINT_KEYS: Record<McpSnippetFormat, MessageKey> = {
   json: 'settings.mcp.hintJson',
   claude: 'settings.mcp.hintClaude',
-  codex: 'settings.mcp.hintCodex',
-  vscode: 'settings.mcp.hintVscode'
+  codex: 'settings.mcp.hintCodex'
 }
 
 function buildClientSnippet(format: McpSnippetFormat, endpoint: string, token: string): string {
@@ -42,19 +83,6 @@ function buildClientSnippet(format: McpSnippetFormat, endpoint: string, token: s
       `Authorization = ${JSON.stringify(`Bearer ${token}`)}`
     ].join('\n')
   }
-  if (format === 'vscode') {
-    return [
-      '{',
-      '  "servers": {',
-      '    "viewlog": {',
-      '      "type": "http",',
-      `      "url": ${JSON.stringify(endpoint)},`,
-      `      "headers": { "Authorization": ${JSON.stringify(`Bearer ${token}`)} }`,
-      '    }',
-      '  }',
-      '}'
-    ].join('\n')
-  }
   return [
     '{',
     '  "mcpServers": {',
@@ -68,7 +96,7 @@ function buildClientSnippet(format: McpSnippetFormat, endpoint: string, token: s
 }
 
 export function McpSettingsPanel({ state, showToast }: McpSettingsPanelProps): React.JSX.Element {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const onUpdateConfig = async (patch: McpConfigPatch): Promise<void> => {
     try {
       const next = await window.viewLog.updateMcpConfig(patch)
@@ -89,7 +117,7 @@ export function McpSettingsPanel({ state, showToast }: McpSettingsPanelProps): R
   const [tokenVisible, setTokenVisible] = useState(false)
   const [format, setFormat] = useState<McpSnippetFormat>('json')
   const [view, setView] = useState<'config' | 'activity'>('config')
-  const { copiedKey, copy } = useCopyFeedback<'config'>(1600)
+  const { copiedKey, copy } = useCopyFeedback<'config' | McpScenarioId>(1600)
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
@@ -139,30 +167,66 @@ export function McpSettingsPanel({ state, showToast }: McpSettingsPanelProps): R
           <span>{t('settings.mcp.backToConfig')}</span>
         </button>
 
-        <div className="space-y-2 border-t border-[var(--vl-border-subtle)] pt-4">
-          <div className="text-xs font-medium text-[var(--vl-text)]">
-            {t('settings.mcp.toolsTitle', { count: MCP_TOOL_NAMES.length })}
+        <div className="space-y-2 border-t border-[var(--vl-border-subtle)] pt-3.5">
+          <div>
+            <div className="text-xs font-medium text-[var(--vl-text)]">
+              {t('settings.mcp.scenariosTitle')}
+            </div>
+            <p className="mt-0.5 text-[11px] text-[var(--vl-text-muted)]">
+              {t('settings.mcp.scenariosHint')}
+            </p>
           </div>
-          <div className="flex flex-wrap gap-1.5">
-            {MCP_TOOL_NAMES.map((name) => (
-              <span
-                key={name}
-                className="rounded-md border border-[var(--vl-border-subtle)] bg-[var(--vl-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--vl-text-secondary)]"
+          <div data-testid="mcp-scenario-list" className="space-y-2">
+            {MCP_SCENARIOS.map((item) => (
+              <div
+                key={item.id}
+                data-testid={`mcp-scenario-${item.id}`}
+                className="flex items-start justify-between gap-3 rounded-lg border border-[var(--vl-border-subtle)] bg-[var(--vl-surface)] px-3 py-2.5"
               >
-                {name}
-              </span>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs font-medium text-[var(--vl-text)]">
+                      {t(item.titleKey)}
+                    </span>
+                    {item.badgeKey && (
+                      <span
+                        className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                        style={{
+                          backgroundColor: 'var(--vl-accent-soft)',
+                          color: 'var(--vl-accent-text)'
+                        }}
+                      >
+                        {t(item.badgeKey)}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-[11px] leading-[1.45] text-[var(--vl-text-muted)]">
+                    {t(item.descKey)}
+                  </p>
+                </div>
+                <CopyFeedbackButton
+                  testId={`mcp-scenario-copy-${item.id}`}
+                  copied={copiedKey === item.id}
+                  icon={<Copy size={12} />}
+                  checkSize={12}
+                  label={t('settings.mcp.copyPrompt')}
+                  copiedLabel={t('settings.mcp.copiedConfig')}
+                  onClick={() => void copy(item.id, buildMcpPromptText(item.promptName, {}, locale))}
+                  className="flex h-6 shrink-0 items-center gap-1 rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2 text-[11px] text-[var(--vl-text-secondary)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+                />
+              </div>
             ))}
           </div>
         </div>
 
-        <div className="space-y-2 border-t border-[var(--vl-border-subtle)] pt-4">
+        <div className="space-y-2 border-t border-[var(--vl-border-subtle)] pt-3.5">
           <div className="text-xs font-medium text-[var(--vl-text)]">
             {t('settings.mcp.auditTitle')}
           </div>
           {recentCalls.length === 0 ? (
             <div
               data-testid="mcp-audit-empty"
-              className="rounded-lg border border-dashed border-[var(--vl-border-subtle)] py-8 text-center text-xs text-[var(--vl-text-dim)]"
+              className="rounded-lg border border-dashed border-[var(--vl-border-subtle)] py-5 text-center text-xs text-[var(--vl-text-dim)]"
             >
               {t('settings.mcp.auditEmpty')}
             </div>
@@ -194,6 +258,25 @@ export function McpSettingsPanel({ state, showToast }: McpSettingsPanelProps): R
             </div>
           )}
         </div>
+
+        <details
+          data-testid="mcp-tools-details"
+          className="border-t border-[var(--vl-border-subtle)] pt-3"
+        >
+          <summary className="cursor-pointer text-[11.5px] text-[var(--vl-text-muted)] transition select-none hover:text-[var(--vl-text)]">
+            {t('settings.mcp.toolsTitle', { count: MCP_TOOL_NAMES.length })}
+          </summary>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {MCP_TOOL_NAMES.map((name) => (
+              <span
+                key={name}
+                className="rounded-md border border-[var(--vl-border-subtle)] bg-[var(--vl-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--vl-text-secondary)]"
+              >
+                {name}
+              </span>
+            ))}
+          </div>
+        </details>
       </div>
     )
   }
@@ -257,8 +340,7 @@ export function McpSettingsPanel({ state, showToast }: McpSettingsPanelProps): R
               options={[
                 { id: 'json', label: t('settings.mcp.clientJson'), testId: 'settings-mcp-client-json' },
                 { id: 'claude', label: 'Claude Code', testId: 'settings-mcp-client-claude' },
-                { id: 'codex', label: 'Codex', testId: 'settings-mcp-client-codex' },
-                { id: 'vscode', label: 'VS Code', testId: 'settings-mcp-client-vscode' }
+                { id: 'codex', label: 'Codex', testId: 'settings-mcp-client-codex' }
               ]}
               onSelect={setFormat}
             />
@@ -390,7 +472,7 @@ export function McpSettingsPanel({ state, showToast }: McpSettingsPanelProps): R
                 </span>
               </>
             ) : (
-              <span>{t('settings.mcp.footerEmpty', { count: MCP_TOOL_NAMES.length })}</span>
+              <span>{t('settings.mcp.footerEmpty')}</span>
             )}
           </div>
 
@@ -398,7 +480,11 @@ export function McpSettingsPanel({ state, showToast }: McpSettingsPanelProps): R
             type="button"
             data-testid="settings-mcp-activity-btn"
             onClick={() => setView('activity')}
-            className="inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11.5px] text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+            className={`inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11.5px] transition hover:bg-[var(--vl-hover)] ${
+              latestCall
+                ? 'text-[var(--vl-text-muted)] hover:text-[var(--vl-text)]'
+                : 'font-medium text-[var(--vl-accent-text)]'
+            }`}
           >
             <span>{t('settings.mcp.viewActivity')}</span>
             <CaretRight size={12} />

@@ -351,38 +351,54 @@ export function SettingSwitchRow({
   checked,
   disabled,
   testId,
-  mutedTitle,
   onChange
 }: {
   title: string
-  description: string
+  description?: string
   checked: boolean
   disabled?: boolean
   testId?: string
-  mutedTitle?: boolean
   onChange: () => void
 }): React.JSX.Element {
   return (
     <div className="flex items-center justify-between gap-4">
       <div className="min-w-0">
-        <div
-          className={
-            mutedTitle
-              ? 'text-xs text-[var(--vl-text-muted)]'
-              : 'text-xs font-medium text-[var(--vl-text)]'
-          }
-        >
-          {title}
-        </div>
-        <p
-          className={`mt-0.5 ${
-            mutedTitle ? 'text-[11px] text-[var(--vl-text-dim)]' : 'text-[11.5px] text-[var(--vl-text-muted)]'
-          }`}
-        >
-          {description}
-        </p>
+        <div className="text-xs font-medium text-[var(--vl-text)]">{title}</div>
+        {description && (
+          <p className="mt-0.5 text-[11.5px] text-[var(--vl-text-muted)]">{description}</p>
+        )}
       </div>
       <SwitchToggle checked={checked} disabled={disabled} testId={testId} onChange={onChange} />
     </div>
+  )
+}
+
+const IS_TEST_BUILD = typeof __VIEWLOG_TEST_BUILD__ !== 'undefined' && __VIEWLOG_TEST_BUILD__
+
+export function TestBuildBadge({
+  testId,
+  compact = false
+}: {
+  testId: string
+  compact?: boolean
+}): React.JSX.Element | null {
+  const { t } = useI18n()
+  if (!IS_TEST_BUILD) return null
+  return (
+    <span
+      data-testid={testId}
+      className={
+        compact
+          ? 'rounded border px-1 py-0.5 font-sans text-[9.5px] leading-none font-medium select-none'
+          : 'inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[10px] leading-none font-medium select-none'
+      }
+      style={{
+        borderColor: 'color-mix(in srgb, var(--vl-warn) 38%, transparent)',
+        backgroundColor: 'var(--vl-warn-bg)',
+        color: 'var(--vl-warn)'
+      }}
+    >
+      {t('titlebar.testBuildBadge')}
+    </span>
   )
 }

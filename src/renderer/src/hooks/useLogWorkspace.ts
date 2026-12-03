@@ -118,6 +118,7 @@ export function useLogWorkspace({
 
   const chunkReqSeqRef = useRef(0)
   const searchReqSeqRef = useRef(0)
+  const filteredBrowseRef = useRef<LogEntry[]>([])
 
   const snap = {
     selectedFile,
@@ -420,6 +421,7 @@ export function useLogWorkspace({
       }
 
       // Fast 0-RTT path only when the entire un-trimmed file is already loaded in browse memory
+      const visibleBrowse = filteredBrowseRef.current
       if (
         !cur.searchResult &&
         cur.chunkMeta &&
@@ -427,12 +429,12 @@ export function useLogWorkspace({
         !cur.chunkMeta.hasMoreAfter &&
         !cur.trimmedNewer &&
         !cur.trimmedOlder &&
-        cur.browseEntries.length > 0
+        visibleBrowse.length > 0
       ) {
         setActiveTimeBucket(null)
         let firstProbe = null
         let lastProbe = null
-        for (const e of cur.browseEntries) {
+        for (const e of visibleBrowse) {
           const probe = extractEntryTimeProbe(e)
           if (!probe) continue
           if (!firstProbe) firstProbe = probe
@@ -446,10 +448,10 @@ export function useLogWorkspace({
         const { boundaryStatus } = resolveTimeJumpScale(firstProbe, lastProbe, targetSeconds)
         const focusEntry =
           boundaryStatus === 'before_start'
-            ? cur.browseEntries[0]
+            ? visibleBrowse[0]
             : boundaryStatus === 'after_end'
-              ? cur.browseEntries[cur.browseEntries.length - 1]
-              : findClosestEntryBySeconds(cur.browseEntries, targetSeconds)
+              ? visibleBrowse[visibleBrowse.length - 1]
+              : findClosestEntryBySeconds(visibleBrowse, targetSeconds)
         if (!focusEntry) return { ok: false, status: 'no_timestamps' }
         return { ok: true, status: boundaryStatus, focusEntryId: focusEntry.id }
       }
@@ -671,6 +673,7 @@ export function useLogWorkspace({
       (entry) => !matchesExcludeTerms(getEntryRawText(entry), stableDeferredExcludeTerms, caseSensitive)
     )
   }, [browseState.entries, stableDeferredExcludeTerms, caseSensitive])
+  filteredBrowseRef.current = filteredBrowseEntries
 
   const sortedBrowseEntries = useMemo(
     () => (sortOrder === 'desc' ? [...filteredBrowseEntries].reverse() : filteredBrowseEntries),

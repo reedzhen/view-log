@@ -1,16 +1,30 @@
 import crypto from 'crypto'
 import http, { type IncomingMessage, type ServerResponse } from 'http'
 import type { AddressInfo } from 'net'
+import path from 'path'
 import { pickLocaleText } from '../../shared/locale'
+import {
+  computeIssueBaselineDiff,
+  findYesterdayCounterpart,
+  type IssueBaselineDiff
+} from '../../shared/issueDiff'
 import { desensitizeText, getEntryRawText } from '../../shared/logEntry'
 import type {
+  DateGroup,
   LogEntry,
+  LogFileItem,
   LogLevel,
   McpAuditEntry,
   McpConfigPatch,
   McpRuntimeState
 } from '../../shared/types'
-import { clampInt, formatLocalYmd, MCP_TOOL_NAMES } from '../../shared/utils'
+import {
+  buildMcpPromptText,
+  clampInt,
+  formatLocalYmd,
+  MCP_TOOL_NAMES,
+  type McpPromptName
+} from '../../shared/utils'
 import { readLocalCodeSnippet } from '../ai/debugBriefBuilder'
 import { resolveLocalCodeFile } from '../ideOpener'
 import type { SessionManager } from '../sessionManager'
@@ -99,16 +113,23 @@ export const VIEWLOG_MCP_TOOLS: readonly McpToolDefinition[] = [
   ),
   defineTool(
     'viewlog_analyze_file',
-    'Recommended first tool when investigating a log file: clusters all ERRO/WARN entries by root cause with counts, endpoints, redacted sample logs, and mapped local source file paths.',
+    'Recommended first tool when investigating errors or running daily bug triage: clusters all ERRO/WARN entries by root cause with counts, endpoints, redacted samples, and mapped local source file paths. Omit `file` to auto-select the primary log file for the latest date (or `date`), and set `compareWithYesterday: true` to flag newly introduced clusters (`isNew`) and count deltas (`countDelta`).',
     {
-      file: strProp('Relative log file path from viewlog_list_files.'),
+      file: strProp(
+        'Optional relative log file path from viewlog_list_files. Omit to auto-select the primary error/service log for the target date.'
+      ),
+      date: strProp(
+        'Optional YYYY-MM-DD date group used when `file` is omitted (defaults to the most recent date).'
+      ),
+      compareWithYesterday: boolProp(
+        'Compare against the closest earlier-date counterpart file to mark newly introduced clusters (`isNew`) and count deltas (`countDelta`). Default: false.'
+      ),
       sampleFrom: strProp(
         'When more than 1,000 issues exist, sample earliest (head) or latest (tail). Default: head.',
         ['head', 'tail']
       ),
       maxClusters: intProp(1, 30, 'Maximum number of deduplicated issue clusters to return (default 15).')
-    },
-    ['file']
+    }
   ),
   defineTool(
     'viewlog_search',
@@ -162,6 +183,147 @@ export const VIEWLOG_MCP_TOOLS: readonly McpToolDefinition[] = [
     ['codeLocation']
   )
 ]
+
+interface McpPromptArgument {
+  name: string
+  description: string
+  required?: boolean
+}
+
+export interface McpPromptDefinition {
+  name: McpPromptName
+  description: string
+  arguments?: readonly McpPromptArgument[]
+}
+
+export const VIEWLOG_MCP_PROMPTS: readonly McpPromptDefinition[] = [
+  {
+    name: 'daily_bug_triage',
+    description:
+      'Scan today (or a specific date) logs, compare with yesterday to flag newly introduced errors, and produce a P0/P1/P2 bug triage list with mapped local code locations.',
+    arguments: [
+      {
+        name: 'date',
+        description: 'Optional YYYY-MM-DD date to inspect (defaults to latest available date).',
+        required: false
+      }
+    ]
+  },
+  {
+    name: 'investigate_top_errors',
+    description:
+      'Analyze the most frequent errors in the active log session, inspect context lines, and locate root causes and fixes in the local codebase.',
+    arguments: [
+      {
+        name: 'file',
+        description: 'Optional relative log file path (auto-selects the primary log file when omitted).',
+        required: false
+      }
+    ]
+  },
+  {
+    name: 'trace_request',
+    description:
+      'Trace a single request traceId across all log files for the day in chronological order and pinpoint the first failing or slow step.',
+    arguments: [
+      {
+        name: 'traceId',
+        description: 'Request traceId or request_id to trace across log files.',
+        required: true
+      },
+      {
+        name: 'date',
+        description: 'Optional YYYY-MM-DD date group (defaults to latest date).',
+        required: false
+      }
+    ]
+  },
+  {
+    name: 'release_regression_check',
+    description:
+      'Compare today against yesterday to highlight newly introduced exception types, error spikes, and suspected regressions after a deployment.',
+    arguments: [
+      {
+        name: 'date',
+        description: 'Optional YYYY-MM-DD date group (defaults to latest date).',
+        required: false
+      }
+    ]
+  }
+]
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
+function buildMcpPromptResult(
+  name: string,
+  rawArgs: Record<string, unknown>
+):
+  | {
+      ok: true
+      result: {
+        description: string
+        messages: Array<{ role: 'user'; content: { type: 'text'; text: string } }>
+      }
+    }
+  | { ok: false; message: string } {
+  const def = VIEWLOG_MCP_PROMPTS.find((p) => p.name === name)
+  if (!def) {
+    return { ok: false, message: `Unknown prompt: ${name}` }
+  }
+  const arg = (key: string): string =>
+    typeof rawArgs[key] === 'string' ? (rawArgs[key] as string).trim() : ''
+
+  const date = arg('date')
+  if (def.name !== 'investigate_top_errors' && date && !ISO_DATE_RE.test(date)) {
+    return { ok: false, message: 'Invalid prompt argument: date must be YYYY-MM-DD' }
+  }
+  const traceId = arg('traceId')
+  if (def.name === 'trace_request' && !traceId) {
+    return { ok: false, message: 'Missing required prompt argument: traceId' }
+  }
+  const text = buildMcpPromptText(def.name, { date, file: arg('file'), traceId })
+
+  return {
+    ok: true,
+    result: {
+      description: def.description,
+      messages: [{ role: 'user', content: { type: 'text', text } }]
+    }
+  }
+}
+
+const FILE_CATEGORY_PRIORITY: Record<LogFileItem['category'], number> = {
+  error: 0,
+  service: 1,
+  other: 2,
+  access: 3
+}
+
+function sortFilesByPrimaryPriority(files: readonly LogFileItem[]): LogFileItem[] {
+  return [...files].sort((a, b) => {
+    const aEmpty = a.size === 0
+    const bEmpty = b.size === 0
+    if (aEmpty !== bEmpty) return aEmpty ? 1 : -1
+    const catDiff = FILE_CATEGORY_PRIORITY[a.category] - FILE_CATEGORY_PRIORITY[b.category]
+    if (catDiff !== 0) return catDiff
+    if (a.isGzip !== b.isGzip) return a.isGzip ? 1 : -1
+    if (a.size !== b.size) return b.size - a.size
+    return a.relativePath.localeCompare(b.relativePath)
+  })
+}
+
+function findLogFileItem(groups: readonly DateGroup[], relativePath: string): LogFileItem | null {
+  const normalized = path.posix
+    .normalize(relativePath.replace(/\\/g, '/'))
+    .replace(/^\/+/, '')
+  for (const g of groups) {
+    const found = g.files.find(
+      (f) => f.relativePath === relativePath || f.relativePath === normalized
+    )
+    if (found) return found
+  }
+  return null
+}
 
 function constantTimeTokenEquals(expected: string, provided: string): boolean {
   const a = Buffer.from(expected, 'utf8')
@@ -667,10 +829,13 @@ export class LocalMcpServer {
         id,
         result: {
           protocolVersion: MCP_PROTOCOL_VERSION,
-          capabilities: { tools: { listChanged: false } },
+          capabilities: {
+            tools: { listChanged: false },
+            prompts: { listChanged: false }
+          },
           serverInfo: { name: 'viewlog-mcp', version: '1.0.0' },
           instructions:
-            'Read-only access to the active ViewLog SSH or local log session. Start with viewlog_get_status and viewlog_list_files, then prefer viewlog_analyze_file to get deduplicated ERRO/WARN clusters and mapped local source paths before searching raw lines.'
+            'Read-only access to the active ViewLog SSH or local log session. Start with viewlog_analyze_file (omit `file` to auto-select the latest primary log, set `compareWithYesterday: true` for daily bug triage) or viewlog_list_files before searching raw lines.'
         }
       })
       return
@@ -681,6 +846,29 @@ export class LocalMcpServer {
     }
     if (rpc.method === 'tools/list') {
       this.sendJson(res, 200, { jsonrpc: '2.0', id, result: { tools: VIEWLOG_MCP_TOOLS } })
+      return
+    }
+    if (rpc.method === 'prompts/list') {
+      this.sendJson(res, 200, { jsonrpc: '2.0', id, result: { prompts: VIEWLOG_MCP_PROMPTS } })
+      return
+    }
+    if (rpc.method === 'prompts/get') {
+      const params = rpc.params ?? {}
+      const promptName = typeof params.name === 'string' ? params.name : ''
+      const promptArgs =
+        params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
+          ? (params.arguments as Record<string, unknown>)
+          : {}
+      const built = buildMcpPromptResult(promptName, promptArgs)
+      if (!built.ok) {
+        this.sendJson(res, 200, {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32602, message: built.message }
+        })
+        return
+      }
+      this.sendJson(res, 200, { jsonrpc: '2.0', id, result: built.result })
       return
     }
     if (rpc.method === 'tools/call') {
@@ -850,34 +1038,126 @@ export class LocalMcpServer {
         }
 
         case 'viewlog_analyze_file': {
-          const file = strArg('file')
-          if (!file) return errResult('Missing required parameter: file')
+          let file = strArg('file')
+          const requestedDate = strArg('date')
+          const compareWithYesterday = args.compareWithYesterday === true
+          let groups: DateGroup[] | null = null
+          let currentFileItem: LogFileItem | null = null
+          let autoSelectedFile = false
+          let targetDate: string | undefined
+          let otherFilesInDate: string[] | undefined
+
+          if (!file) {
+            groups = await this.sessionManager.listFiles()
+            const group = requestedDate ? groups.find((g) => g.date === requestedDate) : groups[0]
+            if (!group || group.files.length === 0) {
+              return errResult(
+                requestedDate
+                  ? `No log files found for date ${requestedDate}.`
+                  : 'No log files found in the active ViewLog session.',
+                'no files found'
+              )
+            }
+            const [primary, ...rest] = sortFilesByPrimaryPriority(group.files)
+            currentFileItem = primary
+            file = primary.relativePath
+            autoSelectedFile = true
+            targetDate = group.date
+            if (rest.length > 0) {
+              otherFilesInDate = rest.slice(0, 10).map((f) => f.relativePath)
+            }
+          } else if (compareWithYesterday) {
+            groups = await this.sessionManager.listFiles({ reuseCache: true })
+            currentFileItem = findLogFileItem(groups, file)
+            if (!currentFileItem) {
+              groups = await this.sessionManager.listFiles()
+              currentFileItem = findLogFileItem(groups, file)
+            }
+            targetDate = currentFileItem?.date
+          }
 
           const sampleFrom = args.sampleFrom === 'tail' ? 'tail' : 'head'
           const maxClusters = clampInt(args.maxClusters, 15, 1, 30)
           const report = await this.sessionManager.analyzeFile({ file, maxEntries: 1000, sampleFrom })
           const localProjectDir = this.sessionManager.getStatus().localProjectDir
 
+          let baselineDiff: IssueBaselineDiff | null = null
+          let baselineTruncated = false
+          let baselineError: string | undefined
+          if (compareWithYesterday && groups && currentFileItem) {
+            const counterpart = findYesterdayCounterpart(currentFileItem, groups)
+            if (counterpart) {
+              try {
+                const baselineReport = await this.sessionManager.analyzeFile({
+                  file: counterpart.relativePath,
+                  maxEntries: 1000,
+                  sampleFrom
+                })
+                baselineTruncated = baselineReport.truncated
+                baselineDiff = computeIssueBaselineDiff(report, baselineReport, counterpart.date)
+              } catch (err) {
+                baselineError = redact(err instanceof Error ? err.message : String(err))
+              }
+            }
+          }
+          const newClusterIdSet = baselineDiff ? new Set(baselineDiff.newClusterIds) : null
+          // When comparing against yesterday, surface newly introduced clusters first within each
+          // severity level so low-frequency regressions are not truncated behind high-count baseline noise.
+          const orderedClusters =
+            newClusterIdSet && newClusterIdSet.size > 0
+              ? [...report.clusters].sort((a, b) => {
+                  if (a.level !== b.level) return a.level === 'ERRO' ? -1 : 1
+                  const aNew = newClusterIdSet.has(a.id) ? 1 : 0
+                  const bNew = newClusterIdSet.has(b.id) ? 1 : 0
+                  if (aNew !== bNew) return bNew - aNew
+                  return b.count - a.count
+                })
+              : report.clusters
+
           const json = formatBoundedListJson(
             {
               file: report.file,
+              date: targetDate,
+              autoSelectedFile: autoSelectedFile || undefined,
+              otherFilesInDate,
               masked: mask,
               errorCount: report.errorCount,
               warnCount: report.warnCount,
               clusterCount: report.clusterCount,
               truncated: report.truncated,
-              sampleFrom: report.sampleFrom
+              sampleFrom: report.sampleFrom,
+              ...(compareWithYesterday
+                ? {
+                    baseline: baselineDiff
+                      ? {
+                          file: baselineDiff.baselineFile,
+                          date: baselineDiff.baselineDate,
+                          newClusterCount: baselineDiff.newClusterIds.length,
+                          resolvedCount: baselineDiff.resolvedCount,
+                          truncated: baselineTruncated
+                        }
+                      : null,
+                    ...(baselineError ? { baselineError } : {})
+                  }
+                : {})
             },
             'clusters',
-            report.clusters.slice(0, maxClusters),
+            orderedClusters.slice(0, maxClusters),
             (c) => {
               const resolved =
                 c.codeLocation && localProjectDir?.trim()
                   ? resolveLocalCodeFile(localProjectDir, c.codeLocation)
                   : null
+              const isNew = newClusterIdSet?.has(c.id) ? true : undefined
+              const countDelta =
+                baselineDiff && !isNew && c.id in baselineDiff.countDeltaById
+                  ? baselineDiff.countDeltaById[c.id]
+                  : undefined
               return {
                 level: c.level,
                 count: c.count,
+                isNew,
+                countDelta,
                 title: redact(c.title),
                 detail: c.detail ? redact(c.detail) : undefined,
                 httpEndpoint: c.httpEndpoint ? redact(c.httpEndpoint) : undefined,
@@ -896,7 +1176,10 @@ export class LocalMcpServer {
             maxChars,
             'omittedClusters'
           )
-          return okRaw(json, `${file} · ${report.clusterCount} cluster(s)`)
+          return okRaw(
+            json,
+            `${file} · ${report.clusterCount} cluster(s)${baselineDiff ? ` · +${baselineDiff.newClusterIds.length} new` : ''}`
+          )
         }
 
         case 'viewlog_search': {
@@ -1042,7 +1325,7 @@ export class LocalMcpServer {
           return errResult(`Unknown tool: ${toolName}`, 'unknown tool')
       }
     } catch (err) {
-      return errResult(err instanceof Error ? err.message : String(err))
+      return errResult(redact(err instanceof Error ? err.message : String(err)))
     }
   }
 }

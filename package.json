@@ -1,6 +1,6 @@
 {
   "name": "view-log",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "Fast, read-only desktop SSH & local log viewer with daily grouping, remote grep, stack-to-IDE jump, issue clustering, and live tail",
   "license": "MIT",
   "keywords": [
@@ -25,7 +25,7 @@
     "version:patch": "node scripts/bump-version.mjs patch",
     "version:minor": "node scripts/bump-version.mjs minor",
     "version:major": "node scripts/bump-version.mjs major",
-    "package:mac": "pnpm build && node scripts/package-mac.mjs dir",
+    "package:mac": "VIEWLOG_BUILD_CHANNEL=test pnpm build && node scripts/package-mac.mjs dir",
     "package:mac:dmg": "pnpm build && node scripts/package-mac.mjs dmg && node scripts/organize-release.mjs mac",
     "package:win": "pnpm build && electron-builder --win nsis portable --x64 --publish never && node scripts/organize-release.mjs win",
     "package:win:dir": "pnpm build && electron-builder --win dir --x64 --publish never",

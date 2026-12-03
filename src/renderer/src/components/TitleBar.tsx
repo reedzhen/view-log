@@ -16,6 +16,7 @@ import { usePopoverDismiss } from '../hooks/useAnimatedPresence'
 import { useI18n } from '../i18n'
 import { formatBytes } from '../utils/format'
 import { AppLogo } from './AppLogo'
+import { TestBuildBadge } from './SlideOverDrawer'
 import {
   deriveUpdateView,
   runUpdateIpc,
@@ -109,6 +110,7 @@ export function TitleBar({
             <span className="text-[12.5px] font-medium tracking-tight text-[var(--vl-text-muted)]">
               ViewLog
             </span>
+            <TestBuildBadge testId="titlebar-test-badge" />
           </div>
         ) : (
           <>
@@ -121,6 +123,7 @@ export function TitleBar({
             >
               <AppLogo size={18} />
               <span className="text-[13px] font-semibold tracking-tight">ViewLog</span>
+              <TestBuildBadge testId="titlebar-test-badge" />
             </button>
 
             <button

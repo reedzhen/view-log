@@ -3,7 +3,7 @@ import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   main: {
     plugins: [externalizeDepsPlugin()],
     build: {
@@ -27,9 +27,14 @@ export default defineConfig({
     }
   },
   renderer: {
+    define: {
+      __VIEWLOG_TEST_BUILD__: JSON.stringify(
+        process.env.VIEWLOG_BUILD_CHANNEL === 'test' || mode === 'development'
+      )
+    },
     build: {
       minify: 'esbuild'
     },
     plugins: [react(), tailwindcss()]
   }
-})
+}))

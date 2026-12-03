@@ -22,7 +22,7 @@ import { useAnimatedPresence } from '../hooks/useAnimatedPresence'
 import { useI18n, type MessageKey } from '../i18n'
 import { THEME_OPTIONS, getThemeOption } from '../utils/themes'
 import { McpSettingsPanel } from './McpSettingsPanel'
-import { SegmentedPicker, SettingSwitchRow } from './SlideOverDrawer'
+import { SegmentedPicker, SettingSwitchRow, TestBuildBadge } from './SlideOverDrawer'
 import {
   deriveUpdateView,
   runUpdateIpc,
@@ -42,7 +42,6 @@ interface SettingsModalProps {
   idlePolicy: IdleDisconnectPolicy
   defaultSortOrder: 'asc' | 'desc'
   defaultDateRange: DefaultDateRange
-  logSyntaxHighlight: boolean
   mcpState: McpRuntimeState | null
   updateState: AppUpdateState | null
   onChangeTheme: (theme: ThemeId) => void
@@ -50,7 +49,6 @@ interface SettingsModalProps {
   onUpdateIdlePolicy: (patch: Partial<IdleDisconnectPolicy>) => void
   onChangeDefaultSortOrder: (order: 'asc' | 'desc') => void
   onChangeDefaultDateRange: (range: DefaultDateRange) => void
-  onChangeLogSyntaxHighlight: (enabled: boolean) => void
   showToast: (kind: 'info' | 'error', text: string) => void
   onSelectTab: (tab: SettingsTab) => void
   onClose: () => void
@@ -122,7 +120,6 @@ export function SettingsModal({
   idlePolicy,
   defaultSortOrder,
   defaultDateRange,
-  logSyntaxHighlight,
   mcpState,
   updateState,
   onChangeTheme,
@@ -130,7 +127,6 @@ export function SettingsModal({
   onUpdateIdlePolicy,
   onChangeDefaultSortOrder,
   onChangeDefaultDateRange,
-  onChangeLogSyntaxHighlight,
   showToast,
   onSelectTab,
   onClose
@@ -230,6 +226,44 @@ export function SettingsModal({
     transferText
   } = upd
   const downloadSizeSuffix = transferText ? ` · ${transferText}` : ''
+  const updateStatusNode = checkingUpdate
+    ? t('settings.update.checking')
+    : downloadingUpdate && latestVersion
+      ? `${t('settings.update.downloading', {
+          latest: latestVersion,
+          progress: downloadPercent
+        })}${downloadSizeSuffix}`
+      : updateState?.error
+        ? (
+            <>
+              <span>{updateState.error}</span>
+              {latestVersion && updateMode !== 'manual' && (
+                <button
+                  type="button"
+                  data-testid="settings-update-fallback-btn"
+                  onClick={() =>
+                    runUpdateIpc(() => window.viewLog.openUpdateDownload(), showToast)
+                  }
+                  className="ml-1.5 inline-flex items-center gap-0.5 text-[var(--vl-accent-text)] underline underline-offset-2 hover:opacity-85"
+                >
+                  <span>{t('settings.update.download')}</span>
+                  <ArrowSquareOut size={11} />
+                </button>
+              )}
+            </>
+          )
+        : downloadedUpdate && latestVersion
+          ? updateMode === 'auto'
+            ? t('settings.update.downloadedAuto', { latest: latestVersion })
+            : t('settings.update.downloadedInstaller', { latest: latestVersion })
+          : updateAvailable && latestVersion
+            ? t('settings.update.available', {
+                latest: latestVersion,
+                current: displayVersion || '?'
+              })
+            : updateStatus === 'up-to-date'
+              ? t('settings.update.upToDate', { version: displayVersion || '?' })
+              : null
 
   const translateY = offset.y + (visible ? 0 : 8)
 
@@ -291,9 +325,10 @@ export function SettingsModal({
           {displayVersion && (
             <div
               data-testid="settings-app-version"
-              className="mt-auto flex items-center gap-1.5 px-2.5 pt-2 font-mono text-[11px] text-[var(--vl-text-dim)] select-all"
+              className="mt-auto flex flex-wrap items-center gap-1.5 px-2.5 pt-2 font-mono text-[11px] text-[var(--vl-text-dim)] select-all"
             >
               <span>ViewLog v{displayVersion}</span>
+              <TestBuildBadge testId="settings-test-badge" compact />
               {updateAvailable && (
                 <span
                   className="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -464,17 +499,6 @@ export function SettingsModal({
                       onSelect={setLocale}
                     />
                   </div>
-
-                  <div className="pt-0.5">
-                    <SettingSwitchRow
-                      mutedTitle
-                      title={t('settings.reading.syntaxTitle')}
-                      description={t('settings.reading.syntaxDesc')}
-                      checked={logSyntaxHighlight}
-                      testId="settings-log-syntax-toggle"
-                      onChange={() => onChangeLogSyntaxHighlight(!logSyntaxHighlight)}
-                    />
-                  </div>
                 </div>
 
                 <div className="space-y-3 border-t border-[var(--vl-border-subtle)] pt-4">
@@ -484,63 +508,22 @@ export function SettingsModal({
                         <div className="text-xs font-medium text-[var(--vl-text)]">
                           {t('settings.update.title')}
                         </div>
-                        <p
-                          data-testid="settings-update-status"
-                          className="mt-0.5 text-[11.5px]"
-                          style={{
-                            color:
-                              updateState?.error
-                                ? 'var(--vl-erro)'
-                                : updateAvailable
-                                  ? 'var(--vl-accent-text)'
-                                  : 'var(--vl-text-muted)'
-                          }}
-                        >
-                          {checkingUpdate
-                            ? t('settings.update.checking')
-                            : downloadingUpdate && latestVersion
-                              ? `${t('settings.update.downloading', {
-                                  latest: latestVersion,
-                                  progress: downloadPercent
-                                })}${downloadSizeSuffix}`
-                              : updateState?.error
-                                ? (
-                                    <>
-                                      <span>{updateState.error}</span>
-                                      {latestVersion && updateMode !== 'manual' && (
-                                        <button
-                                          type="button"
-                                          data-testid="settings-update-fallback-btn"
-                                          onClick={() =>
-                                            runUpdateIpc(() => window.viewLog.openUpdateDownload(), showToast)
-                                          }
-                                          className="ml-1.5 inline-flex items-center gap-0.5 text-[var(--vl-accent-text)] underline underline-offset-2 hover:opacity-85"
-                                        >
-                                          <span>{t('settings.update.download')}</span>
-                                          <ArrowSquareOut size={11} />
-                                        </button>
-                                      )}
-                                    </>
-                                  )
-                                : downloadedUpdate && latestVersion
-                                  ? updateMode === 'auto'
-                                    ? t('settings.update.downloadedAuto', { latest: latestVersion })
-                                    : t('settings.update.downloadedInstaller', {
-                                        latest: latestVersion
-                                      })
-                                  : updateAvailable && latestVersion
-                                    ? t('settings.update.available', {
-                                        latest: latestVersion,
-                                        current: displayVersion || '?'
-                                      })
-                                    : updateStatus === 'up-to-date'
-                                      ? t('settings.update.upToDate', {
-                                          version: displayVersion || '?'
-                                        })
-                                      : t('settings.update.current', {
-                                          version: displayVersion || '?'
-                                        })}
-                        </p>
+                        {updateStatusNode && (
+                          <p
+                            data-testid="settings-update-status"
+                            className="mt-0.5 text-[11.5px]"
+                            style={{
+                              color:
+                                updateState?.error
+                                  ? 'var(--vl-erro)'
+                                  : updateAvailable
+                                    ? 'var(--vl-accent-text)'
+                                    : 'var(--vl-text-muted)'
+                            }}
+                          >
+                            {updateStatusNode}
+                          </p>
+                        )}
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
                         {downloadingUpdate ? (
@@ -595,7 +578,6 @@ export function SettingsModal({
 
                   <SettingSwitchRow
                     title={t('settings.update.autoTitle')}
-                    description={t('settings.update.autoDesc')}
                     checked={updateState?.autoCheck ?? true}
                     testId="settings-update-auto-toggle"
                     onChange={() =>
