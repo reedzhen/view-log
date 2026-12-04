@@ -23,7 +23,13 @@ function makeTmpDir(prefix: string): string {
   return dir
 }
 
-function createMcpHarness(opts?: { idleUnitMs?: number; bindPortOverride?: number }) {
+function createMcpHarness(opts?: {
+  idleUnitMs?: number
+  bindPortOverride?: number
+  rateLimitWindowMs?: number
+  rateLimitBudget?: number
+  maxQueuedCalls?: number
+}) {
   const storeDir = makeTmpDir('viewlog-mcp-store-')
   const knownHosts = new KnownHostsStore(path.join(storeDir, 'known_hosts.json'))
   const profiles = new ProfileStore(path.join(storeDir, 'profiles.json'), {
@@ -37,11 +43,12 @@ function createMcpHarness(opts?: { idleUnitMs?: number; bindPortOverride?: numbe
     opts?.idleUnitMs ? { idleUnitMs: opts.idleUnitMs } : undefined
   )
   const mcpStore = new McpConfigStore(path.join(storeDir, 'mcp-settings.json'))
-  const mcp = new LocalMcpServer(
-    mcpStore,
-    sessionManager,
-    opts?.bindPortOverride !== undefined ? { bindPortOverride: opts.bindPortOverride } : undefined
-  )
+  const mcp = new LocalMcpServer(mcpStore, sessionManager, {
+    ...(opts?.bindPortOverride !== undefined ? { bindPortOverride: opts.bindPortOverride } : {}),
+    ...(opts?.rateLimitWindowMs !== undefined ? { rateLimitWindowMs: opts.rateLimitWindowMs } : {}),
+    ...(opts?.rateLimitBudget !== undefined ? { rateLimitBudget: opts.rateLimitBudget } : {}),
+    ...(opts?.maxQueuedCalls !== undefined ? { maxQueuedCalls: opts.maxQueuedCalls } : {})
+  })
   cleanups.push(() => sessionManager.dispose())
   cleanups.push(() => mcp.dispose())
   return { sessionManager, mcpStore, mcp }
@@ -118,7 +125,8 @@ describe('Local Read-Only MCP Server (Stage 2)', () => {
       enabled: false,
       port: 17820,
       maskSensitive: true,
-      allowWakeIdleSession: false
+      allowWakeIdleSession: false,
+      rateLimitEnabled: true
     })
     expect(initial.token.startsWith('vl_mcp_')).toBe(true)
 
@@ -138,9 +146,18 @@ describe('Local Read-Only MCP Server (Stage 2)', () => {
       JSON.stringify({ enabled: true, port: 18123, token: 12345, maskSensitive: false }),
       'utf8'
     )
-    const repaired = new McpConfigStore(cfgPath).get()
-    expect(repaired).toMatchObject({ enabled: true, port: 18123, maskSensitive: false })
+    const repairedStore = new McpConfigStore(cfgPath)
+    const repaired = repairedStore.get()
+    expect(repaired).toMatchObject({
+      enabled: true,
+      port: 18123,
+      maskSensitive: false,
+      rateLimitEnabled: true
+    })
     expect(repaired.token.startsWith('vl_mcp_')).toBe(true)
+
+    repairedStore.update({ rateLimitEnabled: false })
+    expect(new McpConfigStore(cfgPath).get().rateLimitEnabled).toBe(false)
   })
 
   it('enforces security boundaries (auth, Host DNS rebinding, Origin, body limit, traversal) and serves all 7 read-only tools', async () => {
@@ -896,6 +913,132 @@ describe('Local Read-Only MCP Server (Stage 2)', () => {
       serverDefaultDaily.json.result as { messages: Array<{ content: { text: string } }> }
     ).messages[0].content.text
     expect(serverText).toBe(buildMcpPromptText('daily_bug_triage'))
+  })
+
+  it('enforces sliding-window rate limit and queue depth cap on session tools while sparing status checks', async () => {
+    const logDir = makeTmpDir('viewlog-mcp-rl-')
+    fs.writeFileSync(
+      path.join(logDir, 'error-2026-12-04.log'),
+      '2026-12-04T10:00:00.000+08:00 [ERRO] sample error line\n',
+      'utf8'
+    )
+
+    const { sessionManager, mcp } = createMcpHarness({
+      bindPortOverride: 0,
+      rateLimitWindowMs: 1200,
+      rateLimitBudget: 2,
+      maxQueuedCalls: 1
+    })
+    await sessionManager.connect({
+      mode: 'local',
+      host: '',
+      port: 22,
+      username: '',
+      logDirs: [logDir]
+    })
+
+    const started = await mcp.updateConfig({ enabled: true })
+    const port = Number(new URL(started.endpoint).port)
+    const token = started.config.token
+
+    const callTool = async (name: string, args: Record<string, unknown> = {}) => {
+      const res = await callMcpRpc(port, token, {
+        id: 1,
+        method: 'tools/call',
+        params: { name, arguments: args }
+      })
+      return res.json.result as { isError?: boolean; content: Array<{ text: string }> }
+    }
+
+    // Two session queries fill the 2-call sliding window
+    const first = await callTool('viewlog_analyze_file')
+    expect(first.isError).toBeUndefined()
+    const second = await callTool('viewlog_list_files')
+    expect(second.isError).toBeUndefined()
+
+    // Next session query exceeds window budget and is rejected + audited once (storm coalesced)
+    let stateChanges = 0
+    const offState = mcp.onStateChange(() => {
+      stateChanges++
+    })
+    const blocked = await callTool('viewlog_list_files')
+    expect(blocked.isError).toBe(true)
+    expect(blocked.content[0].text).toContain('Rate limit exceeded')
+    expect(mcp.getState().recentCalls[0]).toMatchObject({
+      tool: 'viewlog_list_files',
+      ok: false
+    })
+    const auditCountAfterFirstBlock = mcp.getState().recentCalls.length
+    for (let i = 0; i < 6; i++) {
+      const again = await callTool('viewlog_list_files')
+      expect(again.isError).toBe(true)
+    }
+    offState()
+    expect(stateChanges).toBe(1)
+    expect(mcp.getState().recentCalls.length).toBe(auditCountAfterFirstBlock)
+    expect(mcp.getState().recentCalls.some((c) => c.ok && c.tool === 'viewlog_analyze_file')).toBe(
+      true
+    )
+
+    // Lightweight status tool is never rate-limited
+    const status = await callTool('viewlog_get_status')
+    expect(status.isError).toBeUndefined()
+    expect(JSON.parse(status.content[0].text)).toMatchObject({ rateLimitEnabled: true })
+
+    // Turning off rateLimitEnabled immediately lifts the block
+    await mcp.updateConfig({ rateLimitEnabled: false })
+    const unblocked = await callTool('viewlog_list_files')
+    expect(unblocked.isError).toBeUndefined()
+
+    // Queue depth cap (1 running + 1 queued = 2 max in-flight) rejects burst excess immediately
+    await mcp.updateConfig({ rateLimitEnabled: true })
+    await new Promise((r) => setTimeout(r, 1250))
+    const origList = sessionManager.listFiles.bind(sessionManager)
+    const listSpy = vi.spyOn(sessionManager, 'listFiles').mockImplementation(async (opts) => {
+      await new Promise((r) => setTimeout(r, 120))
+      return origList(opts)
+    })
+    try {
+      const burst = await Promise.all([
+        callTool('viewlog_list_files'),
+        callTool('viewlog_list_files'),
+        callTool('viewlog_list_files'),
+        callTool('viewlog_list_files')
+      ])
+      const okCount = burst.filter((r) => !r.isError).length
+      const queueBlocked = burst.filter(
+        (r) => r.isError && r.content[0].text.includes('too many concurrent')
+      )
+      expect(okCount).toBe(2)
+      expect(queueBlocked.length).toBeGreaterThanOrEqual(2)
+    } finally {
+      listSpy.mockRestore()
+    }
+
+    // Restart resets sliding window; thrown tool error still releases its concurrency slot
+    await mcp.updateConfig({ enabled: false })
+    const restarted = await mcp.updateConfig({ enabled: true })
+    const restartedPort = Number(new URL(restarted.endpoint).port)
+    const callRestarted = async (name: string) => {
+      const res = await callMcpRpc(restartedPort, token, {
+        id: 2,
+        method: 'tools/call',
+        params: { name, arguments: {} }
+      })
+      return res.json.result as { isError?: boolean; content: Array<{ text: string }> }
+    }
+    const failOnceSpy = vi
+      .spyOn(sessionManager, 'listFiles')
+      .mockRejectedValueOnce(new Error('transient read error'))
+    try {
+      const failed = await callRestarted('viewlog_list_files')
+      expect(failed.isError).toBe(true)
+      expect(failed.content[0].text).toContain('transient read error')
+      const recovered = await callRestarted('viewlog_list_files')
+      expect(recovered.isError).toBeUndefined()
+    } finally {
+      failOnceSpy.mockRestore()
+    }
   })
 
   it('reports port-in-use error cleanly without crashing', async () => {

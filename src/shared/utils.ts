@@ -118,6 +118,31 @@ export function buildMcpPromptText(
   }
 }
 
+/** Build a paste-ready instruction prompt so an AI coding agent can configure ViewLog MCP automatically. */
+export function buildMcpSetupPrompt(endpoint: string, token: string, locale?: Locale): string {
+  return pickLocaleText(
+    [
+      '请帮我配置名为 viewlog 的本地只读 MCP 服务（用于读取我当前在 ViewLog 中连接的日志）：',
+      '- 名称：viewlog',
+      '- 传输方式：Streamable HTTP',
+      `- URL：${endpoint}`,
+      `- 请求头：Authorization: Bearer ${token}`,
+      '',
+      '请自动写入你当前客户端对应的 MCP 配置（保留已有其他 MCP 项，不要覆盖）。配好后调用一次 viewlog_get_status 验证连通并告诉我结果。'
+    ].join('\n'),
+    [
+      'Please configure a local read-only MCP server named viewlog (for reading the active log session in ViewLog):',
+      '- Name: viewlog',
+      '- Transport: Streamable HTTP',
+      `- URL: ${endpoint}`,
+      `- Header: Authorization: Bearer ${token}`,
+      '',
+      "Add it to your current client's MCP configuration without overwriting existing MCP servers. After configuring, call viewlog_get_status once to verify connectivity and report the result."
+    ].join('\n'),
+    locale
+  )
+}
+
 /**
  * Safely parse and clamp an integer within `[min, max]`, preserving explicit `0`
  * (unlike `Number(v) || fallback`) and falling back only when input is missing/non-finite.

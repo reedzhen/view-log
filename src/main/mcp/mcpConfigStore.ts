@@ -32,6 +32,7 @@ export class McpConfigStore {
       token: generateMcpToken(),
       maskSensitive: true,
       allowWakeIdleSession: false,
+      rateLimitEnabled: true,
       maxOutputChars: DEFAULT_MCP_MAX_OUTPUT_CHARS
     }
   }
@@ -54,6 +55,8 @@ export class McpConfigStore {
         maskSensitive: typeof raw.maskSensitive === 'boolean' ? raw.maskSensitive : true,
         allowWakeIdleSession:
           typeof raw.allowWakeIdleSession === 'boolean' ? raw.allowWakeIdleSession : false,
+        rateLimitEnabled:
+          typeof raw.rateLimitEnabled === 'boolean' ? raw.rateLimitEnabled : true,
         maxOutputChars: clampMaxOutputChars(raw.maxOutputChars, DEFAULT_MCP_MAX_OUTPUT_CHARS)
       }
       this.cache = loaded
@@ -80,6 +83,10 @@ export class McpConfigStore {
         typeof patch.allowWakeIdleSession === 'boolean'
           ? patch.allowWakeIdleSession
           : current.allowWakeIdleSession,
+      rateLimitEnabled:
+        typeof patch.rateLimitEnabled === 'boolean'
+          ? patch.rateLimitEnabled
+          : current.rateLimitEnabled,
       maxOutputChars:
         patch.maxOutputChars !== undefined
           ? clampMaxOutputChars(patch.maxOutputChars, current.maxOutputChars)

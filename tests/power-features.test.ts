@@ -33,7 +33,17 @@ import {
 } from '../src/shared/sentinel'
 import { enUS } from '../src/renderer/src/i18n/en-US'
 import { zhCN } from '../src/renderer/src/i18n/zh-CN'
-import { buildMcpPromptText } from '../src/shared/utils'
+import {
+  buildInitialSnowState,
+  computeCardCornerDrop,
+  computeSnowCapProfile,
+  depositSnow,
+  getSnowCapSpan,
+  isInsideCardBounds,
+  resolveCardSnowHit,
+  settleSnowBins
+} from '../src/renderer/src/components/snowfallPhysics'
+import { buildMcpPromptText, buildMcpSetupPrompt } from '../src/shared/utils'
 import { findStackLocationSpan, parseCodeLocation } from '../src/shared/codeLocation'
 import { getActiveLocale, pickLocaleText, setActiveLocale } from '../src/shared/locale'
 import {
@@ -1040,5 +1050,109 @@ describe('Responsive sidebar resizing & window bounds persistence', () => {
     expect(buildMcpPromptText('release_regression_check', { date: '2026-12-03' }, 'zh-CN')).toContain(
       'date: "2026-12-03"'
     )
+    const zhSetup = buildMcpSetupPrompt('http://127.0.0.1:17820/mcp', 'vl_mcp_demo', 'zh-CN')
+    const enSetup = buildMcpSetupPrompt('http://127.0.0.1:17820/mcp', 'vl_mcp_demo', 'en-US')
+    expect(zhSetup).toContain('http://127.0.0.1:17820/mcp')
+    expect(zhSetup).toContain('Authorization: Bearer vl_mcp_demo')
+    expect(zhSetup).toContain('viewlog_get_status')
+    expect(enSetup).toContain('http://127.0.0.1:17820/mcp')
+    expect(enSetup).toContain('Authorization: Bearer vl_mcp_demo')
+    expect(enSetup).toContain('viewlog_get_status')
+  })
+
+  it('keeps home snowfall cap non-self-intersecting, bounded under long deposition, and safe on narrow cards', () => {
+    const card = { left: 120, top: 180, width: 680, height: 390 }
+    const span = getSnowCapSpan(card)
+    expect(span.width).toBeGreaterThan(600)
+    expect(span.right - span.left).toBeCloseTo(span.width, 6)
+
+    const state = buildInitialSnowState(span.width)
+    const initialProfile = computeSnowCapProfile(card, state.bins)
+    expect(initialProfile.topPoints.length).toBe(state.bins.length)
+    expect(initialProfile.bottomPoints.length).toBe(state.bins.length)
+
+    // Top ridge never drops below bottom lip (no endpoint self-intersection) and corners pinch cleanly
+    for (let i = 0; i < initialProfile.topPoints.length; i++) {
+      const top = initialProfile.topPoints[i]
+      const bot = initialProfile.bottomPoints[i]
+      expect(Number.isFinite(top.x) && Number.isFinite(top.y)).toBe(true)
+      expect(Number.isFinite(bot.x) && Number.isFinite(bot.y)).toBe(true)
+      expect(top.y).toBeLessThanOrEqual(bot.y + 1e-6)
+    }
+    expect(initialProfile.topPoints[0].y).toBeCloseTo(initialProfile.bottomPoints[0].y, 6)
+    expect(initialProfile.topPoints.at(-1)!.y).toBeCloseTo(
+      initialProfile.bottomPoints.at(-1)!.y,
+      6
+    )
+
+    // Prolonged snowfall (2000 hits across full span) never flattens drifts into a uniform plateau
+    for (let i = 0; i < 2000; i++) {
+      const u = ((i * 0.61803398875) % 1 + 1) % 1
+      depositSnow(state, u, 0.12)
+    }
+    const inner = Array.from(state.bins.slice(12, state.bins.length - 12))
+    const minH = Math.min(...inner)
+    const maxH = Math.max(...inner)
+    const meanH = inner.reduce((a, b) => a + b, 0) / inner.length
+    const stdDev = Math.sqrt(
+      inner.reduce((acc, h) => acc + (h - meanH) * (h - meanH), 0) / inner.length
+    )
+    expect(maxH).toBeLessThanOrEqual(8.5 + 1e-6)
+    expect(maxH - minH).toBeGreaterThan(2)
+    expect(stdDev).toBeGreaterThan(0.6)
+
+    // Compaction settles accumulated snow back toward initial drifts without undercutting them
+    const beforeSettle = state.bins[Math.floor(state.bins.length / 2)]
+    expect(settleSnowBins(state, 50)).toBe(true)
+    expect(state.bins[Math.floor(state.bins.length / 2)]).toBeLessThanOrEqual(beforeSettle)
+    for (let i = 1; i < state.bins.length - 1; i++) {
+      expect(state.bins[i]).toBeGreaterThanOrEqual(state.initialBins[i] - 1e-6)
+    }
+
+    // Invalid inputs & degenerate narrow/zero card widths never throw or produce NaN
+    expect(depositSnow(state, Number.NaN, 0.1)).toBe(false)
+    expect(depositSnow(state, 0.5, -1)).toBe(false)
+    expect(settleSnowBins(state, 0)).toBe(false)
+    expect(computeCardCornerDrop(0, 0)).toBe(0)
+    expect(computeSnowCapProfile({ left: 0, top: 0, width: 0, height: 0 }, state.bins).topPoints).toEqual([])
+    expect(computeSnowCapProfile({ left: 0, top: 0, width: 20, height: 20 }, state.bins).topPoints).toEqual([])
+
+    // Collision catches 100% of top-edge hits including valley-to-peak horizontal wind drift (no tunneling)
+    const peakBins = new Float32Array(state.bins.length).fill(0.5)
+    const midBin = Math.floor(peakBins.length / 2)
+    peakBins[midBin] = 7.2
+    const midX = span.left + (midBin / (peakBins.length - 1)) * span.width
+    const tunnelCheck = resolveCardSnowHit(card.top - 1.2, midX, card.top - 0.2, card, peakBins)
+    expect(tunnelCheck.hit).toBe(true)
+    expect(tunnelCheck.depositU).toBeCloseTo(0.5, 1)
+
+    // Rounded-corner shoulders outside capSpan still stop snowflakes cleanly without leaking into the card
+    const leftCornerX = card.left + 2
+    const leftCornerRimY = card.top + computeCardCornerDrop(2, card.width)
+    expect(resolveCardSnowHit(leftCornerRimY - 2, leftCornerX, leftCornerRimY + 0.5, card, peakBins)).toEqual({
+      hit: true,
+      depositU: null
+    })
+
+    // Flakes already deep beside/behind the card or outside horizontal bounds do not falsely deposit on top
+    expect(resolveCardSnowHit(card.top + 80, midX, card.top + 82, card, peakBins)).toEqual({
+      hit: false,
+      depositU: null
+    })
+    expect(resolveCardSnowHit(card.top - 2, card.left - 1, card.top + 1, card, peakBins)).toEqual({
+      hit: false,
+      depositU: null
+    })
+    expect(resolveCardSnowHit(Number.NaN, midX, card.top, card, peakBins)).toEqual({
+      hit: false,
+      depositU: null
+    })
+
+    // Spawn exclusion helper protects the card rectangle and snow-cap headroom
+    expect(isInsideCardBounds(midX, card.top + 40, card)).toBe(true)
+    expect(isInsideCardBounds(midX, card.top - 4, card)).toBe(true)
+    expect(isInsideCardBounds(midX, card.top - 20, card)).toBe(false)
+    expect(isInsideCardBounds(card.left - 5, card.top + 40, card)).toBe(false)
+    expect(isInsideCardBounds(midX, card.top + 40, null)).toBe(false)
   })
 })

@@ -529,11 +529,15 @@ export interface McpConfig {
   token: string
   maskSensitive: boolean
   allowWakeIdleSession: boolean
+  rateLimitEnabled: boolean
   maxOutputChars: number
 }
 
 export type McpConfigPatch = Partial<
-  Pick<McpConfig, 'enabled' | 'port' | 'maskSensitive' | 'allowWakeIdleSession' | 'maxOutputChars'>
+  Pick<
+    McpConfig,
+    'enabled' | 'port' | 'maskSensitive' | 'allowWakeIdleSession' | 'rateLimitEnabled' | 'maxOutputChars'
+  >
 >
 
 export interface McpAuditEntry {
@@ -556,6 +560,8 @@ export interface McpRuntimeState {
 
 export const DEFAULT_MCP_PORT = 17820
 export const DEFAULT_MCP_MAX_OUTPUT_CHARS = 24000
+export const DEFAULT_MCP_RATE_LIMIT_PER_MIN = 20
+export const DEFAULT_MCP_MAX_QUEUED_CALLS = 3
 
 export function normalizeMcpPort(port: unknown, fallback = DEFAULT_MCP_PORT): number {
   const num = Number(port)

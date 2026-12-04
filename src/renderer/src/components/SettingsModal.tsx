@@ -347,15 +347,22 @@ export function SettingsModal({
               dragging ? 'cursor-grabbing' : 'cursor-grab'
             }`}
           >
-            <h2 className="text-[15px] font-semibold tracking-tight text-[var(--vl-text)]">
-              {t(activeNav.labelKey)}
-            </h2>
+            <div className="flex min-w-0 items-baseline gap-2.5 pr-3">
+              <h2 className="shrink-0 text-[15px] font-semibold tracking-tight text-[var(--vl-text)]">
+                {t(activeNav.labelKey)}
+              </h2>
+              {activeTab === 'mcp' && (
+                <span className="truncate text-[12px] text-[var(--vl-text-muted)]">
+                  {t('settings.mcp.headerSubtitle')}
+                </span>
+              )}
+            </div>
             <button
               type="button"
               onClick={onClose}
               aria-label={t('settings.close')}
               data-testid="settings-close-btn"
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+              className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
             >
               <X size={15} />
             </button>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Folder,
   HardDrives,
@@ -13,18 +13,16 @@ import {
   formatLogDirsSummary,
   matchesProfileQuery,
   type ConnectionStatus,
-  type ServerProfile,
-  type ThemeId
+  type ServerProfile
 } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { AppLogo } from './AppLogo'
 import { ConfirmDeleteButtons, SegmentedPicker, useConfirmDelete } from './SlideOverDrawer'
-import { StarfieldBackdrop } from './StarfieldBackdrop'
+import { CardFrostOverlay, SnowfallBackdrop } from './SnowfallBackdrop'
 
 interface WelcomeScreenProps {
   profiles: ServerProfile[]
   activeStatus: ConnectionStatus
-  theme: ThemeId
   resolvedMode: 'light' | 'dark'
   quickConnectingId: string | null
   errorMsg: string | null
@@ -32,8 +30,6 @@ interface WelcomeScreenProps {
   onQuickConnect: (profile: ServerProfile) => void
   onEditProfile: (profile: ServerProfile) => void
   onDeleteProfile: (profile: ServerProfile) => Promise<void>
-  onResumeSession: () => void
-  onDisconnectSession: () => void
 }
 
 type ModeFilter = 'all' | 'ssh' | 'local'
@@ -41,18 +37,16 @@ type ModeFilter = 'all' | 'ssh' | 'local'
 export function WelcomeScreen({
   profiles,
   activeStatus,
-  theme,
   resolvedMode,
   quickConnectingId,
   errorMsg,
   onOpenConnect,
   onQuickConnect,
   onEditProfile,
-  onDeleteProfile,
-  onResumeSession,
-  onDisconnectSession
+  onDeleteProfile
 }: WelcomeScreenProps): React.JSX.Element {
   const { t } = useI18n()
+  const cardRef = useRef<HTMLElement | null>(null)
   const [search, setSearch] = useState('')
   const [modeFilter, setModeFilter] = useState<ModeFilter>('all')
   const { confirmDeleteId, setConfirmDeleteId } = useConfirmDelete()
@@ -100,12 +94,17 @@ export function WelcomeScreen({
   const cardBg =
     resolvedMode === 'light'
       ? 'color-mix(in srgb, #ffffff 84%, var(--vl-bg))'
-      : 'color-mix(in srgb, var(--vl-surface) 82%, transparent)'
+      : 'color-mix(in srgb, var(--vl-surface) 88%, transparent)'
 
   const cardShadow =
     resolvedMode === 'light'
       ? '0 12px 32px -18px rgba(15, 23, 42, 0.12), 0 1px 3px rgba(15, 23, 42, 0.04)'
-      : '0 16px 40px -18px rgba(0, 0, 0, 0.56)'
+      : '0 18px 44px -18px rgba(0, 0, 0, 0.62), inset 0 0 0 1px rgba(220, 236, 252, 0.08)'
+
+  const cardBorderColor =
+    resolvedMode === 'light'
+      ? undefined
+      : 'color-mix(in srgb, #cbd5e1 18%, var(--vl-border))'
 
   const isUnfiltered = !search.trim() && modeFilter === 'all'
 
@@ -113,8 +112,8 @@ export function WelcomeScreen({
     <main className="relative -mt-10 flex flex-1 items-center justify-center overflow-hidden bg-[var(--vl-bg)] px-5 pt-15 pb-8 sm:px-8">
       {/* Seamless zenith daylight wash flowing from window top edge */}
       <div aria-hidden="true" className="vl-home-zenith pointer-events-none absolute inset-0" />
-      {/* Deep-space starfield & accent shooting stars (dark mode only) */}
-      <StarfieldBackdrop theme={theme} resolvedMode={resolvedMode} />
+      {/* Gentle snowfall & accumulated card snow cap (dark mode only) */}
+      <SnowfallBackdrop resolvedMode={resolvedMode} cardRef={cardRef} />
       {/* Ultra-subtle paper film grain */}
       <div
         aria-hidden="true"
@@ -123,65 +122,6 @@ export function WelcomeScreen({
       />
 
       <div className="relative z-10 flex w-full max-w-[680px] flex-col">
-        {/* Active Session Return Banner */}
-        {activeStatus.connected && (
-          <div
-            data-testid="active-session-banner"
-            className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-2 text-xs"
-            style={{
-              borderColor: 'var(--vl-accent)',
-              backgroundColor: 'var(--vl-accent-soft)'
-            }}
-          >
-            <div className="flex min-w-0 items-center gap-2">
-              <span
-                className="h-2 w-2 shrink-0 rounded-full"
-                style={{
-                  backgroundColor: activeStatus.idleDisconnected
-                    ? 'var(--vl-warn)'
-                    : 'var(--vl-ctx)'
-                }}
-              />
-              <span className="truncate font-medium text-[var(--vl-text)]">
-                {t(
-                  activeStatus.idleDisconnected ? 'welcome.idleSession' : 'welcome.activeSession',
-                  { label: activeStatus.label ?? '' }
-                )}
-              </span>
-              {activeStatus.logDirs && activeStatus.logDirs.length > 0 && (
-                <span
-                  title={activeStatus.logDirs.join('\n')}
-                  className="hidden truncate font-mono text-[11px] text-[var(--vl-text-muted)] sm:inline"
-                >
-                  {formatLogDirsSummary(activeStatus.logDirs)}
-                </span>
-              )}
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                onClick={onResumeSession}
-                data-testid="resume-session-btn"
-                className="rounded-lg px-2.5 py-1 text-[11px] font-medium transition hover:opacity-90 active:scale-[0.98]"
-                style={{ backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }}
-              >
-                {t('welcome.returnSession')}
-              </button>
-              <button
-                type="button"
-                onClick={onDisconnectSession}
-                data-testid="banner-disconnect-btn"
-                className="rounded-lg border border-[var(--vl-border)] px-2.5 py-1 text-[11px] text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-erro)] hover:text-[var(--vl-erro)]"
-                style={{ backgroundColor: cardBg }}
-              >
-                {activeStatus.idleDisconnected
-                  ? t('switcher.closeSession')
-                  : t('welcome.disconnectSession')}
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* Horizontal Brand Header (bare AppLogo, single crisp CTA) */}
         <header className="mb-5 flex flex-wrap items-center justify-between gap-4 px-1">
           <div className="flex min-w-0 items-center gap-3.5">
@@ -225,17 +165,18 @@ export function WelcomeScreen({
 
         {/* Unified Crisp Launchpad Panel */}
         <section
-          className={`flex flex-col overflow-hidden rounded-2xl border border-[var(--vl-border)] ${
-            resolvedMode === 'dark' ? 'backdrop-blur-[6px]' : ''
-          }`}
+          ref={cardRef}
+          className="relative flex flex-col overflow-hidden rounded-2xl border border-[var(--vl-border)]"
           style={{
             backgroundColor: cardBg,
+            borderColor: cardBorderColor,
             boxShadow: cardShadow
           }}
         >
+          <CardFrostOverlay resolvedMode={resolvedMode} />
           {/* Integrated Command Search & Mode Filter Bar */}
           {profiles.length > 0 && (
-            <div className="flex h-11 shrink-0 items-center gap-2.5 border-b border-[var(--vl-border-subtle)] px-3.5">
+            <div className="relative z-10 flex h-11 shrink-0 items-center gap-2.5 border-b border-[var(--vl-border-subtle)] px-3.5">
               <MagnifyingGlass
                 size={14}
                 className="pointer-events-none shrink-0 text-[var(--vl-text-dim)]"
@@ -273,7 +214,7 @@ export function WelcomeScreen({
           )}
 
           {/* Hairline-Divided Connection List */}
-          <div className="h-[min(340px,calc(100vh-260px))] min-h-[200px] overflow-y-auto divide-y divide-[var(--vl-border-subtle)]">
+          <div className="relative z-10 h-[min(340px,calc(100vh-260px))] min-h-[200px] overflow-y-auto divide-y divide-[var(--vl-border-subtle)]">
             {profiles.length === 0 ? (
               <div className="flex h-full flex-col items-center justify-center px-6 text-center">
                 <div
@@ -465,10 +406,6 @@ export function WelcomeScreen({
             )}
           </div>
         </section>
-
-        <p className="mt-3 text-center text-[11px] text-[var(--vl-text-dim)]">
-          {t('welcome.dropHint')}
-        </p>
       </div>
     </main>
   )

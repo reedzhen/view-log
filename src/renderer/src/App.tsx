@@ -1289,6 +1289,8 @@ export default function App(): React.JSX.Element {
           />
         }
         onGoHome={() => setHomeOpen(true)}
+        onResumeSession={() => setHomeOpen(false)}
+        onDisconnectSession={() => void handleDisconnect()}
         onToggleSidebar={layout.toggleSidebar}
         onOpenGlobalSearch={() => handleOpenGlobalSearch()}
         onRefresh={() => void handleManualRefresh()}
@@ -1301,7 +1303,6 @@ export default function App(): React.JSX.Element {
         <WelcomeScreen
           profiles={profiles}
           activeStatus={status}
-          theme={layout.theme}
           resolvedMode={layout.resolvedMode}
           quickConnectingId={quickConnectingId}
           errorMsg={quickConnectError}
@@ -1309,8 +1310,6 @@ export default function App(): React.JSX.Element {
           onQuickConnect={(p) => void handleQuickConnect(p)}
           onEditProfile={(p) => handleOpenConnectModal({ profileId: p.id })}
           onDeleteProfile={handleDeleteProfileFromHome}
-          onResumeSession={() => setHomeOpen(false)}
-          onDisconnectSession={() => void handleDisconnect()}
         />
       ) : (
         <div className="flex min-h-0 flex-1 overflow-hidden">

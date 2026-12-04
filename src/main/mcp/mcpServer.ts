@@ -9,14 +9,16 @@ import {
   type IssueBaselineDiff
 } from '../../shared/issueDiff'
 import { desensitizeText, getEntryRawText } from '../../shared/logEntry'
-import type {
-  DateGroup,
-  LogEntry,
-  LogFileItem,
-  LogLevel,
-  McpAuditEntry,
-  McpConfigPatch,
-  McpRuntimeState
+import {
+  DEFAULT_MCP_MAX_QUEUED_CALLS,
+  DEFAULT_MCP_RATE_LIMIT_PER_MIN,
+  type DateGroup,
+  type LogEntry,
+  type LogFileItem,
+  type LogLevel,
+  type McpAuditEntry,
+  type McpConfigPatch,
+  type McpRuntimeState
 } from '../../shared/types'
 import {
   buildMcpPromptText,
@@ -33,6 +35,8 @@ import type { McpConfigStore } from './mcpConfigStore'
 const MCP_PROTOCOL_VERSION = '2025-03-26'
 const MAX_REQUEST_BODY_BYTES = 64 * 1024
 const MAX_AUDIT_ENTRIES = 20
+const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000
+const RATE_LIMIT_AUDIT_COALESCE_MS = 3_000
 const VALID_LOG_LEVELS = new Set<LogLevel>(['ERRO', 'WARN', 'INFO', 'DEBU', 'HTTP', 'RAW'])
 const SESSION_TOOLS = new Set<string>([
   'viewlog_list_files',
@@ -442,6 +446,9 @@ export class LocalMcpServer {
   private readonly store: McpConfigStore
   private readonly sessionManager: SessionManager
   private readonly bindPortOverride?: number
+  private readonly rateLimitWindowMs: number
+  private readonly rateLimitBudget: number
+  private readonly maxQueuedCalls: number
   private server: http.Server | null = null
   private pendingServer: http.Server | null = null
   private disposed = false
@@ -449,6 +456,9 @@ export class LocalMcpServer {
   private boundRequestedPort: number | null = null
   private lastError: string | undefined
   private totalCalls = 0
+  private pendingSessionCalls = 0
+  private lastRateLimitAuditAt = 0
+  private readonly sessionCallTimestamps: number[] = []
   private readonly recentCalls: McpAuditEntry[] = []
   private readonly listeners = new Set<(state: McpRuntimeState) => void>()
   private opChain: Promise<void> = Promise.resolve()
@@ -457,11 +467,19 @@ export class LocalMcpServer {
   constructor(
     store: McpConfigStore,
     sessionManager: SessionManager,
-    options?: { bindPortOverride?: number }
+    options?: {
+      bindPortOverride?: number
+      rateLimitWindowMs?: number
+      rateLimitBudget?: number
+      maxQueuedCalls?: number
+    }
   ) {
     this.store = store
     this.sessionManager = sessionManager
     this.bindPortOverride = options?.bindPortOverride
+    this.rateLimitWindowMs = Math.max(1000, options?.rateLimitWindowMs ?? DEFAULT_RATE_LIMIT_WINDOW_MS)
+    this.rateLimitBudget = Math.max(2, options?.rateLimitBudget ?? DEFAULT_MCP_RATE_LIMIT_PER_MIN)
+    this.maxQueuedCalls = Math.max(0, options?.maxQueuedCalls ?? DEFAULT_MCP_MAX_QUEUED_CALLS)
   }
 
   onStateChange(listener: (state: McpRuntimeState) => void): () => void {
@@ -509,6 +527,13 @@ export class LocalMcpServer {
       this.recentCalls.length = MAX_AUDIT_ENTRIES
     }
     this.emitStateChange()
+  }
+
+  private recordRateLimitAudit(tool: string, summary: string): void {
+    const now = Date.now()
+    if (now - this.lastRateLimitAuditAt < RATE_LIMIT_AUDIT_COALESCE_MS) return
+    this.lastRateLimitAuditAt = now
+    this.recordAudit(tool, false, 0, summary)
   }
 
   private runSerial<T>(key: 'opChain' | 'toolChain', task: () => Promise<T>): Promise<T> {
@@ -567,6 +592,8 @@ export class LocalMcpServer {
     this.pendingServer = null
     this.listeningPort = 0
     this.boundRequestedPort = null
+    this.lastRateLimitAuditAt = 0
+    this.sessionCallTimestamps.length = 0
   }
 
   async dispose(): Promise<void> {
@@ -580,6 +607,8 @@ export class LocalMcpServer {
     this.pendingServer = null
     this.listeningPort = 0
     this.boundRequestedPort = null
+    this.lastRateLimitAuditAt = 0
+    this.sessionCallTimestamps.length = 0
     if (!srv) return
     await new Promise<void>((resolve) => {
       try {
@@ -878,9 +907,21 @@ export class LocalMcpServer {
         params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
           ? (params.arguments as Record<string, unknown>)
           : {}
-      const result = SESSION_TOOLS.has(toolName)
-        ? await this.runSerial('toolChain', () => this.executeTool(toolName, args))
-        : await this.executeTool(toolName, args)
+      let result: { content: Array<{ type: 'text'; text: string }>; isError?: boolean }
+      if (SESSION_TOOLS.has(toolName)) {
+        const slot = this.tryAcquireSessionSlot(toolName)
+        if (!slot.ok) {
+          result = slot.result
+        } else {
+          try {
+            result = await this.runSerial('toolChain', () => this.executeTool(toolName, args))
+          } finally {
+            this.pendingSessionCalls = Math.max(0, this.pendingSessionCalls - 1)
+          }
+        }
+      } else {
+        result = await this.executeTool(toolName, args)
+      }
       this.sendJson(res, 200, { jsonrpc: '2.0', id, result })
       return
     }
@@ -890,6 +931,73 @@ export class LocalMcpServer {
       id,
       error: { code: -32601, message: `Method not found: ${String(rpc.method ?? '')}` }
     })
+  }
+
+  private tryAcquireSessionSlot(
+    toolName: string
+  ):
+    | { ok: true }
+    | { ok: false; result: { content: Array<{ type: 'text'; text: string }>; isError: true } } {
+    if (!this.store.get().rateLimitEnabled) {
+      this.pendingSessionCalls++
+      return { ok: true }
+    }
+
+    const maxInFlight = 1 + this.maxQueuedCalls
+    if (this.pendingSessionCalls >= maxInFlight) {
+      this.recordRateLimitAudit(
+        toolName,
+        pickLocaleText('频率保护拦截（并发排队已满）', 'rate limited (queue full)')
+      )
+      return {
+        ok: false,
+        result: {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `Rate limit exceeded: too many concurrent ViewLog log queries queued (max ${maxInFlight}). Wait for running queries to finish before retrying.`
+            }
+          ]
+        }
+      }
+    }
+
+    const now = Date.now()
+    while (
+      this.sessionCallTimestamps.length > 0 &&
+      now - this.sessionCallTimestamps[0] >= this.rateLimitWindowMs
+    ) {
+      this.sessionCallTimestamps.shift()
+    }
+
+    if (this.sessionCallTimestamps.length >= this.rateLimitBudget) {
+      const oldestTs = this.sessionCallTimestamps[0] ?? now
+      const retryAfterSec = Math.max(1, Math.ceil((oldestTs + this.rateLimitWindowMs - now) / 1000))
+      this.recordRateLimitAudit(
+        toolName,
+        pickLocaleText(
+          `频率保护拦截（${retryAfterSec}s 后可重试）`,
+          `rate limited (retry in ${retryAfterSec}s)`
+        )
+      )
+      return {
+        ok: false,
+        result: {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `Rate limit exceeded: max ${this.rateLimitBudget} ViewLog log queries per ${Math.round(this.rateLimitWindowMs / 1000)}s. Wait ${retryAfterSec}s before retrying.`
+            }
+          ]
+        }
+      }
+    }
+
+    this.sessionCallTimestamps.push(now)
+    this.pendingSessionCalls++
+    return { ok: true }
   }
 
   private async ensureActiveSession(): Promise<{ ok: true } | { ok: false; message: string }> {
@@ -978,7 +1086,8 @@ export class LocalMcpServer {
               hasLocalProjectDir: Boolean(st.localProjectDir?.trim()),
               localProjectDir: st.localProjectDir,
               maskSensitive: cfg.maskSensitive,
-              allowWakeIdleSession: cfg.allowWakeIdleSession
+              allowWakeIdleSession: cfg.allowWakeIdleSession,
+              rateLimitEnabled: cfg.rateLimitEnabled
             },
             st.connected
               ? `${st.label ?? st.mode}${st.idleDisconnected ? ' (idle)' : ''}`

@@ -4,7 +4,8 @@ import {
   ArrowsClockwise,
   GearSix,
   MagnifyingGlass,
-  SidebarSimple
+  SidebarSimple,
+  X
 } from '@phosphor-icons/react'
 import type {
   AppUpdateState,
@@ -37,6 +38,8 @@ interface TitleBarProps {
   updateState?: AppUpdateState | null
   connectionSlot: ReactNode
   onGoHome: () => void
+  onResumeSession?: () => void
+  onDisconnectSession?: () => void
   onToggleSidebar: () => void
   onOpenGlobalSearch: () => void
   onRefresh: () => void
@@ -57,6 +60,8 @@ export function TitleBar({
   updateState,
   connectionSlot,
   onGoHome,
+  onResumeSession,
+  onDisconnectSession,
   onToggleSidebar,
   onOpenGlobalSearch,
   onRefresh,
@@ -94,6 +99,15 @@ export function TitleBar({
   }, [showUpdateBadge, updatePopoverOpen])
 
   usePopoverDismiss(updatePopoverOpen, [updateMenuRef], () => setUpdatePopoverOpen(false))
+
+  const homeSessionTooltip = status.connected
+    ? [
+        t(status.idleDisconnected ? 'welcome.idleSession' : 'welcome.activeSession', {
+          label: status.label ?? ''
+        }),
+        ...(status.logDirs ?? [])
+      ].join('\n')
+    : undefined
 
   return (
     <header
@@ -163,8 +177,61 @@ export function TitleBar({
         )}
       </div>
 
-      <div className="app-no-drag flex shrink-0 items-center gap-1">
-        {showUpdateBadge && latestVersion && (
+      {showingHome && status.connected && onResumeSession && onDisconnectSession && (
+        <div
+          data-testid="active-session-banner"
+          className="app-no-drag mx-2 flex min-w-0 max-w-[52%] shrink items-center rounded-full border backdrop-blur-md transition"
+          style={{
+            borderColor: 'color-mix(in srgb, var(--vl-border) 85%, transparent)',
+            backgroundColor: 'color-mix(in srgb, var(--vl-surface-2) 72%, transparent)'
+          }}
+        >
+          <button
+            type="button"
+            onClick={onResumeSession}
+            title={homeSessionTooltip}
+            data-testid="resume-session-btn"
+            className="flex min-w-0 items-center gap-1.5 rounded-l-full py-1 pr-2 pl-2.5 text-[11.5px] transition hover:bg-[var(--vl-hover)]"
+          >
+            <span
+              className="h-1.5 w-1.5 shrink-0 rounded-full"
+              style={{
+                backgroundColor: status.idleDisconnected ? 'var(--vl-warn)' : 'var(--vl-ctx)'
+              }}
+            />
+            <span className="truncate font-medium text-[var(--vl-text)]">
+              {status.label || status.mode}
+            </span>
+            <span className="shrink-0 text-[var(--vl-text-dim)]">·</span>
+            <span className="shrink-0 font-medium" style={{ color: 'var(--vl-accent-text)' }}>
+              {t('welcome.returnSession')}
+            </span>
+          </button>
+          <span className="h-3 w-px shrink-0 bg-[var(--vl-border)]" />
+          <button
+            type="button"
+            onClick={onDisconnectSession}
+            title={
+              status.idleDisconnected
+                ? t('switcher.closeSession')
+                : t('welcome.disconnectSession')
+            }
+            aria-label={
+              status.idleDisconnected
+                ? t('switcher.closeSession')
+                : t('welcome.disconnectSession')
+            }
+            data-testid="banner-disconnect-btn"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-r-full text-[var(--vl-text-muted)] transition hover:text-[var(--vl-erro)]"
+          >
+            <X size={11} weight="bold" />
+          </button>
+        </div>
+      )}
+
+      <div className={`flex items-center ${showingHome ? 'flex-1 justify-end' : 'shrink-0'}`}>
+        <div className="app-no-drag flex shrink-0 items-center gap-1">
+          {showUpdateBadge && latestVersion && (
           <div ref={updateMenuRef} className="relative mr-0.5">
             <button
               type="button"
@@ -344,6 +411,7 @@ export function TitleBar({
         >
           <GearSix size={16} />
         </button>
+        </div>
       </div>
     </header>
   )
