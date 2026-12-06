@@ -10,6 +10,7 @@ import {
 } from 'electron'
 import { pickLocaleText, setActiveLocale, type Locale } from '../shared/locale'
 import {
+  DEFAULT_IDE,
   IPC_CHANNELS,
   type AnalyzeFileRequest,
   type BuildDebugBriefRequest,
@@ -131,7 +132,7 @@ export function registerIpcHandlers(
     const status = sessionManager.getStatus()
     const authoritativeDir = status.connected ? status.localProjectDir ?? '' : ''
     const authoritativeCustomUrl = status.connected ? status.customIdeUrl : undefined
-    const effectiveIde = status.preferredIde ?? 'cursor'
+    const effectiveIde = status.preferredIde ?? DEFAULT_IDE
     return openCodeLocationInIde(
       authoritativeDir,
       req.codeLocation,

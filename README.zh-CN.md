@@ -2,12 +2,12 @@
   <img src="./build/icon.png" alt="ViewLog" width="76" height="76" />
   <h1>ViewLog</h1>
   <p>
-    <strong>连上 SSH 就能查日志的轻量桌面工具，零服务端部署。</strong><br />
-    无需搭建 ELK，告别手敲 <code>grep</code> 与 <code>tail</code>。
+    <strong>只读的 SSH 日志查看桌面端，支持通过本机 MCP 配合 AI 查 Bug。</strong>
   </p>
   <p>
     <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-1f2328" alt="支持 macOS、Windows 与 Linux" />
-    <img src="https://img.shields.io/badge/SSH-只读模式-2ea043" alt="只读 SSH" />
+    <img src="https://img.shields.io/badge/SSH-%E5%8F%AA%E8%AF%BB%E6%A8%A1%E5%BC%8F-2ea043" alt="只读 SSH" />
+    <img src="https://img.shields.io/badge/MCP-%E6%9C%AC%E6%9C%BA%E5%8F%AA%E8%AF%BB-0969da" alt="本机只读 MCP" />
     <img src="https://img.shields.io/badge/license-MIT-5865f2" alt="MIT 开源协议" />
   </p>
   <p>
@@ -16,30 +16,36 @@
 </div>
 
 <p align="center">
-  <img src="./docs/images/workspace.png" alt="ViewLog 主界面：按日期或目录归类日志、时间分布条与可展开多行调用栈" width="100%" />
+  <img src="./docs/images/workspace.png" alt="ViewLog 主界面：按日期或目录归类日志、时间分布条、动态字段分布、按时间跳转、Base64 行内折叠与可展开多行调用栈" width="100%" />
 </p>
 
-## 核心优势
+## 为什么做这个工具
 
-- **零部署，只读安全** -- 直连 SSH 或拖入本地日志即看，不装 Agent、不写远端，安心查线上。
-- **跨文件全局搜索** -- 跨目录、跨日期与 `.gz` 归档一键检索，点结果直跳源文件对应行。
-- **异常汇总与 Trace 追踪** -- 自动聚类刷屏错误并对比昨日变化，点 `traceId` 还原跨文件完整时间线。
-- **顺手的排障体验** -- 实时 `tail -F` 命中提醒、点堆栈直跳本地 IDE、划选即离线解码 JWT 与时间戳。
-- **脱敏协作与 AI MCP** -- 一键脱敏复制给 AI，支持本地只读 MCP 直接对接 Cursor、Claude Code 与 Codex。
+ViewLog 是一个顺手的只读日志查看器：不用搭 ELK，也不用在服务器装 Agent，连上 SSH 就能直接打开上百 MB 的日志和 `.gz` 归档，结构化展示堆栈和字段，快速定位问题（也支持直接拖入本地日志查看）。
 
-## 功能预览
+平时用 AI 一起查线上 Bug 时，直接让 AI 连 SSH 查日志其实挺麻烦：生产环境不放心给 AI 开 Shell 权限，几百 MB 的日志和刷屏报错很容易撑爆上下文、白烧 Token，反复 `grep` 还有把机器负载打高的风险。ViewLog 会先在本地把报错聚类去重、抽好链路，再通过本机 `127.0.0.1` 只读 MCP（默认脱敏、带频率保护）提供给 Claude Code、Codex、Antigravity 等工具；AI 定位完，你可以直接在界面里核对现场、盯复发，点堆栈跳回本地 IDE 改代码。
 
-### 跨文件全局搜索
+## 主要功能
 
-一键跨日期、跨文件与 `.gz` 归档检索关键字，点击命中结果直跳源文件对应行。
+### 大文件查看与跨文件搜索
+
+直接打开上百 MB 的日志和 `.gz` 归档，按日期或目录自动分组，把日志级别、字段和多行堆栈拆清楚。支持跨目录、跨文件快速搜索关键字（含 `level:` 筛选、排除词和正则），点中结果直接跳回上下文，点堆栈可跳到本地 VS Code、JetBrains IDE 或 Zed 的对应行。
 
 <p align="center">
   <img src="./docs/images/global-search.png" alt="跨文件全局搜索抽屉：支持多文件与 .gz 归档检索、按文件筛选及关键词高亮" width="100%" />
 </p>
 
-### 异常汇总与监听复发
+### 本机只读 MCP
 
-自动合并刷屏报错、对比昨日变化，一键监听同类错误复发。
+开启服务后，把生成的配置提示词粘给 Claude Code、Codex 或 Antigravity 就能接上。自带每日巡检、高频报错排查、Trace 追踪和发版回归几个常用提示词，输出默认隐藏密钥、Token、手机号和 IP，也带每分钟请求限流。
+
+<p align="center">
+  <img src="./docs/images/mcp-guide.png" alt="本机只读 MCP 设置面板：开启服务、复制配置提示词与常用排障场景" width="100%" />
+</p>
+
+### 异常聚类与昨日对比
+
+把刷屏的同类报错合并到一起，和昨天对比标出新增或变多的异常。可以直接复制脱敏后的报错摘要发给 AI，也能开启监听盯住发版后有没有复发。
 
 <p align="center">
   <img src="./docs/images/issue-summary.png" alt="异常汇总抽屉：按错误类型聚类、对比昨日标出新增与增减次数、支持监听复发与复制给 AI" width="100%" />
@@ -47,7 +53,7 @@
 
 ### 跨文件 Trace 追踪
 
-点一下 `traceId`，把当天分散在多个文件里的同一请求按时间拼起来。
+点一下日志里的 `traceId`，把当天散落在 Nginx、API 和错误日志里的同一请求按时间拼起来，方便顺着查是哪一步先出的错。
 
 <p align="center">
   <img src="./docs/images/trace-timeline.png" alt="跨文件 Trace 追踪抽屉：按时间顺序关联 API 日志、Nginx 访问日志与错误日志" width="100%" />
@@ -55,16 +61,10 @@
 
 ## 下载使用
 
-前往 [Releases](https://github.com/reedzhen/view-log/releases/latest) 下载对应安装包：
-
-| 平台 | 安装包 | 说明 |
-| :--- | :--- | :--- |
-| **macOS**（`arm64`） | `ViewLog-<ver>-mac-arm64.dmg` | 拖入 Applications 即可使用；支持应用内下载安装包并校验 `SHA256` 后自动打开 |
-| **Windows**（`x64`） | `setup.exe` / `portable.exe` | 安装版支持应用内自动更新；绿色便携版保留浏览器下载 |
-| **Linux**（`x64`） | `.deb` / `.AppImage` | Ubuntu 24.04+ 优先使用 `.deb`（浏览器下载）；`.AppImage` 支持应用内自动更新 |
+前往 [Releases](https://github.com/reedzhen/view-log/releases/latest) 下载对应安装包（支持 macOS `arm64` `.dmg`、Windows `x64` 安装版 / 便携版、Linux `x64` `.deb` / `.AppImage`）。
 
 > [!NOTE]
-> 发布包暂未代码签名。macOS 首次打开若被拦截，右键 `ViewLog.app` 选择「打开」，或执行 `xattr -dr com.apple.quarantine /Applications/ViewLog.app`。
+> macOS 首次打开若被拦截，右键打开或执行：`xattr -dr com.apple.quarantine /Applications/ViewLog.app`
 
 ## 本地开发
 
@@ -78,19 +78,7 @@ pnpm build
 ```
 
 <details>
-<summary>更多特性、快捷键与打包命令</summary>
-
-- **连接与格式**：支持 SSH 密码 / 私钥 / ProxyJump / `~/.ssh/config` 与本地目录拖拽；兼容 Java、Go、Node.js、Python、PHP、C#、JSONL、`logfmt`、Nginx / Apache 访问日志及 `.gz` 归档；内置中英文切换与 12 套浅/深色主题。
-- **安全与资源保护**：远端仅执行只读命令并校验目录与软链边界；启用低优限流、单并发保护与空闲 15 分钟自动断开；凭据存系统钥匙串，主机指纹采用 TOFU `SHA256` 校验，MCP 仅监听 `127.0.0.1`。
-- **本地 IDE 跳转**：支持 Cursor、VS Code、JetBrains IDE、Zed 与自定义 URL 模板。
-
-| 快捷键 | 作用 |
-| :--- | :--- |
-| `Cmd / Ctrl + F` 或 `/` | 聚焦当前文件搜索 |
-| `Cmd / Ctrl + Shift + F` | 跨文件全局搜索 |
-| `Esc` | 清空搜索 / 关闭抽屉 |
-| `Cmd / Ctrl + R` | 刷新日志 |
-| `Cmd / Ctrl + ,` | 打开设置 |
+<summary>打包命令</summary>
 
 ```bash
 pnpm package:mac       # 打包 macOS .app

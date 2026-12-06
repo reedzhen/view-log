@@ -38,7 +38,6 @@ interface IdeDescriptor {
 }
 
 export const IDE_DESCRIPTORS: readonly IdeDescriptor[] = [
-  { value: 'cursor', shortLabel: 'Cursor', displayLabel: 'Cursor' },
   { value: 'vscode', shortLabel: 'VS Code', displayLabel: 'VS Code' },
   { value: 'goland', shortLabel: 'GoLand', displayLabel: 'GoLand' },
   { value: 'idea', shortLabel: 'IDEA', displayLabel: 'IntelliJ IDEA' },

@@ -206,6 +206,17 @@ Host direct-box
     const rawDisk = fs.readFileSync(filePath, 'utf8')
     expect(rawDisk).not.toContain('key-passphrase-secret')
     expect(rawDisk).not.toContain('jump-password-secret')
+
+    // Legacy / removed preferredIde values on disk fall back cleanly to undefined
+    const parsed = JSON.parse(rawDisk) as { profiles: Array<Record<string, unknown>> }
+    parsed.profiles[0].preferredIde = 'removed-ide'
+    fs.writeFileSync(filePath, JSON.stringify(parsed))
+    const reloaded = new ProfileStore(filePath, {
+      isEncryptionAvailable: () => true,
+      encryptString: (plain) => Buffer.from(`ENC:${plain}`, 'utf8'),
+      decryptString: (buf) => buf.toString('utf8').replace(/^ENC:/, '')
+    })
+    expect(reloaded.list()[0]?.preferredIde).toBeUndefined()
   })
 })
 
@@ -239,7 +250,7 @@ describe('Feature 1: Local IDE code jump resolver', () => {
     expect(resolveLocalCodeFile(projectDir, '../../etc/passwd.go:1')).toBeNull()
 
     // URL generation across built-in & custom IDEs
-    expect(buildIdeUrl('cursor', '/tmp/a.go', 42)).toBe('cursor://file/tmp/a.go:42')
+    expect(buildIdeUrl('zed', '/tmp/a.go', 42)).toBe('zed://file/tmp/a.go:42')
     expect(buildIdeUrl('vscode', '/tmp/a.go', 42, 7)).toBe('vscode://file/tmp/a.go:42:7')
     expect(buildIdeUrl('goland', '/tmp/a.go', 42)).toContain('goland://open?')
     expect(buildIdeUrl('pycharm', '/tmp/a.py', 18)).toContain('pycharm://open?')
@@ -278,7 +289,7 @@ describe('Feature 1: Local IDE code jump resolver', () => {
     const res = await openCodeLocationInIde(
       projectDir,
       '/build/repo/internal/logic/queue/dispatcher.go:131',
-      'cursor',
+      'vscode',
       {
         openExternal: async (url) => {
           openedUrl = url
@@ -286,7 +297,7 @@ describe('Feature 1: Local IDE code jump resolver', () => {
       }
     )
     expect(res.ok).toBe(true)
-    expect(openedUrl).toBe(buildIdeUrl('cursor', targetFile, 131))
+    expect(openedUrl).toBe(buildIdeUrl('vscode', targetFile, 131))
 
     // System default editor mode invokes openPath
     let openedSystemPath = ''
@@ -309,7 +320,7 @@ describe('Feature 1: Local IDE code jump resolver', () => {
     const missing = await openCodeLocationInIde(
       projectDir,
       'internal/logic/nonexistent.go:9',
-      'cursor',
+      'vscode',
       { openExternal: async () => {} }
     )
     expect(missing.ok).toBe(false)
@@ -683,8 +694,8 @@ describe('i18n dictionaries & unified codeLocation parser', () => {
     expect(toIdeUriPath('C:\\Users\\alice\\My Project\\main.go')).toBe(
       '/C:/Users/alice/My%20Project/main.go'
     )
-    expect(buildIdeUrl('cursor', 'C:\\Users\\alice\\app\\main.go', 42, 7)).toBe(
-      'cursor://file/C:/Users/alice/app/main.go:42:7'
+    expect(buildIdeUrl('zed', 'C:\\Users\\alice\\app\\main.go', 42, 7)).toBe(
+      'zed://file/C:/Users/alice/app/main.go:42:7'
     )
     expect(buildIdeUrl('vscode', 'D:\\work\\my app\\index.ts', 19)).toBe(
       'vscode://file/D:/work/my%20app/index.ts:19'

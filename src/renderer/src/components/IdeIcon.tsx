@@ -114,29 +114,6 @@ export function IdeIcon({ ide, size = 14 }: IdeIconProps): React.JSX.Element {
   }
 
   switch (ide) {
-    case 'cursor':
-      return (
-        <svg
-          width={size}
-          height={size}
-          viewBox="0 0 24 24"
-          fill="none"
-          aria-hidden="true"
-          className={baseClass}
-        >
-          <path
-            d="M12 2L21 7.2V16.8L12 22L3 16.8V7.2L12 2Z"
-            fill="#1E1E22"
-            stroke="#52525B"
-            strokeWidth="1"
-          />
-          <path d="M12 2L21 7.2L12 12.2L3 7.2L12 2Z" fill="#F4F4F5" />
-          <path d="M12 12.2L21 7.2V16.8L12 22V12.2Z" fill="#A1A1AA" />
-          <path d="M12 12.2L3 7.2V16.8L12 22V12.2Z" fill="#52525B" />
-          <path d="M12 6.8L16.8 9.6L12 12.4L7.2 9.6L12 6.8Z" fill="#FFFFFF" />
-        </svg>
-      )
-
     case 'vscode':
       return (
         <svg

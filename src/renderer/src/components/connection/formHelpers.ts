@@ -1,4 +1,5 @@
 import {
+  DEFAULT_IDE,
   normalizeLogDirsInput,
   type AuthType,
   type ConnectInput,
@@ -66,7 +67,7 @@ export const EMPTY_FORM: FormState = {
   jumpHasSavedPassword: false,
   logDirs: [''],
   localProjectDir: '',
-  preferredIde: 'cursor',
+  preferredIde: DEFAULT_IDE,
   customIdeUrl: '',
   rememberPassword: true,
   hasSavedPassword: false
@@ -93,7 +94,7 @@ export function profileToFormState(p: ServerProfile): FormState {
     jumpHasSavedPassword: Boolean(p.jumpHost?.hasSavedPassword),
     logDirs: p.logDirs.length > 0 ? [...p.logDirs] : [''],
     localProjectDir: p.localProjectDir ?? '',
-    preferredIde: p.preferredIde ?? 'cursor',
+    preferredIde: p.preferredIde ?? DEFAULT_IDE,
     customIdeUrl: p.customIdeUrl ?? '',
     rememberPassword: p.rememberPassword,
     hasSavedPassword: p.hasSavedPassword

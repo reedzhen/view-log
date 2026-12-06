@@ -3,6 +3,7 @@ import path from 'path'
 import { pickLocaleText } from '../shared/locale'
 import {
   MAX_LOG_DIRS,
+  normalizeIdeType,
   normalizeLogDirsInput,
   type AuthType,
   type IdeType,
@@ -188,7 +189,7 @@ export class ProfileStore {
         : undefined,
       logDirs,
       localProjectDir: record.localProjectDir,
-      preferredIde: record.preferredIde,
+      preferredIde: normalizeIdeType(record.preferredIde),
       customIdeUrl: record.customIdeUrl,
       rememberPassword: record.rememberPassword,
       hasSavedPassword: Boolean(record.encryptedPasswordBase64),
@@ -282,7 +283,7 @@ export class ProfileStore {
       logDir: primaryLogDir,
       logDirs: normalizedDirs,
       localProjectDir: input.localProjectDir?.trim() || undefined,
-      preferredIde: input.preferredIde || undefined,
+      preferredIde: normalizeIdeType(input.preferredIde),
       customIdeUrl: input.customIdeUrl?.trim() || undefined,
       rememberPassword: input.mode === 'ssh' ? Boolean(input.rememberPassword) : false,
       encryptedPasswordBase64,

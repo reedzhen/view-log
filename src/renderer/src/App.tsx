@@ -18,6 +18,7 @@ import {
 import { compileHighlightRegex } from '../../shared/logEntry'
 import { formatPositiveQuery, type FieldPickMode } from '../../shared/searchQuery'
 import {
+  DEFAULT_IDE,
   isCancelledIpcError,
   profileNeedsPasswordPrompt,
   type AppUpdateState,
@@ -983,7 +984,7 @@ export default function App(): React.JSX.Element {
   )
 
   const canOpenInIde = Boolean(status.localProjectDir)
-  const preferredIdeLabel = getIdeDisplayLabel(status.preferredIde ?? 'cursor', {
+  const preferredIdeLabel = getIdeDisplayLabel(status.preferredIde ?? DEFAULT_IDE, {
     system: t('app.ide.system'),
     custom: t('app.ide.custom')
   })

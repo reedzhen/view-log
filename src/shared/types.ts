@@ -12,7 +12,6 @@ export type ConnectionMode = 'ssh' | 'local'
 export type AuthType = 'password' | 'privateKey'
 
 export type IdeType =
-  | 'cursor'
   | 'vscode'
   | 'goland'
   | 'idea'
@@ -21,6 +20,23 @@ export type IdeType =
   | 'zed'
   | 'system'
   | 'custom'
+
+export const DEFAULT_IDE: IdeType = 'vscode'
+
+const VALID_IDE_TYPES: ReadonlySet<string> = new Set<IdeType>([
+  'vscode',
+  'goland',
+  'idea',
+  'pycharm',
+  'phpstorm',
+  'zed',
+  'system',
+  'custom'
+])
+
+export function normalizeIdeType(raw: unknown): IdeType | undefined {
+  return typeof raw === 'string' && VALID_IDE_TYPES.has(raw) ? (raw as IdeType) : undefined
+}
 
 export type ThemeMode = 'system' | 'light' | 'dark'
 

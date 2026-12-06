@@ -297,7 +297,6 @@ export function buildIdeUrl(
   const encodedPath = toIdeUriPath(filePath)
   const normalizedRawPath = filePath.replace(/\\/g, '/')
   switch (ide) {
-    case 'cursor':
     case 'vscode':
     case 'zed':
       return `${ide}://file${encodedPath}:${line}${colSuffix}`
@@ -321,7 +320,7 @@ export function buildIdeUrl(
         .replace(/\{col\}/g, String(column ?? 1))
     }
     default:
-      return `cursor://file${encodedPath}:${line}${colSuffix}`
+      return `vscode://file${encodedPath}:${line}${colSuffix}`
   }
 }
 
