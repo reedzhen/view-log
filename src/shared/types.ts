@@ -641,6 +641,8 @@ export interface AppUpdateState {
   error?: string
 }
 
+export const APP_WEBSITE_URL = 'https://viewlog.reedzhen.workers.dev'
+
 export const IPC_CHANNELS = {
   PROFILES_LIST: 'profiles:list',
   PROFILES_SAVE: 'profiles:save',
@@ -676,6 +678,7 @@ export const IPC_CHANNELS = {
   WINDOW_FULLSCREEN_CHANGE: 'window:fullScreenChange',
   WINDOW_SYNC_TITLEBAR_OVERLAY: 'window:syncTitleBarOverlay',
   APP_SET_LOCALE: 'app:setLocale',
+  APP_OPEN_WEBSITE: 'app:openWebsite',
   UPDATE_GET_STATE: 'update:getState',
   UPDATE_CHECK: 'update:check',
   UPDATE_SET_AUTO_CHECK: 'update:setAutoCheck',

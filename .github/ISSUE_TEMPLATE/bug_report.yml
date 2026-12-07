@@ -1,0 +1,60 @@
+name: Bug Report / 问题反馈
+description: Report a bug or unexpected behavior in ViewLog / 反馈 ViewLog 的异常或使用问题
+title: '[Bug]: '
+labels: ['bug']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please redact any hostnames, IP addresses, tokens, passwords, or private log content before submitting.
+        提交前请脱敏真实服务器地址、IP、Token、密码及业务敏感日志。
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System / 操作系统
+      options:
+        - macOS (arm64)
+        - Windows (x64)
+        - Linux (x64)
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: ViewLog Version / 软件版本
+      description: Found in Settings bottom-left / 可在设置弹窗左下角查看
+      placeholder: v2.6.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: source
+    attributes:
+      label: Log Source / 日志来源
+      options:
+        - SSH
+        - Local directory or file / 本地目录或文件
+        - Local MCP server / 本机 MCP 服务
+        - Other / 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Description & Steps to Reproduce / 问题描述与复现步骤
+      placeholder: |
+        1. ...
+        2. ...
+        Expected: ...
+        Actual: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Sanitized Sample or Screenshot (Optional) / 脱敏日志样本或截图（可选）
+      placeholder: Paste a redacted log snippet or drag screenshots here.

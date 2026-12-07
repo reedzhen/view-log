@@ -138,6 +138,7 @@ export const enUS: Record<MessageKey, string> = {
   'settings.reading.sortDescOpt': 'Newest first',
   'settings.reading.sortAscOpt': 'Oldest first',
   'settings.reading.rangeTitle': 'Default File Time Range',
+  'settings.about.website': 'Website',
 
   // WelcomeScreen
   'welcome.tagline': 'SSH & local log viewer',

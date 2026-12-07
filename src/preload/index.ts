@@ -73,6 +73,7 @@ export interface ViewLogApi {
   onFullScreenChange: (listener: (isFullScreen: boolean) => void) => () => void
   syncTitleBarOverlay: (opts: { color: string; symbolColor: string }) => Promise<{ ok: boolean }>
   setLocale: (locale: Locale) => Promise<{ ok: boolean }>
+  openWebsite: () => Promise<{ ok: boolean }>
   getUpdateState: () => Promise<AppUpdateState>
   checkForUpdates: () => Promise<AppUpdateState>
   setUpdateAutoCheck: (enabled: boolean) => Promise<AppUpdateState>
@@ -140,6 +141,7 @@ const api: ViewLogApi = {
   syncTitleBarOverlay: (opts) =>
     ipcRenderer.invoke(IPC_CHANNELS.WINDOW_SYNC_TITLEBAR_OVERLAY, opts),
   setLocale: (locale) => ipcRenderer.invoke(IPC_CHANNELS.APP_SET_LOCALE, locale),
+  openWebsite: () => ipcRenderer.invoke(IPC_CHANNELS.APP_OPEN_WEBSITE),
   getUpdateState: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_GET_STATE),
   checkForUpdates: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_CHECK),
   setUpdateAutoCheck: (enabled) => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_SET_AUTO_CHECK, enabled),

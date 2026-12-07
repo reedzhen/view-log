@@ -11,7 +11,7 @@
     <img src="https://img.shields.io/badge/license-MIT-5865f2" alt="MIT 开源协议" />
   </p>
   <p>
-    <a href="./README.md">English</a> · <strong>简体中文</strong>
+    <a href="https://viewlog.reedzhen.workers.dev">官网</a> · <a href="./README.md">English</a> · <strong>简体中文</strong>
   </p>
 </div>
 
@@ -61,7 +61,7 @@ ViewLog 是一个顺手的只读日志查看器：不用搭 ELK，也不用在�
 
 ## 下载使用
 
-前往 [Releases](https://github.com/reedzhen/view-log/releases/latest) 下载对应安装包（支持 macOS `arm64` `.dmg`、Windows `x64` 安装版 / 便携版、Linux `x64` `.deb` / `.AppImage`）。
+前往 [官网](https://viewlog.reedzhen.workers.dev) 或 [GitHub Releases](https://github.com/reedzhen/view-log/releases/latest) 下载对应安装包（支持 macOS `arm64` `.dmg`、Windows `x64` 安装包、Linux `x64` `.deb` / `.AppImage`）。
 
 > [!NOTE]
 > macOS 首次打开若被拦截，右键打开或执行：`xattr -dr com.apple.quarantine /Applications/ViewLog.app`
@@ -83,7 +83,7 @@ pnpm build
 ```bash
 pnpm package:mac       # 打包 macOS .app
 pnpm package:mac:dmg   # 打包 macOS .dmg
-pnpm package:win       # 打包 Windows x64 安装版与便携版（macOS 也可交叉打包）
+pnpm package:win       # 打包 Windows x64 安装包（macOS 也可交叉打包）
 pnpm package:linux     # 打包 Linux x64 .deb 与 .AppImage（Linux / CI 执行）
 pnpm package:all       # 同时打包 macOS 与 Windows x64
 ```

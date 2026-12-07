@@ -361,28 +361,26 @@ describe('version bumping and release artifact organization', () => {
     fs.writeFileSync(path.join(releaseDir, 'latest-mac.yml'), 'version: 1.0.1')
     fs.writeFileSync(path.join(releaseDir, 'ViewLog-1.0.1-win-x64-setup.exe'), 'new-setup')
     fs.writeFileSync(path.join(releaseDir, 'ViewLog-1.0.1-win-x64-setup.exe.blockmap'), 'new-map')
-    fs.writeFileSync(path.join(releaseDir, 'ViewLog-1.0.1-win-x64-portable.exe'), 'new-portable')
     fs.writeFileSync(path.join(releaseDir, 'latest.yml'), 'version: 1.0.1')
 
     organizeRelease(releaseDir, 'all')
 
     expect(fs.readdirSync(macDir).sort()).toEqual(['ViewLog-1.0.1-mac-arm64.dmg', 'ViewLog.app'])
     expect(fs.readdirSync(winDir).sort()).toEqual([
-      'ViewLog-1.0.1-win-x64-portable.exe',
       'ViewLog-1.0.1-win-x64-setup.exe',
-      'ViewLog-1.0.1-win-x64-setup.exe.blockmap',
       'latest.yml'
     ])
     expect(fs.existsSync(path.join(releaseDir, 'ViewLog-1.0.1-mac-arm64.dmg.blockmap'))).toBe(false)
+    expect(fs.existsSync(path.join(releaseDir, 'ViewLog-1.0.1-win-x64-setup.exe.blockmap'))).toBe(
+      false
+    )
     expect(fs.existsSync(path.join(releaseDir, 'latest-mac.yml'))).toBe(false)
 
     // Re-running with no new top-level installers must be idempotent and keep current artifacts
     organizeRelease(releaseDir, 'all')
     expect(fs.readdirSync(macDir).sort()).toEqual(['ViewLog-1.0.1-mac-arm64.dmg', 'ViewLog.app'])
     expect(fs.readdirSync(winDir).sort()).toEqual([
-      'ViewLog-1.0.1-win-x64-portable.exe',
       'ViewLog-1.0.1-win-x64-setup.exe',
-      'ViewLog-1.0.1-win-x64-setup.exe.blockmap',
       'latest.yml'
     ])
 

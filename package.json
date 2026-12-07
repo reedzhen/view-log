@@ -1,19 +1,29 @@
 {
   "name": "view-log",
-  "version": "2.6.0",
-  "description": "Fast, read-only desktop SSH & local log viewer with daily grouping, remote grep, stack-to-IDE jump, issue clustering, and live tail",
+  "version": "2.7.0",
+  "description": "Fast, read-only desktop SSH & local log viewer with a built-in local MCP server for AI debugging, cross-file search, issue clustering, and trace timeline",
   "license": "MIT",
   "keywords": [
     "ssh",
     "log-viewer",
     "logs",
     "tail",
+    "mcp",
+    "ai-debugging",
+    "trace",
     "electron",
     "developer-tools"
   ],
   "main": "./out/main/index.js",
   "author": "reedzhen",
-  "homepage": "https://github.com/reedzhen/view-log",
+  "homepage": "https://viewlog.reedzhen.workers.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/reedzhen/view-log.git"
+  },
+  "bugs": {
+    "url": "https://github.com/reedzhen/view-log/issues"
+  },
   "private": true,
   "scripts": {
     "dev": "electron-vite dev",
@@ -27,10 +37,10 @@
     "version:major": "node scripts/bump-version.mjs major",
     "package:mac": "VIEWLOG_BUILD_CHANNEL=test pnpm build && node scripts/package-mac.mjs dir",
     "package:mac:dmg": "pnpm build && node scripts/package-mac.mjs dmg && node scripts/organize-release.mjs mac",
-    "package:win": "pnpm build && electron-builder --win nsis portable --x64 --publish never && node scripts/organize-release.mjs win",
+    "package:win": "pnpm build && electron-builder --win nsis --x64 --publish never && node scripts/organize-release.mjs win",
     "package:win:dir": "pnpm build && electron-builder --win dir --x64 --publish never",
     "package:linux": "pnpm build && electron-builder --linux deb AppImage --x64 --publish never && node scripts/organize-release.mjs linux",
-    "package:all": "pnpm build && node scripts/package-mac.mjs dmg && electron-builder --win nsis portable --x64 --publish never && node scripts/organize-release.mjs all"
+    "package:all": "pnpm build && node scripts/package-mac.mjs dmg && electron-builder --win nsis --x64 --publish never && node scripts/organize-release.mjs all"
   },
   "dependencies": {
     "ssh2": "^1.16.0"

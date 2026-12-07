@@ -11,7 +11,7 @@
     <img src="https://img.shields.io/badge/license-MIT-5865f2" alt="License: MIT" />
   </p>
   <p>
-    <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>
+    <a href="https://viewlog.reedzhen.workers.dev">Website</a> · <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>
   </p>
 </div>
 
@@ -61,7 +61,7 @@ Click a `traceId` to stitch the same request across Nginx, API, and error logs i
 
 ## Download
 
-Download the latest build from [Releases](https://github.com/reedzhen/view-log/releases/latest) (macOS `arm64` `.dmg`, Windows `x64` installer / portable, Linux `x64` `.deb` / `.AppImage`).
+Download the latest build from the [Website](https://viewlog.reedzhen.workers.dev) or [GitHub Releases](https://github.com/reedzhen/view-log/releases/latest) (macOS `arm64` `.dmg`, Windows `x64` installer, Linux `x64` `.deb` / `.AppImage`).
 
 > [!NOTE]
 > On macOS, if blocked on first launch, right-click -> **Open** or run: `xattr -dr com.apple.quarantine /Applications/ViewLog.app`
@@ -83,7 +83,7 @@ pnpm build
 ```bash
 pnpm package:mac       # macOS .app
 pnpm package:mac:dmg   # macOS .dmg
-pnpm package:win       # Windows x64 installer & portable exe (works on macOS too)
+pnpm package:win       # Windows x64 installer (works on macOS too)
 pnpm package:linux     # Linux x64 .deb & .AppImage (run on Linux / CI)
 pnpm package:all       # Both macOS and Windows x64
 ```

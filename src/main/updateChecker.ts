@@ -291,7 +291,10 @@ class DownloadCancelledError extends Error {
   }
 }
 
-function createElectronAutoUpdaterDriver(onErrorLog?: (detail: string) => void): AutoUpdaterDriver {
+function createElectronAutoUpdaterDriver(
+  platform: NodeJS.Platform,
+  onErrorLog?: (detail: string) => void
+): AutoUpdaterDriver {
   let cachedModule: typeof import('electron-updater') | null = null
 
   const loadUpdater = async (): Promise<typeof import('electron-updater')> => {
@@ -301,6 +304,9 @@ function createElectronAutoUpdaterDriver(onErrorLog?: (detail: string) => void):
       autoUpdater.autoDownload = false
       autoUpdater.autoInstallOnAppQuit = false
       autoUpdater.disableWebInstaller = true
+      if (platform === 'win32') {
+        autoUpdater.disableDifferentialDownload = true
+      }
       autoUpdater.logger = {
         info() {},
         warn() {},
@@ -428,7 +434,7 @@ export class UpdateChecker {
     this.openInstallerPath = options.openInstallerPath
     this.onErrorLog = options.onErrorLog
     this.autoUpdaterDriver =
-      options.autoUpdaterDriver ?? createElectronAutoUpdaterDriver(options.onErrorLog)
+      options.autoUpdaterDriver ?? createElectronAutoUpdaterDriver(this.platform, options.onErrorLog)
 
     this.config = this.loadConfig()
     if (this.config.cachedLatest) {

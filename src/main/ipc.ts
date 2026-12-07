@@ -10,6 +10,7 @@ import {
 } from 'electron'
 import { pickLocaleText, setActiveLocale, type Locale } from '../shared/locale'
 import {
+  APP_WEBSITE_URL,
   DEFAULT_IDE,
   IPC_CHANNELS,
   type AnalyzeFileRequest,
@@ -232,6 +233,11 @@ export function registerIpcHandlers(
 
   ipcMain.handle(IPC_CHANNELS.APP_SET_LOCALE, (_evt, locale: Locale) => {
     setActiveLocale(locale)
+    return { ok: true }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.APP_OPEN_WEBSITE, async () => {
+    await shell.openExternal(APP_WEBSITE_URL)
     return { ok: true }
   })
 

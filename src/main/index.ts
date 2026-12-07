@@ -1,7 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import { app, BrowserWindow, Menu, safeStorage, screen, shell } from 'electron'
-import { IPC_CHANNELS } from '../shared/types'
+import { APP_WEBSITE_URL, IPC_CHANNELS } from '../shared/types'
 import { migrateLegacyConfigFiles, resolveAppUserDataDir } from './dataDir'
 import { registerIpcHandlers } from './ipc'
 import { McpConfigStore } from './mcp/mcpConfigStore'
@@ -376,6 +376,13 @@ if (!gotSingleInstanceLock) {
     if (process.platform !== 'darwin') {
       Menu.setApplicationMenu(null)
     }
+    app.setAboutPanelOptions({
+      applicationName: 'ViewLog',
+      applicationVersion: app.getVersion(),
+      copyright: 'Copyright © 2026 reedzhen',
+      credits: APP_WEBSITE_URL,
+      website: APP_WEBSITE_URL
+    })
     const userDataDir = app.getPath('userData')
     const isSecureStorageReady = (): boolean => {
       if (!safeStorage.isEncryptionAvailable()) return false

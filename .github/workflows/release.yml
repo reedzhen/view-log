@@ -26,7 +26,6 @@ jobs:
             artifact_name: viewlog-windows-x64
             artifact_paths: |
               release/win-x64/*.exe
-              release/win-x64/*.exe.blockmap
               release/win-x64/latest.yml
           - os: ubuntu-latest
             package_cmd: pnpm package:linux

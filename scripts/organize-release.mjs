@@ -3,7 +3,8 @@ import path from 'path'
 import { fileURLToPath } from 'url'
 
 const MAC_DMG_RE = /^ViewLog-.*-mac-.*\.dmg$/i
-const WIN_RELEASE_RE = /^(?:ViewLog-.*-win-.*\.exe|ViewLog-.*-win-.*-setup\.exe\.blockmap|latest\.yml)$/i
+const WIN_RELEASE_RE = /^(?:ViewLog-.*-win-.*-setup\.exe|latest\.yml)$/i
+const WIN_STALE_RE = /^(?:ViewLog-.*-win-.*\.exe(?:\.blockmap)?|latest\.yml)$/i
 const LINUX_RELEASE_RE = /^(?:ViewLog-.*-linux-.*\.(?:deb|AppImage)|ViewLog-.*-linux-.*\.AppImage\.blockmap|latest-linux\.yml)$/i
 
 function cleanMatchingFiles(dirPath, pattern) {
@@ -57,7 +58,9 @@ export function organizeRelease(releaseDir, mode = 'all') {
       }
       if (
         (mode === 'win' || mode === 'all') &&
-        (/^ViewLog(\s+Setup)?\s+[\d.]+\.exe$/i.test(name) || /\.exe\.blockmap$/i.test(name))
+        (/^ViewLog(\s+Setup)?\s+[\d.]+\.exe$/i.test(name) ||
+          /^ViewLog-.*-win-.*-portable\.exe$/i.test(name) ||
+          /\.exe\.blockmap$/i.test(name))
       ) {
         fs.rmSync(fullPath, { force: true })
         continue
@@ -86,7 +89,7 @@ export function organizeRelease(releaseDir, mode = 'all') {
   }
 
   moveFilesIntoDir(releaseDir, macDmgs, 'mac-arm64', MAC_DMG_RE)
-  moveFilesIntoDir(releaseDir, winExes, 'win-x64', WIN_RELEASE_RE)
+  moveFilesIntoDir(releaseDir, winExes, 'win-x64', WIN_STALE_RE)
   moveFilesIntoDir(releaseDir, linuxPkgs, 'linux-x64', LINUX_RELEASE_RE)
 }
 

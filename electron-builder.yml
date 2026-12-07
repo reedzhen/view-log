@@ -46,18 +46,14 @@ win:
     - target: nsis
       arch:
         - x64
-    - target: portable
-      arch:
-        - x64
 nsis:
   artifactName: '${productName}-${version}-win-${arch}-setup.${ext}'
   include: build/installer.nsh
+  differentialPackage: false
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-portable:
-  artifactName: '${productName}-${version}-win-${arch}-portable.${ext}'
 linux:
   icon: build/icon.png
   category: Development

@@ -136,6 +136,7 @@ export const zhCN = {
   'settings.reading.sortDescOpt': '最新优先',
   'settings.reading.sortAscOpt': '时间正序',
   'settings.reading.rangeTitle': '文件列表默认范围',
+  'settings.about.website': '访问官网',
 
   // WelcomeScreen
   'welcome.tagline': 'SSH 与本地日志查看器',
