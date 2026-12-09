@@ -1,6 +1,6 @@
 {
   "name": "view-log",
-  "version": "2.7.0",
+  "version": "2.8.0",
   "description": "Fast, read-only desktop SSH & local log viewer with a built-in local MCP server for AI debugging, cross-file search, issue clustering, and trace timeline",
   "license": "MIT",
   "keywords": [

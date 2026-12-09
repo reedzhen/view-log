@@ -785,5 +785,27 @@ describe('structured and generic log parser', () => {
     expect(logbackEntries).toHaveLength(2)
     expect(logbackEntries[0]).toMatchObject({ level: 'ERRO', ctx: 'main' })
     expect(logbackEntries[1]).toMatchObject({ level: 'ERRO', ctx: 'auth-worker' })
+
+    // 4. Non-hex (prefixed / ULID) braced traceIds parse structured HTTP & service logs
+    // while short context tags like `{worker-01}` remain in message for affectedCtx extraction
+    const mixedTraceSample = [
+      '2026-12-09T13:10:40.123+08:00 {tr9988aabb112233} 200 "POST http api.example.com /api/device/control HTTP/1.1" 38.4, 198.51.100.42, "", "", 400, "参数错误", ""',
+      '2026-12-09T13:10:41.000+08:00 [ERRO] {01ARZ3NDEKTSV4RRFFQ69G5FAV} dispatch failed',
+      '2026-12-09 10:32:01.534 [WARN] {worker-01} timeout waiting for ack'
+    ].join('\n')
+    const mixedTraceEntries = parseRawText(mixedTraceSample, 'error-20261209.log', 1)
+    expect(mixedTraceEntries).toHaveLength(3)
+    expect(mixedTraceEntries[0]).toMatchObject({
+      level: 'ERRO',
+      traceId: 'tr9988aabb112233',
+      http: { method: 'POST', path: '/api/device/control', bizCode: '400', bizMessage: '参数错误' }
+    })
+    expect(mixedTraceEntries[1]).toMatchObject({
+      level: 'ERRO',
+      traceId: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+      message: 'dispatch failed'
+    })
+    expect(mixedTraceEntries[2].traceId).toBeUndefined()
+    expect(mixedTraceEntries[2].message).toContain('{worker-01}')
   })
 })

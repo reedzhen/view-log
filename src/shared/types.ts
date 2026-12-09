@@ -453,6 +453,7 @@ export interface ContextResponse {
 export interface TailStartRequest {
   file: string
   initialLines?: number
+  tailId?: string
 }
 
 export interface TailEvent {

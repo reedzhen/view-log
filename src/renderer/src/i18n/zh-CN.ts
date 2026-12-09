@@ -352,7 +352,6 @@ export const zhCN = {
   'trace.title': 'Trace 追踪',
   'trace.hitsCount': '命中 {count} 条',
   'trace.filesCount': '跨 {count} 个文件',
-  'trace.duration': '耗时 {ms}ms',
   'trace.totalElapsed': '链路 {elapsed}',
   'trace.filterByLevelTitle': '点击仅查看 {level} 记录',
   'trace.empty': '当天未检索到该 TraceId 的记录',

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Eraser, FileCode, GitBranch } from '@phosphor-icons/react'
-import { compileHighlightRegex, desensitizeText, getEntryRawText } from '../../../shared/logEntry'
+import { desensitizeText, getEntryRawText } from '../../../shared/logEntry'
 import {
   diffParsedTimestampMs,
   formatElapsedMs,
@@ -55,7 +55,6 @@ export function TraceDrawer({
   onClose
 }: TraceDrawerProps): React.JSX.Element | null {
   const { t } = useI18n()
-  const traceRegex = useMemo(() => compileHighlightRegex(traceId), [traceId])
   const { copiedKey: copiedMode, copy, markCopied } =
     useCopyFeedback<'masked' | 'ai'>(1600)
   const [buildingAi, setBuildingAi] = useState(false)
@@ -193,7 +192,6 @@ export function TraceDrawer({
           )}
           <LogEntryRow
             entry={entry}
-            highlightRegex={traceRegex}
             globalExpandStacks={true}
             showSourceBadge={true}
             allowCrossFileTrace={false}
@@ -201,7 +199,7 @@ export function TraceDrawer({
         </div>
       )
     },
-    [stepDeltaMsById, traceRegex]
+    [stepDeltaMsById]
   )
 
   return (
@@ -269,7 +267,6 @@ export function TraceDrawer({
                   ? ` · ${t('trace.filesCount', { count: traceMeta.fileCount })}`
                   : ''}
                 {traceMeta.timeSpan ? ` · ${traceMeta.timeSpan}` : ''}
-                {` · ${t('trace.duration', { ms: data.durationMs })}`}
               </span>
             )}
           </div>
@@ -298,8 +295,8 @@ export function TraceDrawer({
               icon={<FileCode size={13} />}
               label={t('trace.copyForAi')}
               copiedLabel={t('trace.copiedForAi')}
-              className="flex h-7 items-center gap-1.5 px-2.5 text-xs font-medium transition hover:opacity-90 disabled:opacity-55"
-              style={{ backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }}
+              checkColor="var(--vl-ctx)"
+              className="flex h-7 items-center gap-1.5 bg-[var(--vl-bg)] px-2.5 text-xs font-medium text-[var(--vl-text-secondary)] transition hover:bg-[var(--vl-accent-soft)] hover:text-[var(--vl-accent-text)] disabled:opacity-55"
             />
           </div>
         ) : null

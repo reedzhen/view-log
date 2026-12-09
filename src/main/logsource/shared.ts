@@ -1,7 +1,11 @@
 import { pickLocaleText } from '../../shared/locale'
 import { getEntryRawText } from '../../shared/logEntry'
 import { matchesAllTerms, matchesExcludeTerms, pickPrimarySearchTerm } from '../../shared/searchQuery'
-import { findClosestEntryBySeconds } from '../../shared/timeline'
+import {
+  findClosestEntryBySeconds,
+  parseEntryTimestampMs,
+  type ParsedTimestampMs
+} from '../../shared/timeline'
 import type {
   AnalyzeFileRequest,
   ChunkRequest,
@@ -371,18 +375,33 @@ export function buildLevelPattern(levels: LogLevel[]): string {
   return parts.join('|')
 }
 
+const MS_PER_DAY = 86_400_000
+
+function compareParsedTimestamps(a: ParsedTimestampMs | null, b: ParsedTimestampMs | null): number {
+  if (!a || !b) return 0
+  if (a.hasDate === b.hasDate) return a.ms - b.ms
+  const aDayMs = ((a.ms % MS_PER_DAY) + MS_PER_DAY) % MS_PER_DAY
+  const bDayMs = ((b.ms % MS_PER_DAY) + MS_PER_DAY) % MS_PER_DAY
+  return aDayMs - bDayMs
+}
+
 function mergeTraceEntries(entryLists: LogEntry[][]): LogEntry[] {
-  const merged = entryLists.flat()
-  merged.sort((a, b) => {
-    if (a.timestamp && b.timestamp && a.timestamp !== b.timestamp) {
-      return a.timestamp.localeCompare(b.timestamp)
+  const keyed = entryLists.flat().map((entry) => ({
+    entry,
+    ts: parseEntryTimestampMs(entry)
+  }))
+  keyed.sort((a, b) => {
+    const tsCmp = compareParsedTimestamps(a.ts, b.ts)
+    if (tsCmp !== 0) return tsCmp
+    if (a.entry.timestamp && b.entry.timestamp && a.entry.timestamp !== b.entry.timestamp) {
+      return a.entry.timestamp.localeCompare(b.entry.timestamp)
     }
-    if (a.sourceFile !== b.sourceFile) {
-      return a.sourceFile.localeCompare(b.sourceFile)
+    if (a.entry.sourceFile !== b.entry.sourceFile) {
+      return a.entry.sourceFile.localeCompare(b.entry.sourceFile)
     }
-    return a.startLine - b.startLine
+    return a.entry.startLine - b.entry.startLine
   })
-  return merged
+  return keyed.map((k) => k.entry)
 }
 
 const TRACE_CONCURRENCY = 4

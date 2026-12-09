@@ -57,9 +57,13 @@ const LEVEL_LOOKUP = new Map<string, LogLevel>(
   ])
 )
 
+// Braced trace token: pure hex (>= 8 chars) OR alphanumeric/ULID/prefixed ID (>= 12 chars with a digit)
+// Keeps short context labels like `{worker-01}` in the message for affectedCtx extraction.
+const BRACED_TRACE_TOKEN_SRC = String.raw`(?:[a-fA-F0-9_-]{8,64}|(?=[A-Za-z0-9_.:-]*\d)[A-Za-z0-9_.:-]{12,64})`
+
 // 2026-11-26T09:29:24.218+08:00 [ERRO] {traceId} message
 const STRUCTURED_SERVICE_RE = new RegExp(
-  `^${TS_PREFIX}\\s+\\[(${KNOWN_ASCII_LEVELS})\\]\\s+(?:\\{([a-fA-F0-9_-]{8,64})\\}\\s+)?(.*)$`,
+  `^${TS_PREFIX}\\s+\\[(${KNOWN_ASCII_LEVELS})\\]\\s+(?:\\{(${BRACED_TRACE_TOKEN_SRC})\\}\\s+)?(.*)$`,
   'i'
 )
 
@@ -70,7 +74,7 @@ const HTTP_BODY_RE = new RegExp(`^${HTTP_BODY_SRC}$`)
 
 // 2026-11-26T09:29:24.218+08:00 {traceId} 200 "POST https api.example.com /api/v1/upload HTTP/1.1" ...
 const STRUCTURED_HTTP_RE = new RegExp(
-  `^${TS_PREFIX}\\s+(?:\\{([a-fA-F0-9_-]{8,64})\\}\\s+)?${HTTP_BODY_SRC}$`
+  `^${TS_PREFIX}\\s+(?:\\{([A-Za-z0-9_.:-]{8,64})\\}\\s+)?${HTTP_BODY_SRC}$`
 )
 
 // Broad ISO / slash / comma-ms / bracketed timestamp (Java Log4j/Logback/Spring, PHP Monolog/Laravel, C# Serilog/NLog, Python, Go, Nginx)
@@ -139,7 +143,7 @@ const LEADING_BARE_LEVEL_RE = new RegExp(
 const FAST_DATE_HEADER_RE =
   /^\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d{1,9})?(?:\s*(?:Z|[+-]\d{2}:?\d{2}))?\s/
 const DISPLAY_TIME_RE = /(?:^|[T \[:])(\d{2}:\d{2}:\d{2}(?:[.,]\d{1,3})?)/
-const BRACED_TRACE_RE = /\{([a-fA-F0-9_-]{8,64})\}/
+const BRACED_TRACE_RE = new RegExp(`\\{(${BRACED_TRACE_TOKEN_SRC})\\}`)
 const FALLBACK_LEVEL_RE = new RegExp(`\\b(${KNOWN_ASCII_LEVELS})\\b`, 'i')
 
 // Standalone timeless exception headers across Java, C#, Python, PHP, Node.js
@@ -180,8 +184,9 @@ const MONTH_MAP: Record<string, string> = {
   dec: '12'
 }
 
-const TRACE_IN_TEXT_RE =
-  /(?:\{([a-fA-F0-9_-]{8,64})\}|\b(?:trace_id|traceId|traceID|request_id|requestId|req_id)[=:]"?([A-Za-z0-9_-]{8,64})"?)/
+const TRACE_IN_TEXT_RE = new RegExp(
+  `(?:\\{(${BRACED_TRACE_TOKEN_SRC})\\}|\\b(?:trace_id|traceId|traceID|request_id|requestId|req_id)[=:]"?([A-Za-z0-9_-]{8,64})"?)`
+)
 
 const GREP_LINE_RE = /^(\d+)([:-])(.*)$/
 

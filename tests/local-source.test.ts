@@ -1218,4 +1218,76 @@ describe('global search', () => {
       sm.disconnect()
     }
   })
+
+  it('honors caller-supplied tailId for synchronous initial snapshots and sorts mixed-format trace timestamps chronologically', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-tailid-trace-'))
+    tmpDirs.push(dir)
+
+    const traceId = 'tr9988aabb112233'
+    // Mixed timestamp formats across two files: ISO `T` (earlier) vs space-separated (later)
+    fs.writeFileSync(
+      path.join(dir, 'service-2026-12-09.log'),
+      [
+        `2026-12-09T13:10:39.980+08:00 [INFO] {${traceId}} step-1 received request`,
+        `2026-12-09T13:10:40.420+08:00 [ERRO] {${traceId}} step-4 failed dispatch`
+      ].join('\n') + '\n',
+      'utf8'
+    )
+    fs.writeFileSync(
+      path.join(dir, 'mqtt-2026-12-09.log'),
+      [
+        `2026-12-09 13:10:40.090 [INFO] {${traceId}} step-2 publish mqtt`,
+        `2026-12-09 13:10:40.290 [ERRO] {${traceId}} step-3 mqtt ack timeout`
+      ].join('\n') + '\n',
+      'utf8'
+    )
+
+    const source = new LocalLogSource(dir)
+    try {
+      const trace = await source.traceSearch({
+        traceId,
+        files: ['mqtt-2026-12-09.log', 'service-2026-12-09.log']
+      })
+      expect(trace.entries.map((e) => e.displayTime)).toEqual([
+        '13:10:39.980',
+        '13:10:40.090',
+        '13:10:40.290',
+        '13:10:40.420'
+      ])
+    } finally {
+      source.close()
+    }
+
+    // SessionManager.startTail uses caller-supplied tailId so synchronous initial entries match immediately
+    const smDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-sm-tailid-'))
+    tmpDirs.push(smDir)
+    const sm = new SessionManager(
+      new KnownHostsStore(path.join(smDir, 'kh.json')),
+      new ProfileStore(path.join(smDir, 'profiles.json'), {
+        isEncryptionAvailable: () => true,
+        encryptString: (s) => Buffer.from(s, 'utf8'),
+        decryptString: (b) => b.toString('utf8')
+      })
+    )
+    try {
+      await sm.connect({ mode: 'local', host: '', port: 22, username: '', logDirs: [dir] })
+      const clientTailId = 'client-preassigned-tail-01'
+      const receivedTailIds: string[] = []
+      let initialBatchCount = 0
+      const res = await sm.startTail(
+        { file: 'service-2026-12-09.log', initialLines: 10, tailId: clientTailId },
+        (evt) => {
+          receivedTailIds.push(evt.tailId)
+          if (evt.type === 'entries' && evt.tailId === clientTailId) {
+            initialBatchCount += evt.entries?.length ?? 0
+          }
+        }
+      )
+      expect(res.tailId).toBe(clientTailId)
+      expect(initialBatchCount).toBe(2)
+      expect(receivedTailIds.every((id) => id === clientTailId)).toBe(true)
+    } finally {
+      sm.disconnect()
+    }
+  })
 })

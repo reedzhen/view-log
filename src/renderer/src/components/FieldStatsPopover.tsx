@@ -110,8 +110,9 @@ export function FieldStatsPopover({
     [mounted, entries]
   )
 
-  const hasBuiltinData = Boolean(
-    builtinStats && STATS_FIELDS.some((f) => builtinStats[f].withField > 0)
+  const availableBuiltinFields = useMemo(
+    () => (builtinStats ? STATS_FIELDS.filter((f) => builtinStats[f].withField > 0) : []),
+    [builtinStats]
   )
 
   const activeField: ActiveField = useMemo(() => {
@@ -226,62 +227,64 @@ export function FieldStatsPopover({
             )}
           </div>
 
-          {hasBuiltinData && (
-            <div className="mx-3 mb-2 flex gap-0.5 rounded-md bg-[var(--vl-bg)] p-0.5">
-              {STATS_FIELDS.map((f) => {
-                const empty = builtinStats[f].withField === 0
-                const selected = activeField.kind === 'builtin' && activeField.name === f
-                return (
-                  <button
-                    key={f}
-                    type="button"
-                    disabled={empty}
-                    onClick={() => setPickedField({ kind: 'builtin', name: f })}
-                    className={`h-6 flex-1 rounded text-[11px] transition disabled:cursor-default disabled:opacity-35 ${
-                      selected
-                        ? 'bg-[var(--vl-surface-2)] font-medium text-[var(--vl-text)]'
-                        : 'text-[var(--vl-text-muted)] enabled:hover:text-[var(--vl-text)]'
-                    }`}
-                  >
-                    {t(`fieldStats.field.${f}` as const)}
-                  </button>
-                )
-              })}
-            </div>
-          )}
+          {(availableBuiltinFields.length > 0 || dynamicFields.length > 0) && (
+            <div className="mx-3 mb-2 space-y-1.5">
+              {availableBuiltinFields.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1">
+                  {availableBuiltinFields.map((f) => {
+                    const selected = activeField.kind === 'builtin' && activeField.name === f
+                    return (
+                      <button
+                        key={f}
+                        type="button"
+                        onClick={() => setPickedField({ kind: 'builtin', name: f })}
+                        className={`h-6 rounded-md border px-2 text-[11px] transition ${
+                          selected
+                            ? 'border-[var(--vl-border)] bg-[var(--vl-surface-2)] font-medium text-[var(--vl-text)]'
+                            : 'border-transparent bg-[var(--vl-bg)] text-[var(--vl-text-muted)] hover:border-[var(--vl-border-subtle)] hover:text-[var(--vl-text)]'
+                        }`}
+                      >
+                        {t(`fieldStats.field.${f}` as const)}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
 
-          {dynamicFields.length > 0 && (
-            <div className="mx-3 mb-2 flex flex-wrap items-center gap-1">
-              {dynamicFields.map((df) => {
-                const selected = activeField.kind === 'dynamic' && activeField.name === df.name
-                const pinned = pinnedFields.includes(df.name)
-                return (
-                  <button
-                    key={df.name}
-                    type="button"
-                    data-testid="dynamic-field-chip"
-                    onClick={() => setPickedField({ kind: 'dynamic', name: df.name })}
-                    title={`${df.name} (${df.count})`}
-                    className={`inline-flex h-5 max-w-[140px] items-center gap-1 rounded border px-1.5 font-mono text-[10.5px] transition ${
-                      selected
-                        ? 'font-medium'
-                        : 'border-[var(--vl-border-subtle)] bg-[var(--vl-bg)] text-[var(--vl-text-muted)] hover:border-[var(--vl-border)] hover:text-[var(--vl-text)]'
-                    }`}
-                    style={
-                      selected
-                        ? {
-                            borderColor: 'var(--vl-accent)',
-                            backgroundColor: 'var(--vl-accent-soft)',
-                            color: 'var(--vl-accent-text)'
-                          }
-                        : undefined
-                    }
-                  >
-                    {pinned && <PushPin size={9} weight="fill" className="shrink-0 opacity-80" />}
-                    <span className="truncate">{df.name}</span>
-                  </button>
-                )
-              })}
+              {dynamicFields.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1">
+                  {dynamicFields.map((df) => {
+                    const selected = activeField.kind === 'dynamic' && activeField.name === df.name
+                    const pinned = pinnedFields.includes(df.name)
+                    return (
+                      <button
+                        key={df.name}
+                        type="button"
+                        data-testid="dynamic-field-chip"
+                        onClick={() => setPickedField({ kind: 'dynamic', name: df.name })}
+                        title={`${df.name} (${df.count})`}
+                        className={`inline-flex h-5 max-w-[140px] items-center gap-1 rounded border px-1.5 font-mono text-[10.5px] transition ${
+                          selected
+                            ? 'font-medium'
+                            : 'border-[var(--vl-border-subtle)] bg-[var(--vl-bg)] text-[var(--vl-text-muted)] hover:border-[var(--vl-border)] hover:text-[var(--vl-text)]'
+                        }`}
+                        style={
+                          selected
+                            ? {
+                                borderColor: 'var(--vl-accent)',
+                                backgroundColor: 'var(--vl-accent-soft)',
+                                color: 'var(--vl-accent-text)'
+                              }
+                            : undefined
+                        }
+                      >
+                        {pinned && <PushPin size={9} weight="fill" className="shrink-0 opacity-80" />}
+                        <span className="truncate">{df.name}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
             </div>
           )}
 

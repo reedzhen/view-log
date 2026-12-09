@@ -148,7 +148,10 @@ export const TimelineSparkline = memo(function TimelineSparkline({
     window.addEventListener('blur', onCancel)
   }
 
-  if (!stats && !hasAnyField && !timeJumpSlot && pinnedFields.length === 0) return null
+  // Avoid rendering an empty strip when there is neither a timeline span nor time-jump/pinned controls
+  if (!stats && !timeJumpSlot && pinnedFields.length === 0) {
+    return null
+  }
 
   const [startLabel, endLabel] = stats ? stats.spanLabel.split(' ~ ') : ['', '']
   const hasOtherLevels = stats ? stats.buckets.some((b) => b.other > 0) : false

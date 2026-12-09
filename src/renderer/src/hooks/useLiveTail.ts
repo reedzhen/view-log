@@ -247,7 +247,13 @@ export function useLiveTail({ logListRef, t, onError }: UseLiveTailOptions) {
   const startTailForFile = useCallback(
     async (file: LogFileItem): Promise<boolean> => {
       const seq = ++tailStartSeqRef.current
-      tailIdRef.current = null
+      const clientTailId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `tail-${Date.now()}-${seq}`
+      // Pre-assign tailIdRef before invoking IPC so synchronous initial snapshots
+      // (LocalLogSource) are never dropped before startTail resolves.
+      tailIdRef.current = clientTailId
       tailFileRef.current = file.relativePath
       setTailEntries([])
       setSentinelHits([])
@@ -258,7 +264,8 @@ export function useLiveTail({ logListRef, t, onError }: UseLiveTailOptions) {
       try {
         const { tailId } = await window.viewLog.startTail({
           file: file.relativePath,
-          initialLines: 100
+          initialLines: 100,
+          tailId: clientTailId
         })
         if (seq !== tailStartSeqRef.current) return false
         tailIdRef.current = tailId

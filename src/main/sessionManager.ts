@@ -618,7 +618,7 @@ export class SessionManager {
     this.stopTail(true)
 
     const seq = ++this.tailStartSeq
-    const tailId = crypto.randomUUID()
+    const tailId = req.tailId?.trim() || crypto.randomUUID()
     const isStillActive = (): boolean =>
       seq === this.tailStartSeq &&
       this.source === source &&

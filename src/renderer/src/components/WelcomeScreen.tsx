@@ -216,9 +216,9 @@ export function WelcomeScreen({
           )}
 
           {/* Hairline-Divided Connection List */}
-          <div className="relative z-10 h-[min(340px,calc(100vh-260px))] min-h-[200px] overflow-y-auto divide-y divide-[var(--vl-border-subtle)]">
+          <div className="relative z-10 max-h-[min(340px,calc(100vh-260px))] overflow-y-auto divide-y divide-[var(--vl-border-subtle)]">
             {profiles.length === 0 ? (
-              <div className="flex h-full flex-col items-center justify-center px-6 text-center">
+              <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
                 <div
                   className="mb-3 flex h-10 w-10 items-center justify-center rounded-xl"
                   style={{
@@ -236,7 +236,7 @@ export function WelcomeScreen({
                 </p>
               </div>
             ) : filteredProfiles.length === 0 ? (
-              <div className="flex h-full items-center justify-center text-xs text-[var(--vl-text-muted)]">
+              <div className="flex items-center justify-center py-12 text-xs text-[var(--vl-text-muted)]">
                 {t('welcome.noMatches')}
               </div>
             ) : (

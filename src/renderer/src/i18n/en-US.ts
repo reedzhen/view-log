@@ -354,7 +354,6 @@ export const enUS: Record<MessageKey, string> = {
   'trace.title': 'Trace Timeline',
   'trace.hitsCount': '{count} hits',
   'trace.filesCount': '{count} files',
-  'trace.duration': 'Took {ms}ms',
   'trace.totalElapsed': 'Span {elapsed}',
   'trace.filterByLevelTitle': 'Click to filter {level} entries only',
   'trace.empty': 'No matching records found for this TraceId on this date',
