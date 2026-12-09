@@ -217,15 +217,13 @@ export default function App(): React.JSX.Element {
 
   const closeAllDrawers = useCallback(() => {
     closeNonIssueDrawers()
-    issue.drawer.close()
-  }, [closeNonIssueDrawers, issue.drawer.close])
+    issue.close()
+  }, [closeNonIssueDrawers, issue.close])
 
   const tail = useLiveTail({
     logListRef,
-    selectedFile,
     t,
-    onError: setViewError,
-    showToast
+    onError: setViewError
   })
 
   const workspace = useLogWorkspace({
@@ -797,7 +795,7 @@ export default function App(): React.JSX.Element {
       if (!targetGroup) return
       stashGlobalSearch()
       setContextTarget(null)
-      issue.drawer.close()
+      issue.close()
       setTraceId(tid)
       setTraceDate(targetGroup.date)
       const files = targetGroup.files.map((f) => f.relativePath)
@@ -805,7 +803,7 @@ export default function App(): React.JSX.Element {
         window.viewLog.traceSearch({ traceId: tid, files })
       )
     },
-    [dateGroups, selectedDateGroup, stashGlobalSearch, issue.drawer.close, traceDrawer.run]
+    [dateGroups, selectedDateGroup, stashGlobalSearch, issue.close, traceDrawer.run]
   )
 
   const handleCloseTraceDrawer = useCallback(() => {
@@ -849,10 +847,10 @@ export default function App(): React.JSX.Element {
     (entry: LogEntry, highlightOverride?: RegExp | null): void => {
       stashGlobalSearch()
       traceDrawer.close()
-      issue.drawer.close()
+      issue.close()
       setContextTarget({ file: entry.sourceFile, line: entry.startLine, highlightOverride })
     },
-    [stashGlobalSearch, traceDrawer.close, issue.drawer.close]
+    [stashGlobalSearch, traceDrawer.close, issue.close]
   )
 
   const handleCloseContextDrawer = useCallback(() => {
@@ -863,7 +861,7 @@ export default function App(): React.JSX.Element {
   const handleWatchIssueRegression = useCallback(
     async (cluster: IssueCluster): Promise<void> => {
       if (!selectedFile || selectedFile.isGzip) return
-      issue.drawer.close()
+      issue.close()
       workspace.clearSearch(false)
       workspace.setBrowseEntries([])
       const ok = await tail.watchRegressionForFile(selectedFile, {
@@ -879,7 +877,7 @@ export default function App(): React.JSX.Element {
     },
     [
       selectedFile,
-      issue.drawer.close,
+      issue.close,
       workspace.clearSearch,
       workspace.setBrowseEntries,
       tail.watchRegressionForFile,
@@ -890,10 +888,10 @@ export default function App(): React.JSX.Element {
 
   const handleJumpToIssue = useCallback(
     (cluster: IssueCluster): void => {
-      issue.drawer.close()
+      issue.close()
       workspace.handleApplyIssueFilter(cluster.searchKeyword, cluster.level)
     },
-    [issue.drawer.close, workspace.handleApplyIssueFilter]
+    [issue.close, workspace.handleApplyIssueFilter]
   )
 
   const showingHome = !status.connected || homeOpen
@@ -938,7 +936,7 @@ export default function App(): React.JSX.Element {
       else if (settingsModal.open) setSettingsModal((prev) => ({ ...prev, open: false }))
       else if (contextTarget) handleCloseContextDrawer()
       else if (traceDrawer.open) handleCloseTraceDrawer()
-      else if (issue.drawer.open) issue.drawer.close()
+      else if (issue.drawer.open) issue.close()
       else if (globalSearchOpen) setGlobalSearchOpen(false)
       else if (
         !showingHome &&
@@ -989,28 +987,14 @@ export default function App(): React.JSX.Element {
     custom: t('app.ide.custom')
   })
 
-  // While tailing without a search query, the watched sentinel keyword is highlighted instead
-  const sentinelHighlightKeyword =
-    tail.tailMode && tail.sentinelConfig.enabled ? tail.sentinelConfig.keyword : ''
-  const activeHighlightRegex = useMemo(() => {
-    const hasSearchHighlight = Array.isArray(workspace.activeHighlightQuery)
-      ? workspace.activeHighlightQuery.length > 0
-      : Boolean(workspace.activeHighlightQuery)
-    return hasSearchHighlight
-      ? compileHighlightRegex(workspace.activeHighlightQuery, {
-          isRegex: workspace.isRegex,
-          caseSensitive: workspace.caseSensitive
-        })
-      : compileHighlightRegex(sentinelHighlightKeyword, {
-          isRegex: tail.sentinelConfig.isRegex
-        })
-  }, [
-    workspace.activeHighlightQuery,
-    workspace.isRegex,
-    workspace.caseSensitive,
-    sentinelHighlightKeyword,
-    tail.sentinelConfig.isRegex
-  ])
+  const activeHighlightRegex = useMemo(
+    () =>
+      compileHighlightRegex(workspace.activeHighlightQuery, {
+        isRegex: workspace.isRegex,
+        caseSensitive: workspace.caseSensitive
+      }),
+    [workspace.activeHighlightQuery, workspace.isRegex, workspace.caseSensitive]
+  )
 
   const levelToggleHandler = workspace.isRegex ? undefined : workspace.handleToggleLevel
 
@@ -1371,18 +1355,15 @@ export default function App(): React.JSX.Element {
 
                 {tail.tailMode && (
                   <TailWatchPill
-                    fileKey={selectedFile.relativePath}
                     tailRunning={tail.tailRunning}
                     tailPaused={tail.tailPaused}
                     sentinelConfig={tail.sentinelConfig}
                     sentinelHits={tail.sentinelHits}
                     onSentinelConfigChange={tail.setSentinelConfig}
-                    onTestSentinel={tail.handleTestSentinel}
                     onSelectSentinelHit={tail.focusLogEntryById}
                     onClearSentinelHits={() => tail.setSentinelHits([])}
                     onTogglePause={() => tail.setTailPaused((v) => !v)}
                     onClearTailBuffer={tail.clearTailBuffer}
-                    onStopTail={() => void handleToggleTailMode()}
                   />
                 )}
 
@@ -1523,8 +1504,6 @@ export default function App(): React.JSX.Element {
           data={issue.drawer.data}
           error={issue.drawer.error}
           sampleMode={issue.sampleMode}
-          sourceLabel={status.label}
-          date={selectedFile?.date}
           yesterdayCandidate={issue.yesterdayCandidate}
           baselineDiff={issue.baselineDiff}
           comparingYesterday={issue.comparingYesterday}
@@ -1533,7 +1512,7 @@ export default function App(): React.JSX.Element {
           onCompareYesterday={() => void issue.handleCompareYesterday()}
           onWatchRegression={(cluster) => void handleWatchIssueRegression(cluster)}
           onCopyForAi={handleCopyIssueForAi}
-          onClose={issue.drawer.close}
+          onClose={issue.close}
           onJumpToIssue={handleJumpToIssue}
         />
       </LazyMount>

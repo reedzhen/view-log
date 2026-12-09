@@ -12,7 +12,6 @@ import {
 } from '@phosphor-icons/react'
 import {
   DEFAULT_MCP_PORT,
-  DEFAULT_MCP_RATE_LIMIT_PER_MIN,
   type McpConfigPatch,
   type McpRuntimeState
 } from '../../../shared/types'
@@ -178,7 +177,6 @@ export function McpSettingsPanel({ state, showToast }: McpSettingsPanelProps): R
   const token = state?.config.token ?? ''
   const maskSensitive = state?.config.maskSensitive ?? true
   const allowWakeIdle = state?.config.allowWakeIdleSession ?? false
-  const rateLimitEnabled = state?.config.rateLimitEnabled ?? true
   const recentCalls = state?.recentCalls ?? []
   const latestCall = recentCalls[0]
   const step1Done = enabled && running
@@ -617,25 +615,11 @@ export function McpSettingsPanel({ state, showToast }: McpSettingsPanelProps): R
             <span className="text-[11px] text-[var(--vl-text-dim)]">
               {maskSensitive
                 ? t('settings.mcp.securitySummaryMasked')
-                : t('settings.mcp.securitySummaryUnmasked')}{' '}
-              ·{' '}
-              {rateLimitEnabled
-                ? t('settings.mcp.securitySummaryRateOn', { limit: DEFAULT_MCP_RATE_LIMIT_PER_MIN })
-                : t('settings.mcp.securitySummaryRateOff')}
+                : t('settings.mcp.securitySummaryUnmasked')}
             </span>
           </summary>
 
           <div className="space-y-3 pt-1.5 pb-3">
-            <SettingSwitchRow
-              title={t('settings.mcp.rateLimitTitle', { limit: DEFAULT_MCP_RATE_LIMIT_PER_MIN })}
-              description={t('settings.mcp.rateLimitDesc')}
-              checked={rateLimitEnabled}
-              disabled={busy}
-              testId="settings-mcp-rate-limit-toggle"
-              onChange={() =>
-                void runAction(() => onUpdateConfig({ rateLimitEnabled: !rateLimitEnabled }))
-              }
-            />
             <SettingSwitchRow
               title={t('settings.mcp.maskTitle')}
               description={t('settings.mcp.maskDesc')}

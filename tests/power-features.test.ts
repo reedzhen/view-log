@@ -29,7 +29,8 @@ import {
 } from '../src/shared/layout'
 import {
   DEFAULT_SENTINEL_CONFIG,
-  matchSentinelEntries
+  matchSentinelEntries,
+  resetSentinelConfig
 } from '../src/shared/sentinel'
 import { enUS } from '../src/renderer/src/i18n/en-US'
 import { zhCN } from '../src/renderer/src/i18n/zh-CN'
@@ -646,6 +647,23 @@ describe('Feature 4: Tail Sentinel matcher', () => {
         isRegex: true
       })
     ).toEqual([])
+
+    // Leaving Live Tail resets active regression rule while keeping sound preference
+    const resetMuted = resetSentinelConfig({
+      enabled: true,
+      levels: ['WARN'],
+      keyword: '设备未注册',
+      isRegex: true,
+      sound: false
+    })
+    expect(resetMuted).toEqual({
+      enabled: false,
+      levels: ['ERRO'],
+      keyword: '',
+      isRegex: false,
+      sound: false
+    })
+    expect(resetSentinelConfig({ ...resetMuted, enabled: true, sound: true }).sound).toBe(true)
   })
 })
 

@@ -7,8 +7,6 @@ import {
   Check,
   CheckCircle,
   CircleNotch,
-  ClipboardText,
-  Code,
   Copy,
   Eraser,
   FileCode,
@@ -18,9 +16,7 @@ import {
 } from '@phosphor-icons/react'
 import type { IssueBaselineDiff } from '../../../shared/issueDiff'
 import {
-  formatShiftBriefText,
   getClusterMaskedText,
-  getClusterRawText,
   getReportMaskedText,
   getReportRawText
 } from '../../../shared/logEntry'
@@ -40,14 +36,18 @@ import {
   type LevelBadgeItem
 } from './SlideOverDrawer'
 
+function formatShortTime(ts?: string): string {
+  if (!ts) return ''
+  const match = ts.match(/(?:^|[T \[:])(\d{2}:\d{2})/)
+  return match ? match[1] : ts
+}
+
 interface IssueSummaryDrawerProps {
   open: boolean
   loading: boolean
   data: FileIssueReport | null
   error: string | null
   sampleMode: AnalyzeSampleMode
-  sourceLabel?: string
-  date?: string
   yesterdayCandidate: LogFileItem | null
   baselineDiff: IssueBaselineDiff | null
   comparingYesterday: boolean
@@ -66,8 +66,6 @@ export function IssueSummaryDrawer({
   data,
   error,
   sampleMode,
-  sourceLabel,
-  date,
   yesterdayCandidate,
   baselineDiff,
   comparingYesterday,
@@ -79,7 +77,7 @@ export function IssueSummaryDrawer({
   onClose,
   onJumpToIssue
 }: IssueSummaryDrawerProps): React.JSX.Element | null {
-  const { locale, t } = useI18n()
+  const { t } = useI18n()
   const { canOpenInIde, preferredIdeLabel, onOpenCodeLocation } = useLogViewerContext()
   const { copiedKey: copiedId, copy: copyFeedback, markCopied } =
     useCopyFeedback<string>(1600)
@@ -92,7 +90,11 @@ export function IssueSummaryDrawer({
     setLevelFilter('ALL')
     setOnlyNewFilter(false)
     setExpandedStacks({})
-  }, [data?.file, data?.sampleFrom])
+  }, [data?.file])
+
+  useEffect(() => {
+    setExpandedStacks({})
+  }, [data?.sampleFrom])
 
   useEffect(() => {
     if (!baselineDiff) {
@@ -116,7 +118,9 @@ export function IssueSummaryDrawer({
   }
 
   const hasBothLevels = Boolean(data && data.errorCount > 0 && data.warnCount > 0)
-  const showSampleSwitch = Boolean(data && (data.truncated || sampleMode === 'tail'))
+  const showSampleSwitch = Boolean(
+    data && (data.truncated || sampleMode !== 'tail' || data.sampleFrom !== 'tail')
+  )
   const newClusterIdSet = useMemo(
     () => new Set(baselineDiff?.newClusterIds ?? []),
     [baselineDiff]
@@ -205,10 +209,6 @@ export function IssueSummaryDrawer({
                 </span>
               )}
 
-              <span data-testid="issue-summary-text" className="text-[var(--vl-text-muted)]">
-                {t('issues.duration', { ms: data.durationMs })}
-              </span>
-
               {yesterdayCandidate && !baselineDiff && onCompareYesterday && data.clusters.length > 0 && (
                 <button
                   type="button"
@@ -239,12 +239,13 @@ export function IssueSummaryDrawer({
                   <button
                     type="button"
                     data-testid="issue-filter-new"
+                    disabled={comparingYesterday}
                     onClick={() => setOnlyNewFilter((prev) => !prev)}
                     title={t('issues.newCountFilterTitle', {
                       date: baselineDiff.baselineDate,
                       file: baselineDiff.baselineFile
                     })}
-                    className={`inline-flex h-5 items-center gap-1 rounded px-1.5 font-mono text-[10.5px] font-semibold transition ${
+                    className={`inline-flex h-5 items-center gap-1 rounded px-1.5 font-mono text-[10.5px] font-semibold transition disabled:opacity-60 ${
                       onlyNewFilter ? 'ring-1 ring-[var(--vl-erro)]' : 'hover:opacity-90'
                     }`}
                     style={
@@ -256,7 +257,11 @@ export function IssueSummaryDrawer({
                           }
                     }
                   >
-                    <GitDiff size={11} />
+                    {comparingYesterday ? (
+                      <CircleNotch size={11} className="animate-spin" />
+                    ) : (
+                      <GitDiff size={11} />
+                    )}
                     <span>
                       {t('issues.newCountBadge', { count: baselineDiff.newClusterIds.length })}
                     </span>
@@ -285,18 +290,21 @@ export function IssueSummaryDrawer({
                       key={mode}
                       type="button"
                       data-testid={`issue-sample-${mode}`}
-                      disabled={loading}
+                      disabled={loading || comparingYesterday}
                       onClick={() => {
                         if (sampleMode !== mode) onChangeSampleMode?.(mode)
                       }}
                       title={t(mode === 'head' ? 'issues.sampleHeadTitle' : 'issues.sampleTailTitle')}
-                      className={`rounded-[3px] px-1.5 py-0.5 text-[10.5px] leading-none transition disabled:opacity-50 ${
+                      className={`inline-flex items-center gap-1 rounded-[3px] px-1.5 py-0.5 text-[10.5px] leading-none transition disabled:opacity-50 ${
                         sampleMode === mode
                           ? 'bg-[var(--vl-accent-soft)] font-medium text-[var(--vl-accent-text)]'
                           : 'text-[var(--vl-text-muted)] hover:text-[var(--vl-text)]'
                       }`}
                     >
-                      {t(mode === 'head' ? 'issues.sampleHead' : 'issues.sampleTail')}
+                      {loading && sampleMode === mode && (
+                        <CircleNotch size={10} className="animate-spin" />
+                      )}
+                      <span>{t(mode === 'head' ? 'issues.sampleHead' : 'issues.sampleTail')}</span>
                     </button>
                   ))}
                 </div>
@@ -306,60 +314,34 @@ export function IssueSummaryDrawer({
         </>
       }
       headerRight={
-        data ? (
-          <div className="flex items-center gap-1.5">
+        data && data.clusters.length > 0 ? (
+          <div className="inline-flex overflow-hidden rounded-md border border-[var(--vl-border)]">
             <CopyFeedbackButton
-              testId="issue-copy-shift-brief-btn"
-              copied={copiedId === '__SHIFT_BRIEF__'}
-              icon={<ClipboardText size={13} />}
-              label={t('issues.shiftBrief')}
-              copiedLabel={t('issues.shiftBriefCopied')}
+              copied={copiedId === '__ALL_RAW__'}
+              icon={<Copy size={13} />}
+              label={t('issues.copy')}
+              copiedLabel={t('issues.copied')}
               checkColor="var(--vl-ctx)"
-              title={t('issues.shiftBriefTitle')}
-              className="flex h-7 items-center gap-1.5 rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2.5 text-xs font-medium text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] hover:text-[var(--vl-text)]"
-              onClick={() =>
-                copyText(
-                  '__SHIFT_BRIEF__',
-                  formatShiftBriefText(data, {
-                    sourceLabel,
-                    date,
-                    diff: baselineDiff,
-                    locale
-                  })
-                )
-              }
+              title={t('issues.copyAllRawTitle')}
+              className="flex h-7 items-center gap-1.5 bg-[var(--vl-bg)] px-2.5 text-xs font-medium text-[var(--vl-text-secondary)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+              onClick={() => copyText('__ALL_RAW__', getReportRawText(data))}
             />
-
-            {data.clusters.length > 0 && (
-              <div className="inline-flex overflow-hidden rounded-md border border-[var(--vl-border)]">
-                <CopyFeedbackButton
-                  copied={copiedId === '__ALL_RAW__'}
-                  icon={<Copy size={13} />}
-                  label={t('issues.copy')}
-                  copiedLabel={t('issues.copied')}
-                  checkColor="var(--vl-ctx)"
-                  title={t('issues.copyAllRawTitle')}
-                  className="flex h-7 items-center gap-1.5 bg-[var(--vl-bg)] px-2.5 text-xs font-medium text-[var(--vl-text-secondary)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
-                  onClick={() => copyText('__ALL_RAW__', getReportRawText(data))}
-                />
-                <div className="w-px bg-[var(--vl-border)]" />
-                <CopyFeedbackButton
-                  copied={copiedId === '__ALL_MASKED__'}
-                  icon={<Eraser size={13} />}
-                  label={t('issues.maskedCopy')}
-                  copiedLabel={t('issues.copiedMasked')}
-                  title={t('issues.copyAllMaskedTitle')}
-                  className="flex h-7 items-center gap-1.5 px-2.5 text-xs font-medium transition hover:opacity-90"
-                  style={{ backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }}
-                  onClick={() => copyText('__ALL_MASKED__', getReportMaskedText(data))}
-                />
-              </div>
-            )}
+            <div className="w-px bg-[var(--vl-border)]" />
+            <CopyFeedbackButton
+              copied={copiedId === '__ALL_MASKED__'}
+              icon={<Eraser size={13} />}
+              label={t('issues.maskedCopy')}
+              copiedLabel={t('issues.copiedMasked')}
+              checkColor="var(--vl-ctx)"
+              title={t('issues.copyAllMaskedTitle')}
+              className="flex h-7 items-center gap-1.5 bg-[var(--vl-bg)] px-2.5 text-xs font-medium text-[var(--vl-text-secondary)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+              onClick={() => copyText('__ALL_MASKED__', getReportMaskedText(data))}
+            />
           </div>
         ) : null
       }
     >
-      {loading ? (
+      {loading && !data ? (
         <div className="space-y-2.5 p-1">
           {[1, 2, 3, 4].map((n) => (
             <div
@@ -405,8 +387,8 @@ export function IssueSummaryDrawer({
           ) : null}
         </div>
       ) : (
-        <div className="space-y-2.5">
-          {visibleClusters.map((cluster, idx) => {
+        <div className={`space-y-2 transition-opacity ${loading ? 'pointer-events-none opacity-55' : ''}`}>
+          {visibleClusters.map((cluster) => {
             const isErr = cluster.level === 'ERRO'
             const stackOpen = Boolean(expandedStacks[cluster.id])
             const stackLines = cluster.sampleEntry.stackLines ?? []
@@ -417,16 +399,27 @@ export function IssueSummaryDrawer({
             const isNewCluster = Boolean(baselineDiff && newClusterIdSet.has(cluster.id))
             const countDelta = baselineDiff?.countDeltaById[cluster.id]
             const hourlyMax = Math.max(...cluster.hourly)
+            const fullTimeRange =
+              cluster.firstSeen === cluster.lastSeen
+                ? cluster.lastSeen
+                : `${cluster.firstSeen} ~ ${cluster.lastSeen}`
+            const shortFirst = formatShortTime(cluster.firstSeen)
+            const shortLast = formatShortTime(cluster.lastSeen)
+            const shortTimeRange =
+              shortFirst && shortLast
+                ? shortFirst === shortLast
+                  ? shortLast
+                  : `${shortFirst} ~ ${shortLast}`
+                : shortLast || shortFirst
 
             return (
               <div
                 key={cluster.id}
                 data-testid="issue-cluster-card"
-                className="rounded-lg border border-[var(--vl-border)] bg-[var(--vl-surface)] p-3 transition hover:border-[var(--vl-accent)]"
+                className="group rounded-lg border border-[var(--vl-border-subtle)] bg-[var(--vl-surface)] px-3.5 py-2.5 transition hover:border-[var(--vl-accent)]/60"
               >
                 <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
-                    <span className="shrink-0 text-[var(--vl-text-dim)]">#{idx + 1}</span>
+                  <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
                     <span
                       className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold"
                       style={{
@@ -436,13 +429,7 @@ export function IssueSummaryDrawer({
                     >
                       {cluster.level}
                     </span>
-                    <span
-                      className="shrink-0 rounded px-1.5 py-0.5 font-semibold"
-                      style={{
-                        backgroundColor: 'var(--vl-accent-soft)',
-                        color: 'var(--vl-accent-text)'
-                      }}
-                    >
+                    <span className="shrink-0 text-[11.5px] font-semibold text-[var(--vl-text)]">
                       {t('issues.countTimes', { count: cluster.count })}
                     </span>
                     {isNewCluster && baselineDiff && (
@@ -475,34 +462,29 @@ export function IssueSummaryDrawer({
                     {cluster.httpEndpoint && (
                       <span
                         title={rawHttpFull}
-                        className="min-w-0 max-w-[340px] truncate font-medium"
+                        className="min-w-0 max-w-[340px] truncate font-medium opacity-90"
                         style={{ color: 'var(--vl-path)' }}
                       >
                         {cluster.httpEndpoint}
                       </span>
                     )}
                     {cluster.bizCode && (
-                      <span
-                        className="shrink-0 rounded px-1.5 py-0.5 font-semibold"
-                        style={{
-                          backgroundColor: 'var(--vl-erro-bg)',
-                          color: 'var(--vl-erro)'
-                        }}
-                      >
+                      <span className="shrink-0 rounded bg-[var(--vl-surface-2)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--vl-text-secondary)]">
                         {cluster.bizCode}
                       </span>
                     )}
-                    {(cluster.firstSeen || cluster.lastSeen) && (
-                      <span className="ml-auto shrink-0 text-[var(--vl-text-dim)]">
-                        {cluster.firstSeen === cluster.lastSeen
-                          ? cluster.lastSeen
-                          : `${cluster.firstSeen} ~ ${cluster.lastSeen}`}
+                    {shortTimeRange && (
+                      <span
+                        title={fullTimeRange}
+                        className="ml-auto shrink-0 text-[var(--vl-text-dim)]"
+                      >
+                        {shortTimeRange}
                       </span>
                     )}
                     {hourlyMax > 0 && (
                       <span
                         data-testid="issue-hourly-spark"
-                        className="flex h-4 w-[120px] shrink-0 items-end gap-px border-l border-[var(--vl-border-subtle)] pl-2"
+                        className="flex h-3.5 w-[88px] shrink-0 items-end gap-px border-l border-[var(--vl-border-subtle)] pl-2"
                       >
                         {cluster.hourly.map((count, hour) => (
                           <span
@@ -526,7 +508,7 @@ export function IssueSummaryDrawer({
                     )}
                   </div>
 
-                  <p className="break-words text-[13px] font-medium leading-snug text-[var(--vl-text)]">
+                  <p className="break-words text-[13.5px] font-medium leading-snug text-[var(--vl-text)]">
                     {cluster.title}
                   </p>
 
@@ -540,9 +522,9 @@ export function IssueSummaryDrawer({
                   )}
 
                   {(cluster.codeLocation || cluster.affectedCtx.length > 0) && (
-                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
                       {cluster.codeLocation && (
-                        <div className="inline-flex items-center overflow-hidden rounded bg-[var(--vl-bg)]">
+                        <div className="inline-flex items-center gap-1 font-mono text-[11px] text-[var(--vl-text-muted)]">
                           <button
                             type="button"
                             onClick={() => onOpenCodeLocation(cluster.codeLocation!)}
@@ -554,27 +536,34 @@ export function IssueSummaryDrawer({
                                   })
                                 : t('issues.bindIdeFirst', { loc: cluster.codeLocation! })
                             }
-                            className="inline-flex items-center gap-1 px-2 py-0.5 font-mono text-[11px] text-[var(--vl-text-secondary)] transition hover:bg-[var(--vl-accent-soft)] hover:text-[var(--vl-accent-text)]"
+                            className="inline-flex items-center gap-1 transition hover:text-[var(--vl-accent-text)] group-hover:text-[var(--vl-text-secondary)]"
                           >
-                            <Code size={12} style={{ color: 'var(--vl-path)' }} />
-                            <span className="underline decoration-dotted underline-offset-2">
+                            <span className="group-hover:underline group-hover:decoration-dotted group-hover:underline-offset-2">
                               {cluster.codeLocation}
                             </span>
                             <ArrowSquareOut
                               size={11}
-                              className={canOpenInIde ? 'opacity-75' : 'opacity-45'}
+                              className={`transition-opacity ${
+                                canOpenInIde
+                                  ? 'opacity-0 group-hover:opacity-80'
+                                  : 'opacity-0 group-hover:opacity-45'
+                              }`}
                             />
                           </button>
                           <button
                             type="button"
                             onClick={() => copyText(`loc:${cluster.id}`, cluster.codeLocation!)}
                             title={t('issues.copyLocation')}
-                            className="flex h-5 w-5 items-center justify-center border-l border-[var(--vl-border-subtle)] text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+                            className={`flex h-4 w-4 items-center justify-center rounded transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)] ${
+                              copiedId === `loc:${cluster.id}`
+                                ? 'opacity-100'
+                                : 'opacity-0 group-hover:opacity-75'
+                            }`}
                           >
                             {copiedId === `loc:${cluster.id}` ? (
                               <Check size={11} style={{ color: 'var(--vl-ctx)' }} />
                             ) : (
-                              <Copy size={11} className="opacity-65" />
+                              <Copy size={11} />
                             )}
                           </button>
                         </div>
@@ -596,12 +585,12 @@ export function IssueSummaryDrawer({
                   )}
                 </div>
 
-                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--vl-border-subtle)] pt-2">
-                  <div className="flex items-center gap-3 text-[11.5px]">
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 opacity-70 transition-opacity group-hover:opacity-100">
+                  <div className="flex items-center gap-3.5 text-[11.5px]">
                     <button
                       type="button"
                       onClick={() => onJumpToIssue(cluster)}
-                      className="inline-flex items-center gap-1 text-[var(--vl-text-secondary)] transition hover:text-[var(--vl-accent-text)]"
+                      className="inline-flex items-center gap-1 text-[var(--vl-text-muted)] transition hover:text-[var(--vl-accent-text)]"
                     >
                       <MagnifyingGlass size={12} />
                       <span>{t('issues.locateLogs')}</span>
@@ -643,20 +632,6 @@ export function IssueSummaryDrawer({
                   </div>
 
                   <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => copyText(`raw:${cluster.id}`, getClusterRawText(cluster))}
-                      title={t('issues.copyCardRawTitle')}
-                      aria-label={t('issues.copyCardRawTitle')}
-                      className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
-                    >
-                      {copiedId === `raw:${cluster.id}` ? (
-                        <Check size={12} weight="bold" style={{ color: 'var(--vl-ctx)' }} />
-                      ) : (
-                        <Copy size={12} />
-                      )}
-                    </button>
-
                     <CopyFeedbackButton
                       copied={copiedId === `mask:${cluster.id}`}
                       icon={<Eraser size={11} />}
@@ -664,7 +639,7 @@ export function IssueSummaryDrawer({
                       copiedLabel={t('issues.copiedMaskedShort')}
                       checkSize={11}
                       title={t('issues.copyCardMaskedTitle')}
-                      className="flex h-6 items-center gap-1 rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2 text-[11px] font-medium text-[var(--vl-text-secondary)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+                      className="flex h-6 items-center gap-1 rounded-md border border-transparent bg-transparent px-2 text-[11px] font-medium text-[var(--vl-text-muted)] transition hover:border-[var(--vl-border)] hover:bg-[var(--vl-bg)] hover:text-[var(--vl-text)]"
                       style={
                         copiedId === `mask:${cluster.id}`
                           ? {
@@ -686,14 +661,15 @@ export function IssueSummaryDrawer({
                       copiedLabel={t('issues.copiedForAi')}
                       checkSize={11}
                       title={t('issues.copyForAiTitle')}
-                      className="flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition hover:opacity-90 disabled:opacity-55"
+                      className="flex h-6 items-center gap-1 rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2 text-[11px] font-medium text-[var(--vl-text-secondary)] transition hover:opacity-90 disabled:opacity-55 group-hover:border-[var(--vl-accent)]/45 group-hover:bg-[var(--vl-accent-soft)] group-hover:text-[var(--vl-accent-text)]"
                       style={
                         copiedId === `ai:${cluster.id}`
-                          ? { backgroundColor: 'var(--vl-ctx-bg)', color: 'var(--vl-ctx)' }
-                          : {
-                              backgroundColor: 'var(--vl-accent-soft)',
-                              color: 'var(--vl-accent-text)'
+                          ? {
+                              borderColor: 'var(--vl-ctx)',
+                              backgroundColor: 'var(--vl-ctx-bg)',
+                              color: 'var(--vl-ctx)'
                             }
+                          : undefined
                       }
                       onClick={() => void handleCopyClusterForAi(cluster)}
                     />

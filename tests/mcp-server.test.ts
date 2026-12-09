@@ -125,8 +125,7 @@ describe('Local Read-Only MCP Server (Stage 2)', () => {
       enabled: false,
       port: 17820,
       maskSensitive: true,
-      allowWakeIdleSession: false,
-      rateLimitEnabled: true
+      allowWakeIdleSession: false
     })
     expect(initial.token.startsWith('vl_mcp_')).toBe(true)
 
@@ -143,7 +142,13 @@ describe('Local Read-Only MCP Server (Stage 2)', () => {
 
     fs.writeFileSync(
       cfgPath,
-      JSON.stringify({ enabled: true, port: 18123, token: 12345, maskSensitive: false }),
+      JSON.stringify({
+        enabled: true,
+        port: 18123,
+        token: 12345,
+        maskSensitive: false,
+        rateLimitEnabled: false
+      }),
       'utf8'
     )
     const repairedStore = new McpConfigStore(cfgPath)
@@ -151,13 +156,10 @@ describe('Local Read-Only MCP Server (Stage 2)', () => {
     expect(repaired).toMatchObject({
       enabled: true,
       port: 18123,
-      maskSensitive: false,
-      rateLimitEnabled: true
+      maskSensitive: false
     })
+    expect('rateLimitEnabled' in repaired).toBe(false)
     expect(repaired.token.startsWith('vl_mcp_')).toBe(true)
-
-    repairedStore.update({ rateLimitEnabled: false })
-    expect(new McpConfigStore(cfgPath).get().rateLimitEnabled).toBe(false)
   })
 
   it('enforces security boundaries (auth, Host DNS rebinding, Origin, body limit, traversal) and serves all 7 read-only tools', async () => {
@@ -983,15 +985,9 @@ describe('Local Read-Only MCP Server (Stage 2)', () => {
     // Lightweight status tool is never rate-limited
     const status = await callTool('viewlog_get_status')
     expect(status.isError).toBeUndefined()
-    expect(JSON.parse(status.content[0].text)).toMatchObject({ rateLimitEnabled: true })
+    expect(JSON.parse(status.content[0].text)).toMatchObject({ maskSensitive: true })
 
-    // Turning off rateLimitEnabled immediately lifts the block
-    await mcp.updateConfig({ rateLimitEnabled: false })
-    const unblocked = await callTool('viewlog_list_files')
-    expect(unblocked.isError).toBeUndefined()
-
-    // Queue depth cap (1 running + 1 queued = 2 max in-flight) rejects burst excess immediately
-    await mcp.updateConfig({ rateLimitEnabled: true })
+    // Window expires -> calls resume normally, and queue depth cap (1 running + 1 queued = 2 max in-flight) rejects burst excess
     await new Promise((r) => setTimeout(r, 1250))
     const origList = sessionManager.listFiles.bind(sessionManager)
     const listSpy = vi.spyOn(sessionManager, 'listFiles').mockImplementation(async (opts) => {

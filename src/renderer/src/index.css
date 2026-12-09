@@ -27,8 +27,8 @@
     --vl-tok-val: color-mix(in srgb, var(--vl-accent-text) 55%, var(--vl-text));
     --vl-mark-bg: rgba(251, 191, 36, 0.85);
     --vl-mark-fg: #141416;
-    --vl-scroll: rgba(255, 255, 255, 0.16);
-    --vl-scroll-hover: rgba(255, 255, 255, 0.3);
+    --vl-scroll: rgba(255, 255, 255, 0.09);
+    --vl-scroll-hover: rgba(255, 255, 255, 0.24);
     --vl-elevated: color-mix(in srgb, var(--vl-text) 4.5%, var(--vl-bg));
     --vl-elevated-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
     --vl-dialog-shadow: 0 24px 64px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(255, 255, 255, 0.06);
@@ -57,8 +57,8 @@
     --vl-tok-val: color-mix(in srgb, var(--vl-accent-text) 58%, var(--vl-text));
     --vl-mark-bg: rgba(234, 179, 8, 0.34);
     --vl-mark-fg: #1f2328;
-    --vl-scroll: rgba(0, 0, 0, 0.16);
-    --vl-scroll-hover: rgba(0, 0, 0, 0.3);
+    --vl-scroll: rgba(0, 0, 0, 0.09);
+    --vl-scroll-hover: rgba(0, 0, 0, 0.22);
     --vl-elevated: #ffffff;
     --vl-elevated-shadow: 0 1px 2px rgba(15, 23, 42, 0.045);
     --vl-dialog-shadow: 0 20px 56px rgba(15, 23, 42, 0.18), 0 0 0 1px rgba(15, 23, 42, 0.07);
@@ -511,11 +511,11 @@
   }
 }
 
-/* Zenith daylight wash + lightweight tiled paper grain for WelcomeScreen */
+/* Cool-white zenith dome highlight (dark mode) + lightweight tiled paper grain for WelcomeScreen */
 .vl-home-zenith {
   background:
-    radial-gradient(ellipse 92% 48% at 50% -10%, var(--vl-accent-soft), transparent 72%),
-    linear-gradient(180deg, var(--vl-surface) 0%, var(--vl-bg) 38%);
+    radial-gradient(68% 44% at 50% -4%, rgba(226, 236, 255, 0.16), transparent 68%),
+    radial-gradient(46% 32% at 50% 8%, rgba(203, 218, 250, 0.065), transparent 64%);
 }
 
 .vl-home-grain {
@@ -525,19 +525,34 @@
 }
 
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
 }
 
-::-webkit-scrollbar-track {
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
   background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--vl-scroll);
-  border-radius: 4px;
+  background-color: var(--vl-scroll);
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-clip: content-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--vl-scroll-hover);
+  background-color: var(--vl-scroll-hover);
+}
+
+.vl-scroll-subtle::-webkit-scrollbar-thumb {
+  background-color: transparent;
+}
+
+.vl-scroll-subtle:hover::-webkit-scrollbar-thumb {
+  background-color: var(--vl-scroll);
+}
+
+.vl-scroll-subtle::-webkit-scrollbar-thumb:hover {
+  background-color: var(--vl-scroll-hover);
 }

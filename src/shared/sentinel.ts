@@ -7,8 +7,6 @@ export interface SentinelConfig {
   isRegex: boolean
   levels: LogLevel[]
   sound: boolean
-  sonar: boolean
-  cooldownSec: number
 }
 
 export interface SentinelHit {
@@ -24,9 +22,18 @@ export const DEFAULT_SENTINEL_CONFIG: SentinelConfig = {
   keyword: '',
   isRegex: false,
   levels: ['ERRO'],
-  sound: true,
-  sonar: false,
-  cooldownSec: 5
+  sound: true
+}
+
+/**
+ * Reset active watch rules when leaving Live Tail while keeping the user's sound preference.
+ */
+export function resetSentinelConfig(prev: SentinelConfig): SentinelConfig {
+  return {
+    ...DEFAULT_SENTINEL_CONFIG,
+    levels: [...DEFAULT_SENTINEL_CONFIG.levels],
+    sound: prev.sound
+  }
 }
 
 /**

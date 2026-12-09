@@ -110,8 +110,10 @@ export function WelcomeScreen({
 
   return (
     <main className="relative -mt-10 flex flex-1 items-center justify-center overflow-hidden bg-[var(--vl-bg)] px-5 pt-15 pb-8 sm:px-8">
-      {/* Seamless zenith daylight wash flowing from window top edge */}
-      <div aria-hidden="true" className="vl-home-zenith pointer-events-none absolute inset-0" />
+      {/* Cool-white zenith dome highlight (dark mode only) */}
+      {resolvedMode === 'dark' && (
+        <div aria-hidden="true" className="vl-home-zenith pointer-events-none absolute inset-0" />
+      )}
       {/* Gentle snowfall & accumulated card snow cap (dark mode only) */}
       <SnowfallBackdrop resolvedMode={resolvedMode} cardRef={cardRef} />
       {/* Ultra-subtle paper film grain */}

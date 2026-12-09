@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import {
   ArrowSquareOut,
+  ArrowUpRight,
   Check,
   HardDrives,
   PlugsConnected,
@@ -23,7 +24,7 @@ import { useAnimatedPresence } from '../hooks/useAnimatedPresence'
 import { useI18n, type MessageKey } from '../i18n'
 import { THEME_OPTIONS, getThemeOption } from '../utils/themes'
 import { McpSettingsPanel } from './McpSettingsPanel'
-import { SegmentedPicker, SettingSwitchRow, TestBuildBadge } from './SlideOverDrawer'
+import { SegmentedPicker, SettingSwitchRow } from './SlideOverDrawer'
 import {
   deriveUpdateView,
   runUpdateIpc,
@@ -323,33 +324,33 @@ export function SettingsModal({
               )
             })}
           </nav>
-          <div className="mt-auto space-y-1.5 px-2.5 pt-2">
-            <button
-              type="button"
-              data-testid="settings-website-btn"
-              title={APP_WEBSITE_URL}
-              onClick={() => runUpdateIpc(() => window.viewLog.openWebsite(), showToast)}
-              className="inline-flex items-center gap-1 text-[11px] text-[var(--vl-text-muted)] transition hover:text-[var(--vl-text)]"
+          {displayVersion && (
+            <div
+              data-testid="settings-app-version"
+              className="mt-auto flex flex-wrap items-center gap-1.5 px-2.5 pt-2"
             >
-              <span>{t('settings.about.website')}</span>
-              <ArrowSquareOut size={11} className="shrink-0 opacity-75" />
-            </button>
-            {displayVersion && (
-              <div
-                data-testid="settings-app-version"
-                className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-[var(--vl-text-dim)] select-all"
+              <button
+                type="button"
+                data-testid="settings-website-btn"
+                title={`${t('settings.about.website')} · ${APP_WEBSITE_URL}`}
+                aria-label={t('settings.about.website')}
+                onClick={() => runUpdateIpc(() => window.viewLog.openWebsite(), showToast)}
+                className="group inline-flex cursor-pointer items-center gap-1 font-mono text-[11px] text-[var(--vl-text-dim)] transition hover:text-[var(--vl-text-secondary)]"
               >
                 <span>ViewLog v{displayVersion}</span>
-                <TestBuildBadge testId="settings-test-badge" compact />
-                {updateAvailable && (
-                  <span
-                    className="h-1.5 w-1.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: 'var(--vl-accent)' }}
-                  />
-                )}
-              </div>
-            )}
-          </div>
+                <ArrowUpRight
+                  size={11}
+                  className="-translate-x-0.5 translate-y-px shrink-0 opacity-0 transition duration-150 group-hover:translate-x-0 group-hover:translate-y-0 group-hover:opacity-85 group-focus-visible:translate-x-0 group-focus-visible:translate-y-0 group-focus-visible:opacity-85"
+                />
+              </button>
+              {updateAvailable && (
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: 'var(--vl-accent)' }}
+                />
+              )}
+            </div>
+          )}
         </aside>
 
         <div className="flex min-w-0 flex-1 flex-col px-7 py-4">
@@ -381,7 +382,7 @@ export function SettingsModal({
             </button>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="vl-scroll-subtle -mr-4 min-h-0 flex-1 overflow-y-auto pr-4">
             {activeTab === 'general' && (
               <div className="space-y-4">
                 <div>

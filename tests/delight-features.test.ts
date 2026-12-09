@@ -19,7 +19,6 @@ import {
   findYesterdayCounterpart,
   normalizeFileSkeleton
 } from '../src/shared/issueDiff'
-import { formatShiftBriefText } from '../src/shared/logEntry'
 import { tryQuickDecode } from '../src/shared/quickDecode'
 import {
   matchesExcludeTerms,
@@ -27,7 +26,6 @@ import {
   setLevelsInQuery,
   toggleLevelInQuery
 } from '../src/shared/searchQuery'
-import { DEFAULT_SENTINEL_CONFIG } from '../src/shared/sentinel'
 import type { DateGroup, LogEntry, LogFileItem } from '../src/shared/types'
 
 const tempDirs: string[] = []
@@ -413,11 +411,7 @@ describe('#4 Search Noise-Exclusion (parser + Local + SSH integration)', () => {
   })
 })
 
-describe('#5, #6, #7 Audio Sonar defaults, Compare Yesterday diff, and Shift Brief', () => {
-  it('keeps Audio Sonar off by default in SentinelConfig', () => {
-    expect(DEFAULT_SENTINEL_CONFIG.sonar).toBe(false)
-  })
-
+describe('#6 Compare Yesterday diff', () => {
   it('finds closest earlier-date counterpart across .gz rollover and computes NEW / delta / resolved', () => {
     expect(normalizeFileSkeleton('api/app-2026-11-27.log.gz')).toBe('api/app-<date>.log')
 
@@ -477,47 +471,6 @@ describe('#5, #6, #7 Audio Sonar defaults, Compare Yesterday diff, and Shift Bri
     const redisCluster = todayReport.clusters.find((c) => c.title.includes('Redis'))
     expect(redisCluster).toBeDefined()
     expect(diff.countDeltaById[redisCluster!.id]).toBe(1)
-
-    // #7 Shift Brief: redacted + includes [NEW] + vs baseline summary
-    const briefZh = formatShiftBriefText(todayReport, {
-      sourceLabel: 'Prod-API',
-      date: '2026-11-27',
-      diff,
-      locale: 'zh-CN'
-    })
-    expect(briefZh).toContain('【日志体检简报】Prod-API · app-2026-11-27.log · 2026-11-27')
-    expect(briefZh).toContain('[NEW]')
-    expect(briefZh).toContain('较 2026-11-26 新增 1 / 已消除 1')
-    expect(briefZh).not.toContain('supersecret123')
-    expect(briefZh).not.toContain('13812345678')
-
-    // Explicit redaction check when a cluster title retains raw phone/token/IP
-    const sensitiveReport = {
-      ...todayReport,
-      clusters: [
-        {
-          ...todayReport.clusters[0],
-          title: 'SMS failed for 13812345678 token=topsecret999 from 203.0.113.42'
-        }
-      ]
-    }
-    const redactedBrief = formatShiftBriefText(sensitiveReport, { locale: 'en-US' })
-    expect(redactedBrief).toContain('138****5678')
-    expect(redactedBrief).toContain('token=<REDACTED>')
-    expect(redactedBrief).toContain('203.0.*.*')
-    expect(redactedBrief).not.toContain('topsecret999')
-
-    // Zero-error brief
-    const cleanReport = analyzeLogEntries('clean.log', [], {
-      truncated: false,
-      durationMs: 1,
-      locale: 'en-US'
-    })
-    const cleanBrief = formatShiftBriefText(cleanReport, {
-      sourceLabel: 'Prod-API',
-      locale: 'en-US'
-    })
-    expect(cleanBrief).toContain('0 ERRO / 0 WARN')
   })
 })
 

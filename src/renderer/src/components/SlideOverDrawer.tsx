@@ -375,23 +375,13 @@ export function SettingSwitchRow({
 
 const IS_TEST_BUILD = typeof __VIEWLOG_TEST_BUILD__ !== 'undefined' && __VIEWLOG_TEST_BUILD__
 
-export function TestBuildBadge({
-  testId,
-  compact = false
-}: {
-  testId: string
-  compact?: boolean
-}): React.JSX.Element | null {
+export function TestBuildBadge({ testId }: { testId: string }): React.JSX.Element | null {
   const { t } = useI18n()
   if (!IS_TEST_BUILD) return null
   return (
     <span
       data-testid={testId}
-      className={
-        compact
-          ? 'rounded border px-1 py-0.5 font-sans text-[9.5px] leading-none font-medium select-none'
-          : 'inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[10px] leading-none font-medium select-none'
-      }
+      className="inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[10px] leading-none font-medium select-none"
       style={{
         borderColor: 'color-mix(in srgb, var(--vl-warn) 38%, transparent)',
         backgroundColor: 'var(--vl-warn-bg)',

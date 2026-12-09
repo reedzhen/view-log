@@ -6,6 +6,7 @@ import { LocalLogSource } from '../src/main/logsource/localSource'
 import { analyzeLogEntries } from '../src/main/parser/issueAnalyzer'
 import { parseRawText } from '../src/main/parser/logParser'
 import { extractPrimaryCodeLocation } from '../src/shared/codeLocation'
+import { computeIssueBaselineDiff } from '../src/shared/issueDiff'
 import { normalizeHttpPathForCluster, stripHttpQuery } from '../src/shared/utils'
 import {
   desensitizeText,
@@ -374,5 +375,223 @@ describe('issue analyzer & desensitizer', () => {
     expect(logfmtCluster.title).toContain('database query timeout')
     expect(logfmtCluster.title).not.toMatch(/<(?:val|uuid|num|dur|ip|hex)>/)
     expect(logfmtCluster.detail).toContain('duration=3005ms')
+  })
+
+  it('merges cross-format dynamic entities via Drain-lite templates without over-merging distinct errors', () => {
+    const raw = [
+      // Dynamic MQTT topic paths + alphanumeric client IDs
+      '2026-12-08 10:01:00 [ERRO] mqtt publish failed on /sys/DEV20260001/down retry 1/3',
+      '2026-12-08 10:02:00 [ERRO] mqtt publish failed on /sys/DEV20269999/down retry 2/3',
+      // Quoted dynamic usernames & free-text CJK/ASCII entities (Drain-lite token similarity)
+      "2026-12-08 10:03:00 [ERRO] User 'alice_prod' permission denied on resource billing",
+      "2026-12-08 10:04:00 [ERRO] User 'bob_staging' permission denied on resource billing",
+      '2026-12-08 10:05:00 [ERRO] 同步门店 万达广场店 离线设备配置失败',
+      '2026-12-08 10:06:00 [ERRO] 同步门店 银泰城店 离线设备配置失败',
+      // Distinct errors with same token length must stay separate (no over-merging)
+      '2026-12-08 10:07:00 [ERRO] 清理缓存 订单索引 过期任务超时失败',
+      '2026-12-08 10:08:00 [ERRO] connect mysql failed',
+      '2026-12-08 10:09:00 [ERRO] connect redis failed'
+    ].join('\n')
+
+    const entries = parseRawText(raw, 'mqtt-20261208.log', 1)
+    const report = analyzeLogEntries('mqtt-20261208.log', entries, {
+      truncated: false,
+      durationMs: 3,
+      locale: 'zh-CN'
+    })
+
+    expect(report.errorCount).toBe(9)
+    expect(report.clusterCount).toBe(6)
+
+    const counts = report.clusters.map((c) => c.count).sort((a, b) => b - a)
+    expect(counts).toEqual([2, 2, 2, 1, 1, 1])
+
+    for (const c of report.clusters) {
+      expect(c.title).not.toContain('<*>')
+    }
+
+    // Merged dynamic clusters must use static template spans for searchKeyword so "Find in Log"
+    // and "Watch Regression" match every occurrence instead of pinning only the first entity.
+    const mqttCluster = report.clusters.find((c) => c.title.includes('mqtt publish'))!
+    expect(mqttCluster.searchKeyword).not.toContain('DEV20260001')
+    expect('mqtt publish failed on /sys/DEV20260001/down retry 1/3').toContain(mqttCluster.searchKeyword)
+    expect('mqtt publish failed on /sys/DEV20269999/down retry 2/3').toContain(mqttCluster.searchKeyword)
+
+    const userCluster = report.clusters.find((c) => c.title.includes('permission denied'))!
+    expect(userCluster.searchKeyword).not.toContain('alice_prod')
+    expect("User 'alice_prod' permission denied on resource billing").toContain(userCluster.searchKeyword)
+    expect("User 'bob_staging' permission denied on resource billing").toContain(userCluster.searchKeyword)
+
+    const storeCluster = report.clusters.find((c) => c.title.includes('离线设备配置失败'))!
+    expect(storeCluster.searchKeyword).not.toContain('万达广场店')
+    expect('同步门店 万达广场店 离线设备配置失败').toContain(storeCluster.searchKeyword)
+    expect('同步门店 银泰城店 离线设备配置失败').toContain(storeCluster.searchKeyword)
+  })
+
+  it('preserves semantic error codes, JSON/Chinese/quoted error reasons, and static tech path segments', () => {
+    const raw = [
+      // Semantic error codes in middle/end of message & HTTP/1.1 status codes must not collapse
+      '2026-12-08 10:00:00 [ERRO] gateway code=401 auth failed',
+      '2026-12-08 10:00:01 [ERRO] gateway code=500 auth failed',
+      '2026-12-08 10:00:02 [ERRO] upstream request failed status: 404',
+      '2026-12-08 10:00:03 [ERRO] upstream request failed status: 503',
+      '2026-12-08 10:00:04 [ERRO] rpc errcode=1001 call failed',
+      '2026-12-08 10:00:05 [ERRO] rpc errcode=2002 call failed',
+      '2026-12-08 10:00:06 [ERRO] upstream returned HTTP/1.1 502',
+      '2026-12-08 10:00:07 [ERRO] upstream returned HTTP/1.1 503',
+      '2026-12-08 10:00:08 [ERRO] proxy http.status=404 upstream miss',
+      '2026-12-08 10:00:09 [ERRO] proxy http.status=500 upstream crash',
+      // Distinct JSON `error` field values >= 12 chars must stay separate
+      JSON.stringify({
+        time: '2026-12-08T10:00:10Z',
+        level: 'error',
+        msg: 'payment failed',
+        error: 'insufficient_balance'
+      }),
+      JSON.stringify({
+        time: '2026-12-08T10:00:11Z',
+        level: 'error',
+        msg: 'payment failed',
+        error: 'card_expired_err'
+      }),
+      // Distinct Chinese `error:` reasons >= 12 chars and Node Error: codes must stay separate
+      '2026-12-08 10:00:12 [ERRO] 同步失败 error:目标服务拒绝连接或鉴权不通过',
+      '2026-12-08 10:00:13 [ERRO] 同步失败 error:数据库唯一索引冲突导致写入中断',
+      '2026-12-08 10:00:14 [ERRO] Error: ECONNREFUSED',
+      '2026-12-08 10:00:15 [ERRO] Error: EHOSTUNREACH',
+      // Quoted distinct error messages with IP/port or `/` stay separate, while same cause merges across IPs
+      '2026-12-08 10:00:16 [ERRO] upstream error: "dial tcp 10.0.0.5:5432: connection refused"',
+      '2026-12-08 10:00:17 [ERRO] upstream error: "dial tcp 10.0.0.9:5432: connection refused"',
+      '2026-12-08 10:00:18 [ERRO] upstream error: "dial tcp 10.0.0.5:6379: broken pipe"',
+      '2026-12-08 10:00:19 [ERRO] transport failed: "i/o timeout"',
+      '2026-12-08 10:00:20 [ERRO] transport failed: "read/write on closed pipe"',
+      // Apostrophes in English prose and static tech path segments stay distinct
+      "2026-12-08 10:00:21 [ERRO] can't read /etc/app.conf, don't retry",
+      "2026-12-08 10:00:22 [ERRO] can't write /var/log/out.log, don't retry",
+      '2026-12-08 10:00:23 [ERRO] auth call failed on /api/oauth2/token',
+      '2026-12-08 10:00:24 [ERRO] auth call failed on /api/sha256/verify',
+      // Quoted dynamic paths merge across device IDs while keeping distinct static paths separate
+      '2026-12-08 10:00:25 [ERRO] publish failed on "/sys/DEV20260001/down"',
+      '2026-12-08 10:00:26 [ERRO] publish failed on "/sys/DEV20269999/down"',
+      '2026-12-08 10:00:27 [ERRO] publish failed on "/billing/invoices/export"'
+    ].join('\n')
+
+    const entries = parseRawText(raw, 'mixed-20261208.log', 1)
+    const report = analyzeLogEntries('mixed-20261208.log', entries, {
+      truncated: false,
+      durationMs: 4,
+      locale: 'zh-CN'
+    })
+
+    expect(report.errorCount).toBe(28)
+    // Only the two `connection refused` IP variants and two `/sys/DEV.../down` variants merge (28 - 2 = 26)
+    expect(report.clusterCount).toBe(26)
+    const mergedCounts = report.clusters
+      .filter((c) => c.count > 1)
+      .map((c) => c.count)
+      .sort((a, b) => b - a)
+    expect(mergedCounts).toEqual([2, 2])
+  })
+
+  it('keeps baseline diff fingerprints stable across code line-number drift and order changes', () => {
+    const yesterdayRaw = [
+      '2026-12-07T09:00:00.000+08:00 {aaaa1111bbbb2222} 200 "POST https api.example.com /open/device/activate HTTP/1.1" 12.3, 198.51.100.1, "", "", 1203, "设备未注册", ""',
+      'Stack:',
+      '1. 设备未注册',
+      '   1). myapp/internal/logic/device.(*Device).Activate',
+      '       /workspace/myapp/internal/logic/device/device.go:1107',
+      '2026-12-07 09:10:00 [ERRO] 同步门店 银泰城店 离线设备配置失败',
+      '2026-12-07 09:11:00 [ERRO] 同步门店 万达广场店 离线设备配置失败'
+    ].join('\n')
+
+    const todayRaw = [
+      // Line number drifted from 1107 -> 1112 after code edit
+      '2026-12-08T09:00:00.000+08:00 {bbbb1111bbbb2222} 200 "POST https api.example.com /open/device/activate HTTP/1.1" 15.1, 198.51.100.2, "", "", 1203, "设备未注册", ""',
+      'Stack:',
+      '1. 设备未注册',
+      '   1). myapp/internal/logic/device.(*Device).Activate',
+      '       /workspace/myapp/internal/logic/device/device.go:1112',
+      '2026-12-08T09:05:00.000+08:00 {cccc1111bbbb2222} 200 "POST https api.example.com /open/device/activate HTTP/1.1" 11.8, 198.51.100.3, "", "", 1203, "设备未注册", ""',
+      'Stack:',
+      '1. 设备未注册',
+      '   1). myapp/internal/logic/device.(*Device).Activate',
+      '       /workspace/myapp/internal/logic/device/device.go:1112',
+      // Reversed order of dynamic entities still converges to the exact same template fingerprint
+      '2026-12-08 09:10:00 [ERRO] 同步门店 大悦城店 离线设备配置失败',
+      '2026-12-08 09:11:00 [ERRO] 同步门店 凯德广场店 离线设备配置失败'
+    ].join('\n')
+
+    const yesterdayReport = analyzeLogEntries(
+      'error-20261207.log',
+      parseRawText(yesterdayRaw, 'error-20261207.log', 1),
+      { truncated: false, durationMs: 2, locale: 'zh-CN' }
+    )
+    const todayReport = analyzeLogEntries(
+      'error-20261208.log',
+      parseRawText(todayRaw, 'error-20261208.log', 1),
+      { truncated: false, durationMs: 2, locale: 'zh-CN' }
+    )
+
+    const diff = computeIssueBaselineDiff(todayReport, yesterdayReport, '2026-12-07')
+    expect(diff.newClusterIds).toEqual([])
+    expect(diff.resolvedCount).toBe(0)
+
+    const deviceCluster = todayReport.clusters.find((c) => c.title === '设备未注册')!
+    expect(deviceCluster.codeLocation).toBe('internal/logic/device/device.go:1112')
+    expect(diff.countDeltaById[deviceCluster.id]).toBe(1)
+
+    // 1 occurrence yesterday vs 2 occurrences today (template wildcard drift) must not falsely report NEW
+    const singleYesterday = analyzeLogEntries(
+      'store-20261207.log',
+      parseRawText('2026-12-07 09:10:00 [ERRO] 同步门店 银泰城店 离线设备配置失败', 'store-20261207.log', 1),
+      { truncated: false, durationMs: 1, locale: 'zh-CN' }
+    )
+    const multiToday = analyzeLogEntries(
+      'store-20261208.log',
+      parseRawText(
+        [
+          '2026-12-08 09:10:00 [ERRO] 同步门店 大悦城店 离线设备配置失败',
+          '2026-12-08 09:11:00 [ERRO] 同步门店 凯德广场店 离线设备配置失败'
+        ].join('\n'),
+        'store-20261208.log',
+        1
+      ),
+      { truncated: false, durationMs: 1, locale: 'zh-CN' }
+    )
+    const oneVsManyDiff = computeIssueBaselineDiff(multiToday, singleYesterday, '2026-12-07')
+    expect(oneVsManyDiff.newClusterIds).toEqual([])
+    expect(oneVsManyDiff.resolvedCount).toBe(0)
+    expect(oneVsManyDiff.countDeltaById[multiToday.clusters[0].id]).toBe(1)
+
+    // Reverse direction (2 occurrences yesterday vs 1 occurrence today) and 1-vs-1 different entity
+    const manyVsOneDiff = computeIssueBaselineDiff(singleYesterday, multiToday, '2026-12-07')
+    expect(manyVsOneDiff.newClusterIds).toEqual([])
+    expect(manyVsOneDiff.resolvedCount).toBe(0)
+    expect(manyVsOneDiff.countDeltaById[singleYesterday.clusters[0].id]).toBe(-1)
+
+    const singleTodayOther = analyzeLogEntries(
+      'store-20261208.log',
+      parseRawText('2026-12-08 09:12:00 [ERRO] 同步门店 万达广场店 离线设备配置失败', 'store-20261208.log', 1),
+      { truncated: false, durationMs: 1, locale: 'zh-CN' }
+    )
+    const oneVsOneDiff = computeIssueBaselineDiff(singleTodayOther, singleYesterday, '2026-12-07')
+    expect(oneVsOneDiff.newClusterIds).toEqual([])
+    expect(oneVsOneDiff.resolvedCount).toBe(0)
+    expect(oneVsOneDiff.countDeltaById[singleTodayOther.clusters[0].id]).toBe(0)
+
+    // Distinct short ASCII triples must never falsely match across days
+    const mysqlYesterday = analyzeLogEntries(
+      'db-20261207.log',
+      parseRawText('2026-12-07 09:10:00 [ERRO] connect mysql failed', 'db-20261207.log', 1),
+      { truncated: false, durationMs: 1 }
+    )
+    const redisToday = analyzeLogEntries(
+      'db-20261208.log',
+      parseRawText('2026-12-08 09:10:00 [ERRO] connect redis failed', 'db-20261208.log', 1),
+      { truncated: false, durationMs: 1 }
+    )
+    const distinctDiff = computeIssueBaselineDiff(redisToday, mysqlYesterday, '2026-12-07')
+    expect(distinctDiff.newClusterIds).toEqual([redisToday.clusters[0].id])
+    expect(distinctDiff.resolvedCount).toBe(1)
   })
 })

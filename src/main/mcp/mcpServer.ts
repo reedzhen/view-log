@@ -938,11 +938,6 @@ export class LocalMcpServer {
   ):
     | { ok: true }
     | { ok: false; result: { content: Array<{ type: 'text'; text: string }>; isError: true } } {
-    if (!this.store.get().rateLimitEnabled) {
-      this.pendingSessionCalls++
-      return { ok: true }
-    }
-
     const maxInFlight = 1 + this.maxQueuedCalls
     if (this.pendingSessionCalls >= maxInFlight) {
       this.recordRateLimitAudit(
@@ -1086,8 +1081,7 @@ export class LocalMcpServer {
               hasLocalProjectDir: Boolean(st.localProjectDir?.trim()),
               localProjectDir: st.localProjectDir,
               maskSensitive: cfg.maskSensitive,
-              allowWakeIdleSession: cfg.allowWakeIdleSession,
-              rateLimitEnabled: cfg.rateLimitEnabled
+              allowWakeIdleSession: cfg.allowWakeIdleSession
             },
             st.connected
               ? `${st.label ?? st.mode}${st.idleDisconnected ? ' (idle)' : ''}`

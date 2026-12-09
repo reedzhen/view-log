@@ -3,6 +3,7 @@ import {
   DEFAULT_SENTINEL_CONFIG,
   formatSentinelSummary,
   matchSentinelEntries,
+  resetSentinelConfig,
   type SentinelConfig,
   type SentinelHit
 } from '../../../shared/sentinel'
@@ -15,11 +16,12 @@ import {
 } from '../../../shared/types'
 import type { VirtualLogListHandle } from '../components/VirtualLogList'
 import type { MessageKey } from '../i18n'
-import { closeSonarAudio, playLogSonarPulse, playSentinelChime } from '../utils/audio'
+import { closeAudioContext, playSentinelChime } from '../utils/audio'
 import { cleanIpcError } from '../utils/format'
 
 const MAX_TAIL_ENTRIES = 800
 const MAX_MERGED_STACK_LINES = 500
+const SENTINEL_NOTIFY_COOLDOWN_MS = 5_000
 
 function isHeadlessContinuationEntry(entry: LogEntry): boolean {
   return !entry.isJson && !entry.timestamp && (entry.level === 'RAW' || Boolean(entry.stackLines))
@@ -68,19 +70,11 @@ function mergeIncomingTailEntries(prev: LogEntry[], incoming: LogEntry[]): LogEn
 
 interface UseLiveTailOptions {
   logListRef: RefObject<VirtualLogListHandle | null>
-  selectedFile: LogFileItem | null
   t: (key: MessageKey, params?: Record<string, string | number>) => string
   onError: (msg: string | null) => void
-  showToast: (kind: 'info' | 'error', text: string) => void
 }
 
-export function useLiveTail({
-  logListRef,
-  selectedFile,
-  t,
-  onError,
-  showToast
-}: UseLiveTailOptions) {
+export function useLiveTail({ logListRef, t, onError }: UseLiveTailOptions) {
   const [tailMode, setTailMode] = useState(false)
   const [tailRunning, setTailRunning] = useState(false)
   const [tailPaused, setTailPaused] = useState(false)
@@ -95,7 +89,6 @@ export function useLiveTail({
   const tailInitialBatchSeenRef = useRef(false)
   const pausedQueueRef = useRef<LogEntry[]>([])
   const lastSentinelNotifyAtRef = useRef(0)
-  const lastSonarPulseAtRef = useRef(0)
   const focusTimerRef = useRef<number | null>(null)
 
   const liveRef = useRef({ tailEntries, tailPaused, sentinelConfig, t, onError })
@@ -103,7 +96,7 @@ export function useLiveTail({
 
   useEffect(() => {
     return () => {
-      closeSonarAudio()
+      closeAudioContext()
       if (focusTimerRef.current !== null) window.clearTimeout(focusTimerRef.current)
     }
   }, [])
@@ -150,7 +143,6 @@ export function useLiveTail({
 
         if (!isInitialBatch) {
           const cfg = cur.sentinelConfig
-          let sentinelChimeFired = false
           const matched = matchSentinelEntries(incoming, cfg)
           if (matched.length > 0) {
             const latest = matched[matched.length - 1]
@@ -165,12 +157,9 @@ export function useLiveTail({
             setSentinelHits((prev) => [...newHits.reverse(), ...prev].slice(0, 50))
             if (!cur.tailPaused) flashFocusedEntry(latest.id)
 
-            if (now - lastSentinelNotifyAtRef.current >= Math.max(1, cfg.cooldownSec) * 1000) {
+            if (now - lastSentinelNotifyAtRef.current >= SENTINEL_NOTIFY_COOLDOWN_MS) {
               lastSentinelNotifyAtRef.current = now
-              if (cfg.sound) {
-                playSentinelChime()
-                sentinelChimeFired = true
-              }
+              if (cfg.sound) playSentinelChime()
               const summary = formatSentinelSummary(latest)
               void window.viewLog.notifySentinel?.({
                 title: cur.t('app.sentinelHitTitle', { level: latest.level, file: event.file }),
@@ -180,22 +169,6 @@ export function useLiveTail({
                     : summary,
                 entryId: latest.id
               })
-            }
-          }
-
-          if (cfg.sonar && !sentinelChimeFired && !cur.tailPaused && !document.hidden) {
-            const now = Date.now()
-            let highestLevel: LogLevel = 'INFO'
-            for (const entry of incoming) {
-              if (entry.level === 'ERRO') {
-                highestLevel = 'ERRO'
-                break
-              }
-              if (entry.level === 'WARN') highestLevel = 'WARN'
-            }
-            if (now - lastSonarPulseAtRef.current >= (highestLevel === 'ERRO' ? 120 : 180)) {
-              lastSonarPulseAtRef.current = now
-              playLogSonarPulse(highestLevel)
             }
           }
         }
@@ -232,32 +205,38 @@ export function useLiveTail({
     setTailEntries([])
   }, [])
 
-  const clearTailRuntime = useCallback((clearBuffer: boolean, clearHits: boolean) => {
+  const clearTailRuntime = useCallback((clearBuffer: boolean) => {
     tailStartSeqRef.current++
     tailIdRef.current = null
     tailFileRef.current = null
     tailInitialBatchSeenRef.current = false
     pausedQueueRef.current = []
-    closeSonarAudio()
+    lastSentinelNotifyAtRef.current = 0
+    closeAudioContext()
     setTailRunning(false)
     setTailMode(false)
     setTailPaused(false)
     if (clearBuffer) setTailEntries([])
-    if (clearHits) setSentinelHits([])
+    setSentinelHits([])
+    setSentinelConfig((prev) => {
+      const next = resetSentinelConfig(prev)
+      liveRef.current.sentinelConfig = next
+      return next
+    })
   }, [])
 
-  const resetTail = useCallback(() => clearTailRuntime(true, true), [clearTailRuntime])
+  const resetTail = useCallback(() => clearTailRuntime(true), [clearTailRuntime])
 
   const exitTailModeKeepingSnapshot = useCallback((): LogEntry[] => {
     const queued = pausedQueueRef.current
     const base = liveRef.current.tailEntries
     const snapshot = queued.length > 0 ? mergeIncomingTailEntries(base, queued) : trimTailEntries(base)
-    clearTailRuntime(true, false)
+    clearTailRuntime(true)
     return snapshot
   }, [clearTailRuntime])
 
   const stopTailIfRunning = useCallback(async () => {
-    clearTailRuntime(false, false)
+    clearTailRuntime(false)
     try {
       await window.viewLog.stopTail()
     } catch {
@@ -265,34 +244,35 @@ export function useLiveTail({
     }
   }, [clearTailRuntime])
 
-  const startTailForFile = useCallback(async (file: LogFileItem): Promise<boolean> => {
-    const seq = ++tailStartSeqRef.current
-    tailIdRef.current = null
-    tailFileRef.current = file.relativePath
-    setTailEntries([])
-    setSentinelHits([])
-    tailInitialBatchSeenRef.current = false
-    setTailMode(true)
-    setTailPaused(false)
-    liveRef.current.onError(null)
-    try {
-      const { tailId } = await window.viewLog.startTail({
-        file: file.relativePath,
-        initialLines: 100
-      })
-      if (seq !== tailStartSeqRef.current) return false
-      tailIdRef.current = tailId
-      setTailRunning(true)
-      return true
-    } catch (err) {
-      if (seq !== tailStartSeqRef.current) return false
-      tailFileRef.current = null
-      setTailMode(false)
-      setTailRunning(false)
-      if (!isCancelledIpcError(err)) liveRef.current.onError(cleanIpcError(err))
-      return false
-    }
-  }, [])
+  const startTailForFile = useCallback(
+    async (file: LogFileItem): Promise<boolean> => {
+      const seq = ++tailStartSeqRef.current
+      tailIdRef.current = null
+      tailFileRef.current = file.relativePath
+      setTailEntries([])
+      setSentinelHits([])
+      tailInitialBatchSeenRef.current = false
+      setTailMode(true)
+      setTailPaused(false)
+      liveRef.current.onError(null)
+      try {
+        const { tailId } = await window.viewLog.startTail({
+          file: file.relativePath,
+          initialLines: 100
+        })
+        if (seq !== tailStartSeqRef.current) return false
+        tailIdRef.current = tailId
+        setTailRunning(true)
+        return true
+      } catch (err) {
+        if (seq !== tailStartSeqRef.current) return false
+        clearTailRuntime(true)
+        if (!isCancelledIpcError(err)) liveRef.current.onError(cleanIpcError(err))
+        return false
+      }
+    },
+    [clearTailRuntime]
+  )
 
   const watchRegressionForFile = useCallback(
     async (file: LogFileItem, rule: { level: LogLevel; keyword: string }): Promise<boolean> => {
@@ -305,6 +285,8 @@ export function useLiveTail({
         isRegex: false
       }
       liveRef.current.sentinelConfig = nextConfig
+      lastSentinelNotifyAtRef.current = 0
+      setSentinelHits([])
       setSentinelConfig(nextConfig)
       return !tailIdRef.current || tailFileRef.current !== file.relativePath
         ? startTailForFile(file)
@@ -312,17 +294,6 @@ export function useLiveTail({
     },
     [startTailForFile]
   )
-
-  const handleTestSentinel = useCallback(() => {
-    if (sentinelConfig.sound) playSentinelChime()
-    void window.viewLog.notifySentinel?.({
-      title: t('app.sentinelTestTitle', {
-        file: selectedFile?.name ?? t('app.sentinelTestFallbackFile')
-      }),
-      body: t('app.sentinelTestBody')
-    })
-    showToast('info', t('app.sentinelTestToast'))
-  }, [sentinelConfig.sound, selectedFile?.name, showToast, t])
 
   return {
     tailMode,
@@ -341,7 +312,6 @@ export function useLiveTail({
     exitTailModeKeepingSnapshot,
     stopTailIfRunning,
     startTailForFile,
-    watchRegressionForFile,
-    handleTestSentinel
+    watchRegressionForFile
   }
 }

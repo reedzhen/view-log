@@ -1,11 +1,5 @@
 import { useRef, useState } from 'react'
-import {
-  BellRinging,
-  BellSimple,
-  SpeakerHigh,
-  SpeakerSlash,
-  Trash
-} from '@phosphor-icons/react'
+import { BellRinging, BellSimple, SpeakerHigh, Trash } from '@phosphor-icons/react'
 import { isValidRegex } from '../../../shared/logEntry'
 import type { SentinelConfig, SentinelHit } from '../../../shared/sentinel'
 import type { LogLevel } from '../../../shared/types'
@@ -18,7 +12,6 @@ interface TailSentinelPopoverProps {
   config: SentinelConfig
   hits: SentinelHit[]
   onChangeConfig: (next: SentinelConfig) => void
-  onTestNotify: () => void
   onSelectHit: (entryId: string) => void
   onClearHits: () => void
 }
@@ -27,7 +20,6 @@ export function TailSentinelPopover({
   config,
   hits,
   onChangeConfig,
-  onTestNotify,
   onSelectHit,
   onClearHits
 }: TailSentinelPopoverProps): React.JSX.Element {
@@ -55,50 +47,33 @@ export function TailSentinelPopover({
         onClick={() => setOpen((v) => !v)}
         title={
           config.enabled && config.keyword.trim()
-            ? `${t('sentinel.button')} · ${config.levels.join('/')} · ${config.keyword.trim()}`
+            ? `${t('sentinel.title')} · ${config.levels.join('/')} · ${config.keyword.trim()}`
             : t('sentinel.buttonTitle')
         }
         className="flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition"
         style={
           config.enabled
             ? {
-                borderColor: 'var(--vl-warn)',
+                borderColor: 'color-mix(in srgb, var(--vl-warn) 48%, transparent)',
                 backgroundColor: 'var(--vl-warn-bg)',
                 color: 'var(--vl-warn)'
               }
-            : config.sonar
-              ? {
-                  borderColor: 'var(--vl-ctx)',
-                  backgroundColor: 'var(--vl-ctx-bg)',
-                  color: 'var(--vl-ctx)'
-                }
-              : {
-                  borderColor: 'var(--vl-border)',
-                  backgroundColor: 'var(--vl-bg)',
-                  color: 'var(--vl-text-secondary)'
-                }
+            : {
+                borderColor: 'var(--vl-border)',
+                backgroundColor: 'var(--vl-bg)',
+                color: 'var(--vl-text-secondary)'
+              }
         }
       >
         {config.enabled ? <BellRinging size={12} weight="fill" /> : <BellSimple size={12} />}
         <span>{t('sentinel.button')}</span>
-        {hits.length > 0 && (
-          <span
-            className="rounded-full px-1.5 font-mono text-[10px] font-bold"
-            style={{ backgroundColor: 'var(--vl-erro)', color: '#ffffff' }}
-          >
-            {hits.length > 99 ? '99+' : hits.length}
-          </span>
-        )}
       </button>
 
       {mounted && (
-        <AnchoredPopoverPanel visible={visible} widthClass="w-[310px]" className="p-3">
+        <AnchoredPopoverPanel visible={visible} widthClass="w-[268px]" className="p-3">
           {/* Header toggle */}
           <div className="flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[var(--vl-text)]">{t('sentinel.title')}</p>
-              <p className="text-[10.5px] text-[var(--vl-text-dim)]">{t('sentinel.subtitle')}</p>
-            </div>
+            <p className="text-xs font-semibold text-[var(--vl-text)]">{t('sentinel.title')}</p>
             <SwitchToggle
               checked={config.enabled}
               testId="sentinel-enabled-toggle"
@@ -108,7 +83,7 @@ export function TailSentinelPopover({
 
           {/* Level selector */}
           <div className="mt-3 space-y-1.5">
-            <span className="block text-[10.5px] font-medium text-[var(--vl-text-muted)]">
+            <span className="block text-[11px] font-medium text-[var(--vl-text-muted)]">
               {t('sentinel.levelsLabel')}
             </span>
             <div className="flex items-center gap-1.5">
@@ -140,20 +115,21 @@ export function TailSentinelPopover({
           {/* Keyword input */}
           <div className="mt-2.5 space-y-1">
             <div className="flex items-center justify-between">
-              <span className="text-[10.5px] font-medium text-[var(--vl-text-muted)]">
+              <span className="text-[11px] font-medium text-[var(--vl-text-muted)]">
                 {t('sentinel.keywordLabel')}
               </span>
               <button
                 type="button"
+                title={t('toolbar.regexMode')}
                 onClick={() => onChangeConfig({ ...config, isRegex: !config.isRegex })}
-                className="rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition"
+                className="rounded px-1.5 py-0.5 font-mono text-[10.5px] font-semibold transition"
                 style={
                   config.isRegex
                     ? { backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }
                     : { color: 'var(--vl-text-muted)' }
                 }
               >
-                {t('sentinel.regexToggle')}
+                .*
               </button>
             </div>
             <input
@@ -174,65 +150,16 @@ export function TailSentinelPopover({
             )}
           </div>
 
-          {/* Sound + Cooldown + Test */}
-          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--vl-border-subtle)] pt-2.5">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => onChangeConfig({ ...config, sound: !config.sound })}
-                className="flex h-6 items-center gap-1 rounded border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2 text-[10.5px] text-[var(--vl-text-secondary)] hover:bg-[var(--vl-hover)]"
-              >
-                {config.sound ? <SpeakerHigh size={12} /> : <SpeakerSlash size={12} />}
-                <span>{config.sound ? t('sentinel.soundOn') : t('sentinel.soundOff')}</span>
-              </button>
-
-              <select
-                value={config.cooldownSec}
-                onChange={(e) =>
-                  onChangeConfig({ ...config, cooldownSec: Number(e.target.value) || 5 })
-                }
-                title={t('sentinel.cooldownTitle')}
-                className="h-6 rounded border border-[var(--vl-border)] bg-[var(--vl-bg)] px-1.5 text-[10.5px] text-[var(--vl-text-secondary)] focus:outline-none"
-              >
-                <option value={3}>{t('sentinel.cooldownOpt', { sec: 3 })}</option>
-                <option value={5}>{t('sentinel.cooldownOpt', { sec: 5 })}</option>
-                <option value={15}>{t('sentinel.cooldownOpt', { sec: 15 })}</option>
-                <option value={30}>{t('sentinel.cooldownOpt', { sec: 30 })}</option>
-              </select>
-            </div>
-
-            <button
-              type="button"
-              onClick={onTestNotify}
-              className="h-6 rounded px-2 text-[10.5px] font-medium transition hover:opacity-90"
-              style={{ backgroundColor: 'var(--vl-accent-soft)', color: 'var(--vl-accent-text)' }}
-            >
-              {t('sentinel.testButton')}
-            </button>
-          </div>
-
-          {/* Live Tail Log Audio */}
-          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--vl-border-subtle)] pt-2.5">
-            <div className="flex min-w-0 items-start gap-1.5">
-              <SpeakerHigh
-                size={14}
-                className="mt-0.5 shrink-0"
-                style={{ color: config.sonar ? 'var(--vl-ctx)' : 'var(--vl-text-muted)' }}
-              />
-              <div className="min-w-0">
-                <p className="text-[11px] font-medium text-[var(--vl-text)]">
-                  {t('sentinel.sonarTitle')}
-                </p>
-                <p className="text-[10px] leading-snug text-[var(--vl-text-dim)]">
-                  {t('sentinel.sonarDesc')}
-                </p>
-              </div>
-            </div>
+          {/* Alert sound toggle */}
+          <div className="mt-3 flex items-center justify-between border-t border-[var(--vl-border-subtle)] pt-2.5">
+            <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--vl-text-secondary)]">
+              <SpeakerHigh size={13} className="text-[var(--vl-text-muted)]" />
+              <span>{t('sentinel.soundLabel')}</span>
+            </span>
             <SwitchToggle
-              checked={config.sonar}
-              activeColor="var(--vl-ctx)"
-              testId="sentinel-sonar-toggle"
-              onChange={() => onChangeConfig({ ...config, sonar: !config.sonar })}
+              checked={config.sound}
+              testId="sentinel-sound-toggle"
+              onChange={() => onChangeConfig({ ...config, sound: !config.sound })}
             />
           </div>
 

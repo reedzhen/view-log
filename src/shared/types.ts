@@ -545,15 +545,11 @@ export interface McpConfig {
   token: string
   maskSensitive: boolean
   allowWakeIdleSession: boolean
-  rateLimitEnabled: boolean
   maxOutputChars: number
 }
 
 export type McpConfigPatch = Partial<
-  Pick<
-    McpConfig,
-    'enabled' | 'port' | 'maskSensitive' | 'allowWakeIdleSession' | 'rateLimitEnabled' | 'maxOutputChars'
-  >
+  Pick<McpConfig, 'enabled' | 'port' | 'maskSensitive' | 'allowWakeIdleSession' | 'maxOutputChars'>
 >
 
 export interface McpAuditEntry {

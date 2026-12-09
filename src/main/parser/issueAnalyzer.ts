@@ -1,4 +1,11 @@
 import { extractPrimaryCodeLocation } from '../../shared/codeLocation'
+import {
+  computeTemplateSimilarity,
+  DRAIN_SIMILARITY_THRESHOLD,
+  ISSUE_TEMPLATE_WILDCARD,
+  mergeTemplateTokens,
+  tokenizeIssueTemplate
+} from '../../shared/issueDiff'
 import { pickLocaleText, type Locale } from '../../shared/locale'
 import { getEntryRawText } from '../../shared/logEntry'
 import { parseEntrySecondsOfDay } from '../../shared/timeline'
@@ -13,30 +20,111 @@ const TRAILING_PAREN_META_RE = /\s+(\((?:[^()]{1,120}(?:=|: )[^()]*|\{[^{}]*\})\
 const TRAILING_JSON_CTX_RE = /\s+(\{"[^"]+"\s*:.*)$/
 // Trailing key=value parameters (supports ASCII & CJK keys like `elapsed=100ms`, `耗时=10000ms`, `seq=12`)
 const TRAILING_KV_RE = /\s+((?:[\p{L}_][\p{L}0-9_.-]{0,24})=(?:[^\s,)]+).*)$/u
+// Error-code keys whose numeric values carry semantic meaning and should not be collapsed into `<*>`
+const PRESERVED_CODE_KEYS =
+  'code|errcode|error_code|bizcode|biz_code|status|statuscode|status_code|errno|sqlstate|http'
+const PRESERVED_CODE_KEY_RE = new RegExp(`(?:^|\\.)(?:${PRESERVED_CODE_KEYS})$`, 'i')
+const PRESERVED_NUM_BEFORE_RE = new RegExp(
+  `(?:\\b(?:${PRESERVED_CODE_KEYS})(?:\\s*[:=]\\s*-?)?|\\bHTTP\\/(?:\\d(?:\\.\\d)?)?|\\bSQLSTATE\\[?[\\w-]*\\]?\\s*\\[?)$`,
+  'i'
+)
+// Semantic keys / exception classes whose values describe the failure cause itself
+const PRESERVED_SEMANTIC_KEY_RE =
+  /(?:^|[._-])(?:error|err|msg|message|reason|cause|detail|exception|type|kind|action|method|op|event|state|phase|stage|level|severity|service|module|component)$/i
+const EXCEPTION_CLASS_KEY_RE = /(?:Error|Exception|Throwable|Warning)$/
+// Common static protocol/encoding/version tokens that contain digits but are not dynamic entity IDs
+const STATIC_TECH_TOKEN_RE =
+  /^(?:v\d+(?:alpha\d*|beta\d*|rc\d*)?|http\d*|h2c?|ipv[46]|sha\d+|md5|utf\d+|es\d+|oauth\d*|base\d+|aes\d+|rsa\d+|tls\d*|k8s|s3|ec2|b2b|b2c|p2p|i18n|l10n|a11y|mp[34]|webp)$/i
+const WILDCARD = ISSUE_TEMPLATE_WILDCARD
+const MAX_NORM_KEY_LEN = 128
+
+/**
+ * Strip fragile `:line` suffix from a code location so code edits shifting line numbers
+ * do not break deduplication or "Compare with Yesterday" baseline matching.
+ */
+function stripCodeLineNumber(codeLocation?: string): string {
+  if (!codeLocation) return ''
+  return codeLocation.replace(/:\d+$/, '')
+}
+
+function normalizePathSegments(rawPath: string): string {
+  return rawPath
+    .split('/')
+    .map((seg) => {
+      if (!seg) return seg
+      if (STATIC_TECH_TOKEN_RE.test(seg)) return seg
+      if (/^\d+$/.test(seg)) return WILDCARD
+      if (/^[0-9a-f]{8,}$/i.test(seg)) return WILDCARD
+      if (/[A-Za-z]/.test(seg) && /\d{2,}/.test(seg) && seg.length >= 4) return WILDCARD
+      return seg
+    })
+    .join('/')
+}
 
 /**
  * Normalize dynamic values inside a log message strictly for clustering keys (never shown raw to users).
- * Designed to work across Go, Java, C#, PHP, Python, Node.js, and Rust log formats.
+ * Designed to work across Go, Java, C#, PHP, Python, Node.js, Rust, MQTT, Nginx, and free-text logs.
  */
 function normalizeIssueMessage(msg: string): string {
   return msg
     .replace(LEADING_CTX_TOKEN_RE, '$2')
-    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<uuid>')
-    .replace(/([?&][A-Za-z0-9_.-]+=)[^&\s,"')]+/g, '$1<val>')
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, WILDCARD)
+    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, WILDCARD)
+    .replace(/\bhttps?:\/\/[^\s,"')]+/gi, (url) => {
+      const idx = url.indexOf('/', url.indexOf('://') + 3)
+      const base = idx === -1 ? url : url.slice(0, idx)
+      const pathPart = idx === -1 ? '' : normalizePathSegments(url.slice(idx).split('?')[0])
+      return `${base}${pathPart}`
+    })
+    .replace(/([?&][A-Za-z0-9_.-]+=)[^&\s,"')]+/g, `$1${WILDCARD}`)
     .replace(
-      /\b(sn|deviceSn|deviceKey|device_key|id|userId|orderId|messageId|requestId|traceId|sessionId|placeId|hotelId|roomId)\s*[:=]\s*[^\s,)}"]+/gi,
-      '$1=<val>'
+      /\b(sn|deviceSn|deviceKey|device_key|id|userId|orderId|messageId|requestId|traceId|sessionId|placeId|hotelId|roomId|clientId|client_id|topic|key|host|server|node|pod|worker)\s*[:=]\s*[^\s,)}"]+/gi,
+      `$1=${WILDCARD}`
     )
-    .replace(/\b\d+(?:\.\d+)?\s*(?:ms|us|µs|ns|s)\b/gi, '<dur>')
+    .replace(/\b\d+(?:\.\d+)?\s*(?:ms|us|µs|ns|s|kb|mb|gb|bytes?)\b/gi, WILDCARD)
     .replace(
-      /\b(?!(?:code|errcode|error_code|bizcode|biz_code|status|statuscode|status_code|errno|sqlstate)\b)([A-Za-z_][A-Za-z0-9_]*)\s*([:=])\s*\d+\b/gi,
-      '$1$2<num>'
+      /(?:^|(?<=[\s,(:=]))\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.@-]+)+/g,
+      (p) => normalizePathSegments(p)
     )
-    .replace(/([\p{Script=Han}]+)\s*([:=])\s*\d+(?:\.\d+)?/gu, '$1$2<num>')
-    .replace(/\b[0-9a-f]{16,64}\b/gi, '<hex>')
-    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, '<ip>')
-    .replace(/\b\d+\.\d+\b/g, '<num>')
-    .replace(/\b\d{4,}\b/g, '<num>')
+    .replace(/(?<!\w)(['"`])([^\s'"`\n]{1,64})\1(?!\w)/g, (full, quote: string, inner: string) => {
+      if (inner.startsWith('/') && inner.includes('/', 1)) {
+        return `${quote}${normalizePathSegments(inner)}${quote}`
+      }
+      if (STATIC_TECH_TOKEN_RE.test(inner)) return full
+      if (/\d|@|^[0-9a-f]{8,}$/i.test(inner)) {
+        return `${quote}${WILDCARD}${quote}`
+      }
+      return full
+    })
+    .replace(
+      /\b([A-Za-z_][A-Za-z0-9_.-]{0,24})(\s*[:=]\s*)([^\s,)}"]+)/g,
+      (full, key: string, sep: string, val: string) => {
+        if (
+          PRESERVED_CODE_KEY_RE.test(key) ||
+          PRESERVED_SEMANTIC_KEY_RE.test(key) ||
+          EXCEPTION_CLASS_KEY_RE.test(key)
+        ) {
+          return full
+        }
+        if (/\d/.test(val) || /^[0-9a-f]{12,}$/i.test(val)) {
+          return `${key}${sep}${WILDCARD}`
+        }
+        return full
+      }
+    )
+    .replace(/([\p{Script=Han}]+)\s*([:=])\s*\d+(?:\.\d+)?/gu, `$1$2${WILDCARD}`)
+    .replace(/\b[0-9a-f]{16,64}\b/gi, WILDCARD)
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, WILDCARD)
+    .replace(/\b(?!0x)[A-Za-z]+[-_.]?\d{3,}[A-Za-z0-9_.-]*\b/g, (tok) =>
+      STATIC_TECH_TOKEN_RE.test(tok) ? tok : WILDCARD
+    )
+    .replace(/\b\d+(?:\.\d+)?(?:\/\d+)?\b/g, (num, offset: number, full: string) => {
+      const before = full.slice(Math.max(0, offset - 24), offset).trimEnd()
+      if (PRESERVED_NUM_BEFORE_RE.test(before)) {
+        return num
+      }
+      return WILDCARD
+    })
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -44,11 +132,8 @@ function normalizeIssueMessage(msg: string): string {
 function isLikelyCodeFrameLine(text: string): boolean {
   const trimmed = text.trim()
   if (!trimmed) return true
-  // File path with line number (POSIX or Windows)
   if (/(?:^|\s)(?:\/|[A-Za-z]:\\)\S+\.[A-Za-z0-9]{1,6}:\d+/.test(trimmed)) return true
-  // PHP stack frame: `#0 /var/www/...(42): ...` or `Stack trace:`
   if (/^(?:#\d+\s+|Stack trace:?$)/i.test(trimmed)) return true
-  // Go / Java / Node symbol frame without spaces
   if (!/\s/.test(trimmed) && (trimmed.includes('/') || trimmed.includes('(*') || trimmed.includes('.go:'))) {
     return true
   }
@@ -65,7 +150,6 @@ function isLikelyCodeFrameLine(text: string): boolean {
 function extractStackHeadline(stackLines?: string[]): string | undefined {
   if (!stackLines || stackLines.length === 0) return undefined
 
-  // Python traceback puts the actual exception on the last non-empty non-frame line
   const isPythonTraceback = stackLines.some((l) => /^Traceback\s+\(/i.test(l.trim()))
   if (isPythonTraceback) {
     for (let i = stackLines.length - 1; i >= 0; i--) {
@@ -115,7 +199,7 @@ function truncateText(text: string, maxLen: number): string {
 
 /**
  * Separate a human-readable headline from verbose trailing parameters/JSON context
- * without ever leaking synthetic `<val>` / `<uuid>` / `<num>` placeholders into the UI.
+ * without ever leaking synthetic placeholders into the UI.
  */
 function splitDisplayTitleAndDetail(rawBody: string): { title: string; detail?: string } {
   const singleLine = rawBody.replace(/\s+/g, ' ').trim()
@@ -157,7 +241,7 @@ function buildDisplayFields(
   entry: LogEntry,
   bodyWithoutLeadingCtx: string,
   locale?: Locale
-): { title: string; detail?: string } {
+): { title: string; detail?: string; stackRootDetail?: string } {
   const stackHeadline = extractStackHeadline(entry.stackLines)
 
   if (entry.http?.bizMessage) {
@@ -167,7 +251,8 @@ function buildDisplayFields(
         : undefined
     return {
       title: truncateText(entry.http.bizMessage, 130),
-      detail: cleanDetail
+      detail: cleanDetail,
+      stackRootDetail: cleanDetail
     }
   }
 
@@ -239,6 +324,41 @@ function extractSearchKeyword(
 
 const MAX_SAMPLE_STACK_LINES = 120
 
+/**
+ * Extract the longest contiguous static span from a converged template so "Find in Log"
+ * and "Watch Regression" match all occurrences in a cluster instead of only the first entity.
+ */
+function extractStaticTemplateKeyword(
+  templateTokens: readonly string[],
+  sampleRawText: string
+): string | undefined {
+  if (!templateTokens.some((tok) => tok.includes(WILDCARD))) return undefined
+
+  let best = ''
+  let run: string[] = []
+  const flushRun = (): void => {
+    if (run.length === 0) return
+    const rawCandidate = run.join(' ').slice(0, 48).replace(/[\s,;:-]+$/, '').trim()
+    run = []
+    if (!rawCandidate) return
+    const minLen = /[\p{Script=Han}]/u.test(rawCandidate) ? 4 : 6
+    if (rawCandidate.length < minLen || rawCandidate.length <= best.length) return
+    if (sampleRawText.includes(rawCandidate)) {
+      best = rawCandidate
+    }
+  }
+
+  for (const tok of templateTokens) {
+    if (tok.includes(WILDCARD)) {
+      flushRun()
+    } else {
+      run.push(tok)
+    }
+  }
+  flushRun()
+  return best || undefined
+}
+
 function compactSampleEntry(entry: LogEntry): LogEntry {
   const hasMatched = Boolean(entry.matchedLines)
   const stack = entry.stackLines
@@ -256,7 +376,8 @@ function compactSampleEntry(entry: LogEntry): LogEntry {
 
 /**
  * Analyze a file's diagnostic log entries into deduplicated IssueClusters.
- * Clustering keys use aggressive normalization while display titles stay clean and human-readable.
+ * Uses structural anchoring (level / endpoint / bizCode / line-agnostic file) plus Drain-lite
+ * template clustering while keeping display titles clean and human-readable.
  */
 export function analyzeLogEntries(
   file: string,
@@ -267,12 +388,17 @@ export function analyzeLogEntries(
   let warnCount = 0
 
   interface ClusterEntry {
+    scopeKey: string
+    templateTokens: string[]
+    normalizedText: string
     cluster: IssueCluster
     firstSortTime: string
     lastSortTime: string
   }
 
-  const map = new Map<string, ClusterEntry>()
+  const allClusters: ClusterEntry[] = []
+  const exactMap = new Map<string, ClusterEntry>()
+  const scopeBuckets = new Map<string, ClusterEntry[]>()
 
   for (const entry of entries) {
     if (entry.level !== 'ERRO' && entry.level !== 'WARN') continue
@@ -281,6 +407,7 @@ export function analyzeLogEntries(
 
     const stackLines = entry.stackLines ?? []
     const codeLocation = extractPrimaryCodeLocation(stackLines)
+    const codeFile = stripCodeLineNumber(codeLocation)
     const displayHttpPath = entry.http ? stripHttpQuery(entry.http.path) : undefined
     const clusterHttpPath = entry.http ? normalizeHttpPathForCluster(entry.http.path) : undefined
     const httpEndpoint = entry.http
@@ -292,18 +419,46 @@ export function analyzeLogEntries(
     const bizCode = entry.http?.bizCode
 
     const { leadingCtx, body } = splitLeadingContext(entry.message)
-    const { title, detail } = buildDisplayFields(entry, body, options.locale)
-    const normKeyText = normalizeIssueMessage(title)
+    const { title, detail, stackRootDetail } = buildDisplayFields(entry, body, options.locale)
+    const clusterSourceText = stackRootDetail ? `${title} ${stackRootDetail}` : title
+    const normKeyText = normalizeIssueMessage(clusterSourceText).slice(0, MAX_NORM_KEY_LEN)
+    const candidateTokens = tokenizeIssueTemplate(normKeyText)
 
-    const key = [
+    const scopeKey = [
       entry.level,
       clusterHttpEndpoint ?? '',
       bizCode ?? '',
-      codeLocation ?? '',
-      normKeyText.slice(0, 96)
+      codeFile
     ].join('|')
+    const exactKey = `${scopeKey}|${normKeyText}`
 
-    const existing = map.get(key)
+    let existing = exactMap.get(exactKey)
+    if (!existing && candidateTokens.length >= 3) {
+      const bucket = scopeBuckets.get(`${scopeKey}#${candidateTokens.length}`)
+      if (bucket) {
+        let bestScore = 0
+        let bestCandidate: ClusterEntry | undefined
+        for (const item of bucket) {
+          const score = computeTemplateSimilarity(item.templateTokens, candidateTokens)
+          if (score >= DRAIN_SIMILARITY_THRESHOLD && score > bestScore) {
+            bestScore = score
+            bestCandidate = item
+          }
+        }
+        if (bestCandidate) {
+          existing = bestCandidate
+          bestCandidate.templateTokens = mergeTemplateTokens(
+            bestCandidate.templateTokens,
+            candidateTokens
+          )
+          bestCandidate.normalizedText = bestCandidate.templateTokens
+            .join(' ')
+            .slice(0, MAX_NORM_KEY_LEN)
+          exactMap.set(exactKey, bestCandidate)
+        }
+      }
+    }
+
     const ctxVal = extractCtx(entry, leadingCtx)
     const timeVal = entry.displayTime || entry.timestamp
     const sortTime = entry.timestamp || timeVal
@@ -334,7 +489,7 @@ export function analyzeLogEntries(
       }
     } else {
       cluster = {
-        id: key,
+        id: '',
         level: entry.level,
         count: 1,
         title,
@@ -349,18 +504,85 @@ export function analyzeLogEntries(
       if (httpEndpoint) cluster.httpEndpoint = httpEndpoint
       if (bizCode) cluster.bizCode = bizCode
       if (codeLocation) cluster.codeLocation = codeLocation
-      map.set(key, { cluster, firstSortTime: sortTime, lastSortTime: sortTime })
+
+      const created: ClusterEntry = {
+        scopeKey,
+        templateTokens: candidateTokens,
+        normalizedText: normKeyText,
+        cluster,
+        firstSortTime: sortTime,
+        lastSortTime: sortTime
+      }
+      allClusters.push(created)
+      exactMap.set(exactKey, created)
+      if (candidateTokens.length >= 3) {
+        const bucketKey = `${scopeKey}#${candidateTokens.length}`
+        const bucket = scopeBuckets.get(bucketKey)
+        if (bucket) bucket.push(created)
+        else scopeBuckets.set(bucketKey, [created])
+      }
     }
     if (secOfDay !== null) cluster.hourly[Math.floor(secOfDay / 3600)]++
   }
 
-  const clusters = Array.from(map.values())
+  // Finalize stable cluster IDs from converged templates (order-independent for baseline diffs)
+  const finalById = new Map<string, ClusterEntry>()
+  for (const item of allClusters) {
+    const finalId = `${item.scopeKey}|${item.normalizedText}`
+    const dup = finalById.get(finalId)
+    if (dup) {
+      dup.cluster.count += item.cluster.count
+      if (item.firstSortTime && (!dup.firstSortTime || item.firstSortTime < dup.firstSortTime)) {
+        dup.firstSortTime = item.firstSortTime
+        dup.cluster.firstSeen = item.cluster.firstSeen
+      }
+      if (item.lastSortTime && (!dup.lastSortTime || item.lastSortTime > dup.lastSortTime)) {
+        dup.lastSortTime = item.lastSortTime
+        dup.cluster.lastSeen = item.cluster.lastSeen
+      }
+      for (const ctx of item.cluster.affectedCtx) {
+        if (dup.cluster.affectedCtx.length < 8 && !dup.cluster.affectedCtx.includes(ctx)) {
+          dup.cluster.affectedCtx.push(ctx)
+        }
+      }
+      if (!dup.cluster.detail && item.cluster.detail) {
+        dup.cluster.detail = item.cluster.detail
+      }
+      if (
+        (dup.cluster.sampleEntry.stackLines?.length ?? 0) === 0 &&
+        (item.cluster.sampleEntry.stackLines?.length ?? 0) > 0
+      ) {
+        dup.cluster.sampleEntry = item.cluster.sampleEntry
+      }
+      for (let h = 0; h < 24; h++) {
+        dup.cluster.hourly[h] += item.cluster.hourly[h]
+      }
+    } else {
+      item.cluster.id = finalId
+      finalById.set(finalId, item)
+    }
+  }
+
+  const clusters = Array.from(finalById.values())
     .sort((a, b) => {
       if (a.cluster.level !== b.cluster.level) return a.cluster.level === 'ERRO' ? -1 : 1
       if (b.cluster.count !== a.cluster.count) return b.cluster.count - a.cluster.count
       return b.lastSortTime.localeCompare(a.lastSortTime)
     })
-    .map(({ cluster }) => {
+    .map(({ cluster, templateTokens }) => {
+      if (
+        !cluster.codeLocation &&
+        !cluster.httpEndpoint &&
+        !cluster.sampleEntry.http?.bizMessage
+      ) {
+        const staticKw = extractStaticTemplateKeyword(
+          templateTokens,
+          getEntryRawText(cluster.sampleEntry)
+        )
+        if (staticKw) {
+          cluster.searchKeyword = staticKw
+        }
+      }
       cluster.sampleEntry = compactSampleEntry(cluster.sampleEntry)
       return cluster
     })

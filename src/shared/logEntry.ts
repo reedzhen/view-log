@@ -1,5 +1,3 @@
-import type { IssueBaselineDiff } from './issueDiff'
-import { pickLocaleText, type Locale } from './locale'
 import type { FileIssueReport, IssueCluster, LogEntry } from './types'
 
 const ERROR_FILE_NAME_RE = /(?:^|[-_./])(?:err|error|fatal|panic)|(?<=[a-z])(?:Error|Fatal|Panic)/
@@ -56,89 +54,6 @@ export function getReportRawText(report: FileIssueReport): string {
 
 export function getReportMaskedText(report: FileIssueReport): string {
   return report.clusters.map(getClusterMaskedText).join('\n\n')
-}
-
-/**
- * Format a compact, redacted 5--8 line shift/standup brief suitable for DingTalk / Lark / Slack.
- */
-export function formatShiftBriefText(
-  report: FileIssueReport,
-  options?: {
-    sourceLabel?: string
-    date?: string
-    diff?: IssueBaselineDiff | null
-    locale?: Locale
-    maxItems?: number
-  }
-): string {
-  const locale = options?.locale
-  const maxItems = Math.min(Math.max(options?.maxItems ?? 5, 1), 10)
-  const newIdSet = new Set(options?.diff?.newClusterIds ?? [])
-
-  const headerParts = [options?.sourceLabel, report.file, options?.date].filter(Boolean)
-  const lines: string[] = [
-    pickLocaleText(
-      `【日志体检简报】${headerParts.join(' · ')}`,
-      `[Log Health Brief] ${headerParts.join(' · ')}`,
-      locale
-    )
-  ]
-
-  if (report.clusters.length === 0) {
-    lines.push(
-      pickLocaleText(
-        '状态：0 ERRO / 0 WARN，服务运行平稳。',
-        'Status: 0 ERRO / 0 WARN -- all systems healthy.',
-        locale
-      )
-    )
-    return lines.join('\n')
-  }
-
-  const statParts: string[] = [
-    `ERRO ${report.errorCount}${report.truncated && report.warnCount === 0 ? '+' : ''}`,
-    `WARN ${report.warnCount}${report.truncated && report.errorCount === 0 ? '+' : ''}`,
-    pickLocaleText(`归类 ${report.clusterCount} 种问题`, `${report.clusterCount} issue group(s)`, locale)
-  ]
-  if (options?.diff) {
-    statParts.push(
-      pickLocaleText(
-        `较 ${options.diff.baselineDate} 新增 ${options.diff.newClusterIds.length} / 已消除 ${options.diff.resolvedCount}`,
-        `vs ${options.diff.baselineDate}: +${options.diff.newClusterIds.length} new / ${options.diff.resolvedCount} resolved`,
-        locale
-      )
-    )
-  }
-  lines.push(`${pickLocaleText('概览', 'Summary', locale)}：${statParts.join(' · ')}`)
-
-  const topClusters = report.clusters.slice(0, maxItems)
-  topClusters.forEach((cluster, idx) => {
-    const newTag = newIdSet.has(cluster.id) ? '[NEW] ' : ''
-    const endpoint = cluster.httpEndpoint ? `${cluster.httpEndpoint} -- ` : ''
-    const cleanTitle = desensitizeText(cluster.title)
-    const span =
-      cluster.firstSeen && cluster.lastSeen
-        ? cluster.firstSeen === cluster.lastSeen
-          ? cluster.lastSeen
-          : `${cluster.firstSeen}~${cluster.lastSeen}`
-        : ''
-    const loc = cluster.codeLocation ? ` @ ${cluster.codeLocation}` : ''
-    lines.push(
-      `${idx + 1}. ${newTag}[${cluster.level} ×${cluster.count}] ${endpoint}${cleanTitle}${loc}${span ? ` (${span})` : ''}`
-    )
-  })
-
-  if (report.clusters.length > maxItems) {
-    lines.push(
-      pickLocaleText(
-        `...其余 ${report.clusters.length - maxItems} 类低频异常已省略`,
-        `...and ${report.clusters.length - maxItems} more lower-frequency issue(s)`,
-        locale
-      )
-    )
-  }
-
-  return lines.join('\n')
 }
 
 interface HighlightSegment {

@@ -1,5 +1,3 @@
-import type { LogLevel } from '../../../shared/types'
-
 const IDLE_AUDIO_CLOSE_MS = 10_000
 
 let sharedCtx: AudioContext | null = null
@@ -19,7 +17,7 @@ function acquireAudioContext(): AudioContext | null {
   if (idleCloseTimer !== null) {
     window.clearTimeout(idleCloseTimer)
   }
-  idleCloseTimer = window.setTimeout(closeSonarAudio, IDLE_AUDIO_CLOSE_MS)
+  idleCloseTimer = window.setTimeout(closeAudioContext, IDLE_AUDIO_CLOSE_MS)
   return sharedCtx
 }
 
@@ -82,61 +80,7 @@ export function playSentinelChime(): void {
   }
 }
 
-/**
- * Play an ultra-subtle level-aware acoustic sonar pulse using the shared AudioContext.
- */
-export function playLogSonarPulse(level: LogLevel): void {
-  try {
-    const ctx = acquireAudioContext()
-    if (!ctx) return
-    const now = ctx.currentTime
-
-    if (level === 'ERRO') {
-      scheduleOscillatorTone(ctx, now, {
-        type: 'triangle',
-        freq: 660,
-        offset: 0,
-        attack: 0.008,
-        duration: 0.09,
-        peakGain: 0.055,
-        tailPad: 0.015
-      })
-      scheduleOscillatorTone(ctx, now, {
-        type: 'triangle',
-        freq: 520,
-        offset: 0.065,
-        attack: 0.008,
-        duration: 0.11,
-        peakGain: 0.05,
-        tailPad: 0.015
-      })
-    } else if (level === 'WARN') {
-      scheduleOscillatorTone(ctx, now, {
-        type: 'sine',
-        freq: 330,
-        offset: 0,
-        attack: 0.008,
-        duration: 0.08,
-        peakGain: 0.04,
-        tailPad: 0.015
-      })
-    } else {
-      scheduleOscillatorTone(ctx, now, {
-        type: 'sine',
-        freq: 920,
-        offset: 0,
-        attack: 0.008,
-        duration: 0.035,
-        peakGain: 0.02,
-        tailPad: 0.015
-      })
-    }
-  } catch {
-    // ignore audio errors in headless/muted environments
-  }
-}
-
-export function closeSonarAudio(): void {
+export function closeAudioContext(): void {
   if (idleCloseTimer !== null) {
     window.clearTimeout(idleCloseTimer)
     idleCloseTimer = null
