@@ -182,6 +182,43 @@ export function isTrustedRepoDownloadUrl(rawUrl: string | undefined): rawUrl is 
   }
 }
 
+const REPO_RELEASE_REDIRECT_RE = new RegExp(
+  `^/${DEFAULT_GITHUB_REPO_PATH}/releases(?:/tag/([^/]+))?$`,
+  'i'
+)
+
+export type ParsedReleaseRedirect =
+  | { kind: 'tag'; version: string; releaseUrl: string }
+  | { kind: 'no-release' }
+  | null
+
+export function parseReleaseTagFromRedirectUrl(
+  location: string,
+  baseUrl = DEFAULT_GITHUB_RELEASE_PAGE_URL
+): ParsedReleaseRedirect {
+  if (!location.trim()) return null
+  try {
+    const target = new URL(location, baseUrl)
+    if (target.protocol !== 'https:' || target.hostname.toLowerCase() !== 'github.com') {
+      return null
+    }
+    const targetPath = target.pathname.replace(/\/+$/, '')
+    const match = REPO_RELEASE_REDIRECT_RE.exec(targetPath)
+    if (!match) return null
+    if (!match[1]) return { kind: 'no-release' }
+
+    const version = normalizeVersionTag(decodeURIComponent(match[1]))
+    if (!parseSemver(version)) return null
+    return { kind: 'tag', version, releaseUrl: `${target.origin}${targetPath}` }
+  } catch {
+    return null
+  }
+}
+
+function isAbortError(err: unknown): boolean {
+  return err != null && typeof err === 'object' && (err as { name?: unknown }).name === 'AbortError'
+}
+
 export function parseSha256Digest(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined
   const match = SHA256_DIGEST_RE.exec(raw.trim())
@@ -638,6 +675,90 @@ export class UpdateChecker {
     return run
   }
 
+  private async withRequestTimeout<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs)
+    timer.unref?.()
+    try {
+      return await run(controller.signal)
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  private async fetchFallbackRelease(): Promise<CachedReleaseInfo | null> {
+    const response = await this.withRequestTimeout((signal) =>
+      this.fetchImpl(this.fallbackReleasePageUrl, {
+        method: 'GET',
+        headers: { 'User-Agent': `ViewLog/${this.currentVersion}` },
+        redirect: 'manual',
+        signal
+      })
+    )
+    void response.body?.cancel().catch(() => {})
+
+    if (response.status === 404) return null
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location')
+      const parsed = location
+        ? parseReleaseTagFromRedirectUrl(location, this.fallbackReleasePageUrl)
+        : null
+      if (!parsed) throw new Error(`Fallback redirect rejected (HTTP ${response.status})`)
+      if (parsed.kind === 'no-release' || !isNewerVersion(parsed.version, this.currentVersion)) {
+        return null
+      }
+      const sameCached =
+        this.config.cachedLatest?.version === parsed.version ? this.config.cachedLatest : undefined
+      return {
+        version: parsed.version,
+        releaseUrl: parsed.releaseUrl,
+        releaseNotes: sameCached?.releaseNotes,
+        hasAutoMetadata: Boolean(sameCached?.hasAutoMetadata),
+        installerAsset:
+          this.baseInstallMode === 'installer' ? sameCached?.installerAsset : undefined
+      }
+    }
+    throw new Error(`Fallback HTTP ${response.status}`)
+  }
+
+  private applyCheckResult(
+    prevStatus: UpdateCheckStatus,
+    resolved: CachedReleaseInfo | null
+  ): AppUpdateState {
+    if (this.status === 'downloading' || this.downloadInflight) {
+      return this.getState()
+    }
+    this.config.lastCheckedAt = new Date(this.now()).toISOString()
+    if (resolved && isNewerVersion(resolved.version, this.currentVersion)) {
+      this.config.cachedLatest = resolved
+      if (
+        this.config.dismissedVersion &&
+        compareSemver(resolved.version, this.config.dismissedVersion) > 0
+      ) {
+        this.config.dismissedVersion = undefined
+      }
+      const wasDownloaded = prevStatus === 'downloaded' || this.status === 'downloaded'
+      if (
+        this.downloadedVersion === resolved.version &&
+        wasDownloaded &&
+        this.resolveEffectiveInstallMode() !== 'manual'
+      ) {
+        this.status = 'downloaded'
+      } else {
+        this.clearDownloadedArtifacts()
+        this.status = 'available'
+      }
+    } else {
+      this.config.cachedLatest = undefined
+      this.clearDownloadedArtifacts()
+      this.status = 'up-to-date'
+    }
+    this.error = undefined
+    this.persistConfig()
+    this.emit()
+    return this.getState()
+  }
+
   private async performCheck(manual: boolean): Promise<AppUpdateState> {
     const prevStatus = this.status
     if (manual) {
@@ -646,101 +767,89 @@ export class UpdateChecker {
       this.emit()
     }
 
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs)
-    timer.unref?.()
+    let fallbackPrimaryDetail: string | null = null
+    let isExplicitRateLimit = false
 
     try {
-      const response = await this.fetchImpl(this.apiUrl, {
-        method: 'GET',
-        headers: {
-          Accept: 'application/vnd.github+json',
-          'User-Agent': `ViewLog/${this.currentVersion}`
-        },
-        signal: controller.signal
+      const primary = await this.withRequestTimeout(async (signal) => {
+        const response = await this.fetchImpl(this.apiUrl, {
+          method: 'GET',
+          headers: {
+            Accept: 'application/vnd.github+json',
+            'User-Agent': `ViewLog/${this.currentVersion}`
+          },
+          signal
+        })
+
+        if (response.status === 404) {
+          void response.body?.cancel().catch(() => {})
+          return { kind: 'no-release' as const }
+        }
+        if (response.status === 403 || response.status === 429) {
+          const remaining = response.headers.get('x-ratelimit-remaining')
+          isExplicitRateLimit =
+            response.status === 429 || remaining === '0' || response.headers.has('retry-after')
+          fallbackPrimaryDetail =
+            remaining !== null
+              ? `api HTTP ${response.status} (ratelimit-remaining=${remaining})`
+              : `api HTTP ${response.status}`
+          void response.body?.cancel().catch(() => {})
+          return { kind: 'fallback' as const }
+        }
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {})
+          throw new Error(`HTTP ${response.status}`)
+        }
+        return { kind: 'ok' as const, payload: (await response.json()) as GitHubReleasePayload }
       })
 
-      if (!response.ok) {
-        if (response.status === 404) {
-          this.config.cachedLatest = undefined
-          this.config.lastCheckedAt = new Date(this.now()).toISOString()
-          this.clearDownloadedArtifacts()
-          this.status = 'up-to-date'
-          this.error = undefined
-          this.persistConfig()
-          this.emit()
-          return this.getState()
-        }
-        throw new Error(`HTTP ${response.status}`)
+      if (primary.kind === 'no-release') return this.applyCheckResult(prevStatus, null)
+      if (primary.kind === 'fallback') {
+        return this.applyCheckResult(prevStatus, await this.fetchFallbackRelease())
       }
 
-      const payload = (await response.json()) as GitHubReleasePayload
-      const checkedAt = new Date(this.now()).toISOString()
-      this.config.lastCheckedAt = checkedAt
-
+      const { payload } = primary
       const tag = typeof payload.tag_name === 'string' ? normalizeVersionTag(payload.tag_name) : ''
       const isDraftOrPre = payload.draft === true || payload.prerelease === true
+      if (isDraftOrPre || !tag || !isNewerVersion(tag, this.currentVersion)) {
+        return this.applyCheckResult(prevStatus, null)
+      }
 
-      if (!isDraftOrPre && tag && isNewerVersion(tag, this.currentVersion)) {
-        const releaseUrl =
-          typeof payload.html_url === 'string' && isTrustedReleaseUrl(payload.html_url)
-            ? payload.html_url
-            : this.fallbackReleasePageUrl
-        const releaseNotes = summarizeReleaseNotes(payload.body)
-        const expectedMeta =
-          this.platform === 'win32'
-            ? 'latest.yml'
-            : this.platform === 'linux'
-              ? this.arch === 'arm64'
-                ? 'latest-linux-arm64.yml'
-                : 'latest-linux.yml'
-              : null
-        const hasAutoMetadata =
-          expectedMeta !== null &&
-          Array.isArray(payload.assets) &&
-          payload.assets.some(
-            (item) => (item as GitHubReleaseAssetPayload)?.name === expectedMeta
-          )
-        const installerAsset =
+      const releaseUrl =
+        typeof payload.html_url === 'string' && isTrustedReleaseUrl(payload.html_url)
+          ? payload.html_url
+          : this.fallbackReleasePageUrl
+      const expectedMeta =
+        this.platform === 'win32'
+          ? 'latest.yml'
+          : this.platform === 'linux'
+            ? this.arch === 'arm64'
+              ? 'latest-linux-arm64.yml'
+              : 'latest-linux.yml'
+            : null
+      const hasAutoMetadata =
+        expectedMeta !== null &&
+        Array.isArray(payload.assets) &&
+        payload.assets.some((item) => (item as GitHubReleaseAssetPayload)?.name === expectedMeta)
+
+      return this.applyCheckResult(prevStatus, {
+        version: tag,
+        releaseUrl,
+        releaseNotes: summarizeReleaseNotes(payload.body),
+        hasAutoMetadata,
+        installerAsset:
           this.baseInstallMode === 'installer'
             ? selectMacInstallerAsset(payload.assets, this.arch)
             : undefined
-
-        this.config.cachedLatest = {
-          version: tag,
-          releaseUrl,
-          releaseNotes,
-          hasAutoMetadata,
-          installerAsset
-        }
-        if (
-          this.config.dismissedVersion &&
-          compareSemver(tag, this.config.dismissedVersion) > 0
-        ) {
-          this.config.dismissedVersion = undefined
-        }
-        if (this.downloadedVersion === tag && prevStatus === 'downloaded') {
-          this.status = 'downloaded'
-        } else {
-          this.clearDownloadedArtifacts()
-          this.status = 'available'
-        }
-        this.error = undefined
-      } else {
-        this.config.cachedLatest = undefined
-        this.clearDownloadedArtifacts()
-        this.status = 'up-to-date'
-        this.error = undefined
-      }
-
-      this.persistConfig()
-      this.emit()
-      return this.getState()
+      })
     } catch (err) {
+      if (this.status === 'downloading' || this.downloadInflight) {
+        return this.getState()
+      }
       if (!manual) {
         // Silent failure for background auto-check (offline / intranet / rate-limited)
         this.status = this.config.cachedLatest
-          ? prevStatus === 'downloaded'
+          ? prevStatus === 'downloaded' || this.status === 'downloaded'
             ? 'downloaded'
             : 'available'
           : prevStatus === 'checking'
@@ -748,21 +857,31 @@ export class UpdateChecker {
             : prevStatus
         return this.getState()
       }
-      const isAbort = err instanceof Error && err.name === 'AbortError'
+
+      const reason = err instanceof Error ? err.message : String(err)
+      this.onErrorLog?.(
+        fallbackPrimaryDetail
+          ? `check-update failed: ${fallbackPrimaryDetail}; ${reason}`
+          : `check-update failed: ${reason}`
+      )
+
       this.status = 'error'
-      this.error = isAbort
+      this.error = isAbortError(err)
         ? pickLocaleText(
             '检查更新超时，请检查网络或稍后重试',
             'Update check timed out. Check your network and try again.'
           )
-        : pickLocaleText(
-            '暂时无法连接 GitHub Releases，请稍后重试',
-            'Could not reach GitHub Releases. Please try again later.'
-          )
+        : isExplicitRateLimit
+          ? pickLocaleText(
+              'GitHub API 请求频率受限，请稍后重试或前往官网查看',
+              'GitHub API rate limit reached. Please try again later or check the release page.'
+            )
+          : pickLocaleText(
+              '暂时无法连接 GitHub Releases，请稍后重试',
+              'Could not reach GitHub Releases. Please try again later.'
+            )
       this.emit()
       return this.getState()
-    } finally {
-      clearTimeout(timer)
     }
   }
 
@@ -919,6 +1038,7 @@ export class UpdateChecker {
       })
 
       if (response.status >= 300 && response.status < 400) {
+        void response.body?.cancel().catch(() => {})
         const location = response.headers.get('location')
         if (!location) {
           throw new Error(`HTTP ${response.status}`)
@@ -928,6 +1048,7 @@ export class UpdateChecker {
       }
 
       if (!response.ok || !response.body) {
+        void response.body?.cancel().catch(() => {})
         throw new Error(`HTTP ${response.status}`)
       }
       return response
@@ -1023,6 +1144,7 @@ export class UpdateChecker {
       const expectedTotal =
         Number.isFinite(headerLen) && headerLen > 0 ? headerLen : asset.size
       if (expectedTotal && expectedTotal > MAX_INSTALLER_BYTES) {
+        void response.body?.cancel().catch(() => {})
         throw new Error('Installer exceeds maximum allowed size')
       }
 

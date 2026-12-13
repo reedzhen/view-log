@@ -24,6 +24,7 @@ import {
   isNewerVersion,
   isTrustedReleaseUrl,
   isTrustedRepoDownloadUrl,
+  parseReleaseTagFromRedirectUrl,
   parseSha256Digest,
   resolveBaseInstallMode,
   selectMacInstallerAsset,
@@ -1029,6 +1030,289 @@ describe('version bumping and release artifact organization', () => {
     expect(legacyMac.getState().installMode).toBe('manual')
     const hydrated = await legacyMac.check({ manual: false })
     expect(hydrated.installMode).toBe('installer')
+  })
+
+  it('falls back to github.com releases/latest redirect on API 403/429 and guards timeout, race, and stream cancel', async () => {
+    // 1. Redirect URL parser: valid tags, relative paths, no-release, and security guards
+    expect(
+      parseReleaseTagFromRedirectUrl(
+        'https://github.com/reedzhen/view-log/releases/tag/v2.8.0/?foo=1'
+      )
+    ).toEqual({
+      kind: 'tag',
+      version: '2.8.0',
+      releaseUrl: 'https://github.com/reedzhen/view-log/releases/tag/v2.8.0'
+    })
+    expect(parseReleaseTagFromRedirectUrl('/reedzhen/view-log/releases/tag/v2.8.1')).toEqual({
+      kind: 'tag',
+      version: '2.8.1',
+      releaseUrl: 'https://github.com/reedzhen/view-log/releases/tag/v2.8.1'
+    })
+    expect(
+      parseReleaseTagFromRedirectUrl('https://github.com/reedzhen/view-log/releases')
+    ).toEqual({ kind: 'no-release' })
+    for (const bad of [
+      'https://evil.example/reedzhen/view-log/releases/tag/v2.9.0',
+      'http://github.com/reedzhen/view-log/releases/tag/v2.9.0',
+      'https://github.com/other/repo/releases/tag/v2.9.0',
+      'https://github.com/reedzhen/view-log/releases/tag/nightly'
+    ]) {
+      expect(parseReleaseTagFromRedirectUrl(bad)).toBeNull()
+    }
+
+    // 2. API 403/429 fallback, same-version cache preservation, WAF 403 distinction, and diagnostics
+    const validSha = 'b'.repeat(64)
+    let apiMode: 'rate-limit' | 'waf-403' | 'ok' | '502' = 'rate-limit'
+    let fallbackMode: 'v2.8.0' | 'no-release' | 'evil' | 'timeout' = 'v2.8.0'
+    const errorLogs: string[] = []
+    const seenUrls: string[] = []
+
+    const checker = new UpdateChecker({
+      filePath: path.join(makeTmpDir(), 'update-state.json'),
+      currentVersion: '2.7.0',
+      platform: 'darwin',
+      arch: 'arm64',
+      isPackaged: true,
+      onErrorLog: (detail) => errorLogs.push(detail),
+      fetchImpl: async (input) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        seenUrls.push(url)
+        if (url.includes('api.github.com')) {
+          if (apiMode === 'rate-limit') {
+            return new Response('rate limit', {
+              status: 403,
+              headers: { 'x-ratelimit-remaining': '0' }
+            })
+          }
+          if (apiMode === 'waf-403') return new Response('blocked', { status: 403 })
+          if (apiMode === '502') return new Response('bad gateway', { status: 502 })
+          return new Response(
+            JSON.stringify({
+              tag_name: 'v2.8.0',
+              html_url: 'https://github.com/reedzhen/view-log/releases/tag/v2.8.0',
+              body: '- Real release notes',
+              assets: [
+                {
+                  name: 'ViewLog-2.8.0-mac-arm64.dmg',
+                  browser_download_url:
+                    'https://github.com/reedzhen/view-log/releases/download/v2.8.0/ViewLog-2.8.0-mac-arm64.dmg',
+                  digest: `sha256:${validSha}`,
+                  size: 12345
+                }
+              ]
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          )
+        }
+        if (fallbackMode === 'timeout') {
+          const err = new Error('The operation was aborted.')
+          err.name = 'AbortError'
+          throw err
+        }
+        const location =
+          fallbackMode === 'evil'
+            ? 'https://evil.example/reedzhen/view-log/releases/tag/v2.8.0'
+            : fallbackMode === 'no-release'
+              ? 'https://github.com/reedzhen/view-log/releases'
+              : 'https://github.com/reedzhen/view-log/releases/tag/v2.8.0'
+        return new Response(null, { status: 302, headers: { location } })
+      }
+    })
+
+    // Fresh fallback discovery degrades to manual (never downloads without verified SHA256)
+    const fallbackFound = await checker.check({ manual: true })
+    expect(fallbackFound.status).toBe('available')
+    expect(fallbackFound.latestVersion).toBe('2.8.0')
+    expect(fallbackFound.installMode).toBe('manual')
+    expect(checker.getDownloadTargetUrl()).toBe(
+      'https://github.com/reedzhen/view-log/releases/tag/v2.8.0'
+    )
+    expect(errorLogs).toHaveLength(0)
+
+    // Hydrate via API 200 -> subsequent rate-limit fallback for same version preserves cached metadata
+    apiMode = 'ok'
+    expect((await checker.check({ manual: true })).installMode).toBe('installer')
+    apiMode = 'rate-limit'
+    const preserved = await checker.check({ manual: true })
+    expect(preserved.installMode).toBe('installer')
+    expect(preserved.releaseNotes).toContain('Real release notes')
+
+    // Fallback no-release -> up-to-date
+    fallbackMode = 'no-release'
+    expect((await checker.check({ manual: true })).status).toBe('up-to-date')
+
+    // Explicit rate limit + rejected fallback -> rate-limit message + primary/fallback diagnostic log
+    fallbackMode = 'evil'
+    const rateErr = await checker.check({ manual: true })
+    expect(rateErr.status).toBe('error')
+    expect(rateErr.error).toMatch(/受限|rate limit/i)
+    expect(errorLogs.at(-1)).toMatch(/api HTTP 403 \(ratelimit-remaining=0\).*Fallback redirect rejected/)
+
+    // Plain firewall 403 (no rate-limit header) + failed fallback -> unreachable message, not rate-limit
+    apiMode = 'waf-403'
+    const wafErr = await checker.check({ manual: true })
+    expect(wafErr.status).toBe('error')
+    expect(wafErr.error).toMatch(/无法连接|Could not reach/i)
+    expect(wafErr.error).not.toMatch(/受限|rate limit/i)
+
+    // Fallback timeout -> timeout message
+    apiMode = 'rate-limit'
+    fallbackMode = 'timeout'
+    expect((await checker.check({ manual: true })).error).toMatch(/超时|timed out/i)
+
+    // Non-rate-limit HTTP 502 skips fallback and logs status
+    seenUrls.length = 0
+    apiMode = '502'
+    const err502 = await checker.check({ manual: true })
+    expect(seenUrls).toHaveLength(1)
+    expect(err502.error).toMatch(/无法连接|Could not reach/i)
+    expect(errorLogs.at(-1)).toContain('HTTP 502')
+
+    // 3. response.json() stays covered by request timeout and releases inflight lock
+    let hangBody = true
+    const timeoutChecker = new UpdateChecker({
+      filePath: path.join(makeTmpDir(), 'update-state.json'),
+      currentVersion: '2.7.0',
+      timeoutMs: 40,
+      fetchImpl: async (_input, init) => {
+        if (!hangBody) {
+          return new Response(
+            JSON.stringify({
+              tag_name: 'v2.8.0',
+              html_url: 'https://github.com/reedzhen/view-log/releases/tag/v2.8.0',
+              assets: []
+            }),
+            { status: 200 }
+          )
+        }
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                const err = new Error('The operation was aborted.')
+                err.name = 'AbortError'
+                controller.error(err)
+              },
+              { once: true }
+            )
+          }
+        })
+        return new Response(stream, { status: 200 })
+      }
+    })
+    expect((await timeoutChecker.check({ manual: true })).error).toMatch(/超时|timed out/i)
+    hangBody = false
+    expect((await timeoutChecker.check({ manual: true })).latestVersion).toBe('2.8.0')
+
+    // 4. In-flight background check does not overwrite active downloadUpdate() status or progress
+    let releaseCheckFetch!: (res: Response) => void
+    let emitProgress!: (p: { percent: number; transferred: number; total: number }) => void
+    let finishDownload!: () => void
+    let nowMs = Date.parse('2026-12-10T00:00:00.000Z')
+    let calls = 0
+    const raceChecker = new UpdateChecker({
+      filePath: path.join(makeTmpDir(), 'update-state.json'),
+      currentVersion: '2.7.0',
+      platform: 'win32',
+      arch: 'x64',
+      isPackaged: true,
+      env: {},
+      now: () => nowMs,
+      autoUpdaterDriver: {
+        download({ onProgress }) {
+          emitProgress = onProgress
+          return {
+            promise: new Promise<void>((resolve) => {
+              finishDownload = resolve
+            }),
+            cancel() {}
+          }
+        },
+        quitAndInstall() {}
+      },
+      fetchImpl: async () => {
+        if (++calls === 1) {
+          return new Response(
+            JSON.stringify({
+              tag_name: 'v2.8.0',
+              html_url: 'https://github.com/reedzhen/view-log/releases/tag/v2.8.0',
+              assets: [{ name: 'latest.yml' }]
+            }),
+            { status: 200 }
+          )
+        }
+        return new Promise<Response>((resolve) => {
+          releaseCheckFetch = resolve
+        })
+      }
+    })
+    await raceChecker.check({ manual: true })
+    nowMs += 25 * 60 * 60 * 1000
+    const bgCheck = raceChecker.check({ manual: false })
+    const dlPromise = raceChecker.downloadUpdate()
+    releaseCheckFetch(new Response(JSON.stringify({ tag_name: 'v2.7.0', assets: [] }), { status: 200 }))
+    await bgCheck
+    expect(raceChecker.getState().status).toBe('downloading')
+
+    const percents: number[] = []
+    raceChecker.onStateChange((s) => {
+      if (s.status === 'downloading' && typeof s.downloadProgress === 'number') {
+        percents.push(s.downloadProgress)
+      }
+    })
+    emitProgress({ percent: 42, transferred: 420, total: 1000 })
+    expect(percents).toContain(42)
+    finishDownload()
+    expect((await dlPromise).status).toBe('downloaded')
+
+    // 5. Download 404 & oversize content-length cancel unconsumed response streams
+    let cancelledStreams = 0
+    let dlCase: '404' | 'oversize' = '404'
+    const streamChecker = new UpdateChecker({
+      filePath: path.join(makeTmpDir(), 'update-state.json'),
+      currentVersion: '2.7.0',
+      platform: 'darwin',
+      arch: 'arm64',
+      isPackaged: true,
+      fetchImpl: async (input) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        if (url.includes('api.github.com')) {
+          return new Response(
+            JSON.stringify({
+              tag_name: 'v2.8.0',
+              html_url: 'https://github.com/reedzhen/view-log/releases/tag/v2.8.0',
+              assets: [
+                {
+                  name: 'ViewLog-2.8.0-mac-arm64.dmg',
+                  browser_download_url:
+                    'https://github.com/reedzhen/view-log/releases/download/v2.8.0/ViewLog-2.8.0-mac-arm64.dmg',
+                  digest: `sha256:${validSha}`,
+                  size: 1024
+                }
+              ]
+            }),
+            { status: 200 }
+          )
+        }
+        const stream = new ReadableStream<Uint8Array>({
+          cancel() {
+            cancelledStreams++
+          }
+        })
+        return dlCase === '404'
+          ? new Response(stream, { status: 404 })
+          : new Response(stream, {
+              status: 200,
+              headers: { 'content-length': String(600 * 1024 * 1024) }
+            })
+      }
+    })
+    await streamChecker.check({ manual: true })
+    expect((await streamChecker.downloadUpdate()).status).toBe('error')
+    dlCase = 'oversize'
+    expect((await streamChecker.downloadUpdate()).status).toBe('error')
+    expect(cancelledStreams).toBe(2)
   })
 
   it('detects case-foldable characters for fast fixed-string matching', () => {
