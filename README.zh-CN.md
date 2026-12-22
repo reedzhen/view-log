@@ -15,9 +15,7 @@
   </p>
 </div>
 
-<p align="center">
-  <img src="./docs/images/workspace.png" alt="ViewLog 主界面：按日期或目录归类日志、时间分布条、动态字段分布、按时间跳转、Base64 行内折叠与可展开多行调用栈" width="100%" />
-</p>
+https://github.com/user-attachments/assets/3769742c-7d93-4e6c-9a1f-b5eccbd605d0
 
 ## 为什么做这个工具
 

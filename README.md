@@ -15,9 +15,7 @@
   </p>
 </div>
 
-<p align="center">
-  <img src="./docs/images/workspace.png" alt="ViewLog workspace with date/directory grouping, timeline sparkline, dynamic field stats, time jump, inline Base64 folding, and foldable stack traces" width="100%" />
-</p>
+https://github.com/user-attachments/assets/3769742c-7d93-4e6c-9a1f-b5eccbd605d0
 
 ## Why ViewLog
 
