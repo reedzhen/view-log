@@ -15,7 +15,11 @@
   </p>
 </div>
 
-https://github.com/user-attachments/assets/3769742c-7d93-4e6c-9a1f-b5eccbd605d0
+<p align="center">
+  <a href="https://github.com/user-attachments/assets/3769742c-7d93-4e6c-9a1f-b5eccbd605d0">
+    <img src="./docs/images/demo-poster.png" alt="点击观看 ViewLog 18 秒产品演示视频" width="100%" />
+  </a>
+</p>
 
 ## 为什么做这个工具
 
