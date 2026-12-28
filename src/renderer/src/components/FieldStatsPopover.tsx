@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
-import { ChartBar, PushPin } from '@phosphor-icons/react'
+import { ChartBar, PushPin } from './icons'
 import {
   computeDynamicFieldStats,
   computeFieldTopN,
@@ -64,9 +64,9 @@ function NumericSummaryStrip({ summary }: { summary: NumericFieldSummary }): Rea
     >
       {metrics.map((m) => (
         <div key={m.label} className="min-w-0 text-center">
-          <div className="text-[9.5px] font-medium text-[var(--vl-text-dim)]">{m.label}</div>
+          <div className="text-vl-meta font-medium text-[var(--vl-text-dim)]">{m.label}</div>
           <div
-            className={`truncate font-mono text-[11px] font-semibold tabular-nums ${
+            className={`truncate font-mono text-vl-meta font-semibold tabular-nums ${
               m.emphasis ? 'text-[var(--vl-accent-text)]' : 'text-[var(--vl-text)]'
             }`}
           >
@@ -167,15 +167,18 @@ export function FieldStatsPopover({
         data-testid="field-stats-trigger"
         onClick={() => setOpen((v) => !v)}
         title={t('fieldStats.buttonTitle')}
-        className="flex h-4.5 items-center gap-1 rounded border px-1.5 font-sans text-[10.5px] font-medium transition"
+        className={`flex h-4.5 items-center gap-1 rounded px-1.5 font-sans text-vl-meta font-medium transition ${
+          open
+            ? ''
+            : 'text-[var(--vl-text-muted)] hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]'
+        }`}
         style={
           open
             ? {
-                borderColor: 'var(--vl-accent)',
                 backgroundColor: 'var(--vl-accent-soft)',
                 color: 'var(--vl-accent-text)'
               }
-            : { borderColor: 'var(--vl-border)', color: 'var(--vl-text-muted)' }
+            : undefined
         }
       >
         <ChartBar size={11} />
@@ -186,10 +189,10 @@ export function FieldStatsPopover({
         <AnchoredPopoverPanel visible={visible} widthClass="w-[420px]">
           <div className="flex items-center justify-between gap-2 px-3 pt-2.5 pb-2">
             <div className="flex min-w-0 items-baseline gap-2">
-              <p className="shrink-0 text-xs font-semibold text-[var(--vl-text)]">
+              <p className="shrink-0 text-vl-body font-semibold text-[var(--vl-text)]">
                 {t('fieldStats.button')}
               </p>
-              <p className="truncate text-[10.5px] text-[var(--vl-text-dim)]">
+              <p className="truncate text-vl-meta text-[var(--vl-text-dim)]">
                 {t('fieldStats.subtitle', { total: entries.length, withField: stats.withField })}
               </p>
             </div>
@@ -207,7 +210,7 @@ export function FieldStatsPopover({
                       ? t('fieldStats.pinLimitHint', { max: MAX_PINNED_FIELDS })
                       : t('fieldStats.pinField', { field: activeField.name })
                 }
-                className="flex h-5 shrink-0 items-center gap-1 rounded border px-1.5 text-[10.5px] font-medium transition disabled:cursor-not-allowed disabled:opacity-45"
+                className="flex h-5 shrink-0 items-center gap-1 rounded border px-1.5 text-vl-meta font-medium transition disabled:cursor-not-allowed disabled:opacity-45"
                 style={
                   isPinned
                     ? {
@@ -238,7 +241,7 @@ export function FieldStatsPopover({
                         key={f}
                         type="button"
                         onClick={() => setPickedField({ kind: 'builtin', name: f })}
-                        className={`h-6 rounded-md border px-2 text-[11px] transition ${
+                        className={`h-6 rounded-md border px-2 text-vl-meta transition ${
                           selected
                             ? 'border-[var(--vl-border)] bg-[var(--vl-surface-2)] font-medium text-[var(--vl-text)]'
                             : 'border-transparent bg-[var(--vl-bg)] text-[var(--vl-text-muted)] hover:border-[var(--vl-border-subtle)] hover:text-[var(--vl-text)]'
@@ -263,7 +266,7 @@ export function FieldStatsPopover({
                         data-testid="dynamic-field-chip"
                         onClick={() => setPickedField({ kind: 'dynamic', name: df.name })}
                         title={`${df.name} (${df.count})`}
-                        className={`inline-flex h-5 max-w-[140px] items-center gap-1 rounded border px-1.5 font-mono text-[10.5px] transition ${
+                        className={`inline-flex h-5 max-w-[140px] items-center gap-1 rounded border px-1.5 font-mono text-vl-meta transition ${
                           selected
                             ? 'font-medium'
                             : 'border-[var(--vl-border-subtle)] bg-[var(--vl-bg)] text-[var(--vl-text-muted)] hover:border-[var(--vl-border)] hover:text-[var(--vl-text)]'
@@ -291,7 +294,7 @@ export function FieldStatsPopover({
           {stats.numeric && <NumericSummaryStrip summary={stats.numeric} />}
 
           {stats.items.length === 0 ? (
-            <p className="px-3 pb-3 text-center text-[11px] text-[var(--vl-text-dim)]">
+            <p className="px-3 pb-3 text-center text-vl-meta text-[var(--vl-text-dim)]">
               {t('fieldStats.empty')}
             </p>
           ) : (
@@ -309,7 +312,7 @@ export function FieldStatsPopover({
                       ? fieldSearchTerm(value)
                       : ''
                 const rowClass =
-                  'grid w-full grid-cols-[minmax(0,1fr)_110px_36px_34px] items-center gap-2 px-3 py-1 text-left text-[11px]'
+                  'grid w-full grid-cols-[minmax(0,1fr)_110px_36px_34px] items-center gap-2 px-3 py-1 text-left text-vl-meta'
                 const content = (
                   <>
                     <span className="truncate font-mono" style={{ color: color ?? 'var(--vl-text)' }}>
@@ -367,7 +370,7 @@ export function FieldStatsPopover({
             </div>
           )}
 
-          <p className="border-t border-[var(--vl-border-subtle)] px-3 py-1.5 text-[10.5px] text-[var(--vl-text-dim)]">
+          <p className="border-t border-[var(--vl-border-subtle)] px-3 py-1.5 text-vl-meta text-[var(--vl-text-dim)]">
             {t(
               isLevelField && Boolean(onToggleLevel)
                 ? 'fieldStats.hintLevel'

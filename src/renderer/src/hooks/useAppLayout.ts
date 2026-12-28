@@ -35,10 +35,14 @@ function loadSavedDefaultSortOrder(): 'asc' | 'desc' {
   return localStorage.getItem('viewlog-default-sort') === 'asc' ? 'asc' : 'desc'
 }
 
+const DEFAULT_DATE_RANGE_STORAGE_KEY = 'viewlog-default-date-range-v2'
+const LEGACY_DATE_RANGE_STORAGE_KEY = 'viewlog-default-date-range'
+
 function loadSavedDefaultDateRange(): DefaultDateRange {
-  const raw = localStorage.getItem('viewlog-default-date-range')
-  if (raw === '30d' || raw === 'all') return raw
-  return '7d'
+  const raw = localStorage.getItem(DEFAULT_DATE_RANGE_STORAGE_KEY)
+  if (raw === '1d' || raw === '7d' || raw === 'all') return raw
+  if (localStorage.getItem(LEGACY_DATE_RANGE_STORAGE_KEY) === 'all') return 'all'
+  return '1d'
 }
 
 function loadRecentSearches(): SearchCondition[] {
@@ -112,7 +116,7 @@ export function useAppLayout() {
 
   const setDefaultDateRange = useCallback((range: DefaultDateRange) => {
     setDefaultDateRangeState(range)
-    localStorage.setItem('viewlog-default-date-range', range)
+    localStorage.setItem(DEFAULT_DATE_RANGE_STORAGE_KEY, range)
   }, [])
 
   useEffect(() => {

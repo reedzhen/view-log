@@ -8,7 +8,7 @@ import {
   Plus,
   Trash,
   X
-} from '@phosphor-icons/react'
+} from './icons'
 import {
   formatLogDirsSummary,
   matchesProfileQuery,
@@ -24,6 +24,7 @@ interface WelcomeScreenProps {
   profiles: ServerProfile[]
   activeStatus: ConnectionStatus
   resolvedMode: 'light' | 'dark'
+  snowPaused?: boolean
   quickConnectingId: string | null
   errorMsg: string | null
   onOpenConnect: () => void
@@ -38,6 +39,7 @@ export function WelcomeScreen({
   profiles,
   activeStatus,
   resolvedMode,
+  snowPaused = false,
   quickConnectingId,
   errorMsg,
   onOpenConnect,
@@ -115,7 +117,7 @@ export function WelcomeScreen({
         <div aria-hidden="true" className="vl-home-zenith pointer-events-none absolute inset-0" />
       )}
       {/* Gentle snowfall & accumulated card snow cap (dark mode only) */}
-      <SnowfallBackdrop resolvedMode={resolvedMode} cardRef={cardRef} />
+      <SnowfallBackdrop resolvedMode={resolvedMode} cardRef={cardRef} paused={snowPaused} />
       {/* Ultra-subtle paper film grain */}
       <div
         aria-hidden="true"

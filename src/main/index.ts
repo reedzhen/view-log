@@ -183,7 +183,7 @@ function createWindow(statePath: string): BrowserWindow {
     titleBarStyle: isMac ? 'hiddenInset' : isWin ? 'hidden' : 'default',
     trafficLightPosition: isMac ? { x: 14, y: 15 } : undefined,
     titleBarOverlay: isWin
-      ? { color: '#17181d', symbolColor: '#eceef2', height: 44 }
+      ? { color: '#17181d', symbolColor: '#eceef2', height: 40 }
       : undefined,
     backgroundColor: '#121317',
     webPreferences: {

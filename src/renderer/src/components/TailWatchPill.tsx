@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Pause, Play, Trash } from '@phosphor-icons/react'
+import { Pause, Play, Trash } from './icons'
 import type { SentinelConfig, SentinelHit } from '../../../shared/sentinel'
 import { useI18n } from '../i18n'
+import { getLevelChipSpec } from '../utils/constants'
 import { TailSentinelPopover } from './TailSentinelPopover'
 
 interface TailWatchPillProps {
@@ -80,18 +81,22 @@ export function TailWatchPill({
           </span>
         </span>
 
-        {isWatching && sentinelConfig.levels.length > 0 && (
-          <span
-            className="shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold"
-            style={
-              sentinelConfig.levels.includes('ERRO')
-                ? { backgroundColor: 'var(--vl-erro-bg)', color: 'var(--vl-erro)' }
-                : { backgroundColor: 'var(--vl-warn-bg)', color: 'var(--vl-warn)' }
-            }
-          >
-            {sentinelConfig.levels.join('/')}
-          </span>
-        )}
+        {isWatching && sentinelConfig.levels.length > 0 && (() => {
+          const primaryLevel = sentinelConfig.levels.includes('ERRO')
+            ? 'ERRO'
+            : sentinelConfig.levels.includes('WARN')
+              ? 'WARN'
+              : sentinelConfig.levels[0]
+          const chip = getLevelChipSpec(primaryLevel)
+          return (
+            <span
+              className="shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold"
+              style={{ backgroundColor: chip.bgVar, color: chip.colorVar }}
+            >
+              {sentinelConfig.levels.join('/')}
+            </span>
+          )
+        })()}
 
         {isWatching && keyword && (
           <span

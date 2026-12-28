@@ -7,15 +7,22 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
-export function formatFriendlyDate(
-  dateStr: string,
-  labels: { today: string; yesterday: string } = { today: '今天', yesterday: '昨天' }
-): { label: string; tag?: string } {
-  const now = new Date()
+export function getTodayYesterdayYmd(now: Date = new Date()): {
+  today: string
+  yesterday: string
+} {
   const today = formatLocalYmd(now)
   const yesterdayDate = new Date(now)
   yesterdayDate.setDate(now.getDate() - 1)
-  const yesterday = formatLocalYmd(yesterdayDate)
+  return { today, yesterday: formatLocalYmd(yesterdayDate) }
+}
+
+export function formatFriendlyDate(
+  dateStr: string,
+  labels: { today: string; yesterday: string } = { today: '今天', yesterday: '昨天' },
+  refDates?: { today: string; yesterday: string }
+): { label: string; tag?: string } {
+  const { today, yesterday } = refDates ?? getTodayYesterdayYmd()
 
   if (dateStr === today) return { label: dateStr, tag: labels.today }
   if (dateStr === yesterday) return { label: dateStr, tag: labels.yesterday }

@@ -9,7 +9,7 @@ import {
   Eye,
   EyeSlash,
   WarningCircle
-} from '@phosphor-icons/react'
+} from './icons'
 import {
   DEFAULT_MCP_PORT,
   type McpConfigPatch,
@@ -378,21 +378,18 @@ export function McpSettingsPanel({ state, showToast }: McpSettingsPanelProps): R
                 <span className="min-w-0 text-[12px] leading-relaxed text-[var(--vl-text-secondary)]">
                   {t('settings.mcp.setupCardDesc')}
                 </span>
-                <button
-                  type="button"
+                <CopyFeedbackButton
                   disabled={!step1Done}
-                  data-testid="settings-mcp-copy-setup-prompt"
+                  testId="settings-mcp-copy-setup-prompt"
+                  copied={copiedKey === 'setup'}
+                  icon={<Copy size={13} />}
+                  checkSize={13}
+                  label={t('settings.mcp.copySetupPrompt')}
+                  copiedLabel={t('settings.mcp.copiedSetupPrompt')}
                   onClick={handleCopySetupPrompt}
                   className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-3.5 text-xs font-medium transition hover:opacity-90 active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-45"
                   style={{ backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }}
-                >
-                  {copiedKey === 'setup' ? <Check size={13} weight="bold" /> : <Copy size={13} />}
-                  <span>
-                    {copiedKey === 'setup'
-                      ? t('settings.mcp.copiedSetupPrompt')
-                      : t('settings.mcp.copySetupPrompt')}
-                  </span>
-                </button>
+                />
               </div>
 
               <div>

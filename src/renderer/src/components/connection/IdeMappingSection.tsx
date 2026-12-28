@@ -1,5 +1,5 @@
 import type { RefObject } from 'react'
-import { CaretDown, CaretRight } from '@phosphor-icons/react'
+import { CaretDown, CaretRight } from '../icons'
 import type { IdeType } from '../../../../shared/types'
 import { useI18n } from '../../i18n'
 import { IDE_DESCRIPTORS } from '../../utils/constants'

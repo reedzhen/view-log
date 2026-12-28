@@ -1,6 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react'
 import {
-  CARD_RADIUS_PX,
   MAX_SNOW_HEIGHT_PX,
   SNOW_CAP_BELOW_RIM_PX,
   SNOW_CAP_OVERHANG_PX,
@@ -19,6 +18,7 @@ import {
 interface SnowfallBackdropProps {
   resolvedMode: 'light' | 'dark'
   cardRef: RefObject<HTMLElement | null>
+  paused?: boolean
 }
 
 interface CardFrostOverlayProps {
@@ -183,12 +183,28 @@ function drawCardSnowCap(
   ctx.restore()
 }
 
+const FLAKE_ALPHA_BANDS = [
+  'rgba(232,241,252,0.22)',
+  'rgba(232,241,252,0.34)',
+  'rgba(232,241,252,0.46)',
+  'rgba(232,241,252,0.60)',
+  'rgba(232,241,252,0.74)'
+] as const
+
 export function SnowfallBackdrop({
   resolvedMode,
-  cardRef
+  cardRef,
+  paused = false
 }: SnowfallBackdropProps): React.JSX.Element | null {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const capCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const pausedRef = useRef(paused)
+  pausedRef.current = paused
+  const resumeTriggerRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    resumeTriggerRef.current?.()
+  }, [paused])
 
   useEffect(() => {
     if (resolvedMode !== 'dark') return
@@ -331,20 +347,7 @@ export function SnowfallBackdrop({
       if (width <= 0 || height <= 0) return
       ctx.clearRect(0, 0, width, height)
 
-      // Clip out the rounded card interior so no snowflake ever ghosts through translucent glass
-      ctx.save()
-      if (cardBounds && cardBounds.width > 0 && cardBounds.height > 0) {
-        ctx.beginPath()
-        ctx.rect(0, 0, width, height)
-        ctx.roundRect(
-          cardBounds.left,
-          cardBounds.top,
-          cardBounds.width,
-          cardBounds.height,
-          CARD_RADIUS_PX
-        )
-        ctx.clip('evenodd')
-      }
+      const buckets: Snowflake[][] = FLAKE_ALPHA_BANDS.map(() => [])
 
       for (let i = 0; i < flakes.length; i++) {
         const f = flakes[i]
@@ -377,13 +380,30 @@ export function SnowfallBackdrop({
           }
         }
 
-        // Sharp, clean circular snowflake dots without hazy halos
-        ctx.fillStyle = `rgba(232,241,252,${f.alpha.toFixed(3)})`
+        // Skip flakes behind the launchpad card instead of running a full-canvas evenodd clip per frame
+        if (cardBounds && isInsideCardBounds(f.x, f.y, cardBounds)) {
+          continue
+        }
+
+        const bandIdx = Math.max(
+          0,
+          Math.min(FLAKE_ALPHA_BANDS.length - 1, Math.round(((f.alpha - 0.18) / 0.58) * (FLAKE_ALPHA_BANDS.length - 1)))
+        )
+        buckets[bandIdx].push(f)
+      }
+
+      for (let b = 0; b < buckets.length; b++) {
+        const list = buckets[b]
+        if (list.length === 0) continue
+        ctx.fillStyle = FLAKE_ALPHA_BANDS[b]
         ctx.beginPath()
-        ctx.arc(f.x, f.y, f.radius, 0, Math.PI * 2)
+        for (let i = 0; i < list.length; i++) {
+          const f = list[i]
+          ctx.moveTo(f.x + f.radius, f.y)
+          ctx.arc(f.x, f.y, f.radius, 0, Math.PI * 2)
+        }
         ctx.fill()
       }
-      ctx.restore()
 
       if (animate && dtSec > 0 && snowState) {
         settleAccumSec += dtSec
@@ -407,9 +427,11 @@ export function SnowfallBackdrop({
       }
     }
 
+    const isPaused = (): boolean => document.hidden || pausedRef.current || !document.hasFocus()
+
     const tick = (now: number): void => {
       rafId = null
-      if (document.hidden || reducedMotion) return
+      if (isPaused() || reducedMotion) return
       if (lastDrawTs === 0) lastDrawTs = now
       const deltaMs = now - lastDrawTs
       if (deltaMs >= FRAME_INTERVAL_MS) {
@@ -424,7 +446,7 @@ export function SnowfallBackdrop({
     const startOrDrawStatic = (): void => {
       stopLoop()
       if (document.hidden) return
-      if (reducedMotion) {
+      if (reducedMotion || pausedRef.current || !document.hasFocus()) {
         drawFrame(0, false)
         return
       }
@@ -433,10 +455,11 @@ export function SnowfallBackdrop({
       rafId = window.requestAnimationFrame(tick)
     }
 
-    const handleVisibilityChange = (): void => {
-      if (document.hidden) stopLoop()
+    const handleVisibilityOrFocus = (): void => {
+      if (isPaused()) stopLoop()
       else startOrDrawStatic()
     }
+    resumeTriggerRef.current = handleVisibilityOrFocus
 
     const handleReducedMotionChange = (e: MediaQueryListEvent): void => {
       reducedMotion = e.matches
@@ -461,15 +484,20 @@ export function SnowfallBackdrop({
     if (cardRef.current?.parentElement) ro.observe(cardRef.current.parentElement)
 
     const offDpr = observeDprChange(handleResizeOrDpr)
-    document.addEventListener('visibilitychange', handleVisibilityChange)
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus)
+    window.addEventListener('blur', handleVisibilityOrFocus)
+    window.addEventListener('focus', handleVisibilityOrFocus)
     reducedMotionQuery.addEventListener('change', handleReducedMotionChange)
 
     return () => {
+      resumeTriggerRef.current = null
       window.cancelAnimationFrame(initRaf)
       stopLoop()
       ro.disconnect()
       offDpr()
-      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus)
+      window.removeEventListener('blur', handleVisibilityOrFocus)
+      window.removeEventListener('focus', handleVisibilityOrFocus)
       reducedMotionQuery.removeEventListener('change', handleReducedMotionChange)
       canvas.width = 0
       canvas.height = 0

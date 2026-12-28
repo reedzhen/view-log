@@ -1,3 +1,5 @@
+import { collectRegexMatchRanges } from './logEntry'
+
 export type MessageTokenKind = 'plain' | 'key' | 'val' | 'dim' | 'erro' | 'base64'
 
 export interface Base64Meta {
@@ -451,8 +453,11 @@ function tokenizeCore(text: string): MessageToken[] {
  * Highlights `key=value` pairs, inline JSON objects, URLs, IPv4s, UUIDs and POSIX paths,
  * and marks long Base64 payloads for compact inline folding without truncating surrounding JSON highlighting.
  */
-export function tokenizeLogMessage(text: string): MessageToken[] {
-  if (!text) return []
+const MAX_TOKEN_CACHE = 1000
+const MAX_TOKEN_CACHE_STR_LEN = 4096
+const tokenCache = new Map<string, MessageToken[]>()
+
+function tokenizeLogMessageUncached(text: string): MessageToken[] {
   const spans = findBase64Spans(text)
   if (spans.length === 0) return tokenizeCore(text)
   if (text.includes(B64_OPEN) || text.includes(B64_CLOSE)) return splitBase64Tokens(text)
@@ -500,6 +505,26 @@ export function tokenizeLogMessage(text: string): MessageToken[] {
   return expanded
 }
 
+export function tokenizeLogMessage(text: string): MessageToken[] {
+  if (!text) return []
+  if (text.length > MAX_TOKEN_CACHE_STR_LEN) {
+    return tokenizeLogMessageUncached(text)
+  }
+  const hit = tokenCache.get(text)
+  if (hit) {
+    tokenCache.delete(text)
+    tokenCache.set(text, hit)
+    return hit
+  }
+  const tokens = tokenizeLogMessageUncached(text)
+  if (tokenCache.size >= MAX_TOKEN_CACHE) {
+    const oldest = tokenCache.keys().next().value
+    if (oldest !== undefined) tokenCache.delete(oldest)
+  }
+  tokenCache.set(text, tokens)
+  return tokens
+}
+
 /**
  * Overlay search-query highlight spans onto pre-tokenized runs via a linear two-pointer merge,
  * returning `tokens` with zero allocations when `regex` is null or finds no matches.
@@ -512,19 +537,7 @@ export function overlayMessageHighlights(
   if (!text || tokens.length === 0) return []
   if (!regex) return tokens
 
-  const gRegex = regex.global ? regex : new RegExp(regex.source, `${regex.flags}g`)
-  gRegex.lastIndex = 0
-  const ranges: Array<[number, number]> = []
-  let match: RegExpExecArray | null
-  let guard = 0
-  while ((match = gRegex.exec(text)) !== null && guard < 200) {
-    guard++
-    if (match[0].length === 0) {
-      gRegex.lastIndex++
-      continue
-    }
-    ranges.push([match.index, match.index + match[0].length])
-  }
+  const ranges = collectRegexMatchRanges(text, regex)
 
   if (ranges.length === 0) return tokens
 

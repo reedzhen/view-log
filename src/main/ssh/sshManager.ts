@@ -290,9 +290,49 @@ export class SSHConnection {
 
   private openJumpTunnel(jumpClient: Client): Promise<ClientChannel> {
     return new Promise<ClientChannel>((resolve, reject) => {
+      const timeoutMs = this.options.readyTimeoutMs ?? 15000
+      let settled = false
+      let timer: NodeJS.Timeout | null = null
+
+      const cleanup = (): void => {
+        if (timer) {
+          clearTimeout(timer)
+          timer = null
+        }
+        this.activeCancels.delete(abortPending)
+      }
+      const finishReject = (err: Error): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(err)
+      }
+      const abortPending = (): void => {
+        finishReject(new RemoteExecCancelledError('closed'))
+      }
+      this.activeCancels.add(abortPending)
+      timer = setTimeout(() => {
+        finishReject(
+          new Error(
+            pickLocaleText(
+              `跳板机转发至 ${this.options.host}:${this.options.port} 超时`,
+              `Jump host forwarding to ${this.options.host}:${this.options.port} timed out`
+            )
+          )
+        )
+      }, timeoutMs)
+
       jumpClient.forwardOut('127.0.0.1', 0, this.options.host, this.options.port, (err, stream) => {
+        if (settled) {
+          try {
+            stream?.close()
+          } catch {
+            // ignore
+          }
+          return
+        }
         if (err) {
-          reject(
+          finishReject(
             new Error(
               pickLocaleText(
                 `跳板机转发至 ${this.options.host}:${this.options.port} 失败：${err.message}`,
@@ -302,6 +342,8 @@ export class SSHConnection {
           )
           return
         }
+        settled = true
+        cleanup()
         resolve(stream)
       })
     })

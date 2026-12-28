@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Copy, GlobeHemisphereWest, MagnifyingGlass, MinusCircle } from '@phosphor-icons/react'
-import type { Locale } from '../../../shared/locale'
+import { Copy, GlobeHemisphereWest, MagnifyingGlass, MinusCircle } from './icons'
 import { tryQuickDecode, type QuickDecodeResult } from '../../../shared/quickDecode'
 import { isSearchableText, type FieldPickMode } from '../../../shared/searchQuery'
 import { usePopoverDismiss } from '../hooks/useAnimatedPresence'
@@ -9,7 +8,6 @@ import { useI18n } from '../i18n'
 import { CopyFeedbackButton } from './SlideOverDrawer'
 
 interface QuickDecodePopoverProps {
-  locale: Locale
   onPickInFile?: (text: string, mode: FieldPickMode) => void
   onGlobalSearch?: (text: string) => void
 }
@@ -38,11 +36,10 @@ function isInsideDecodeScope(node: Node | null): boolean {
 }
 
 export function QuickDecodePopover({
-  locale,
   onPickInFile,
   onGlobalSearch
 }: QuickDecodePopoverProps): React.JSX.Element | null {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const [state, setState] = useState<FloatingSelectionState | null>(null)
   const { copiedKey, copy, clear: clearCopy } = useCopyFeedback<'decode' | 'raw'>(1200)
   const popoverRef = useRef<HTMLDivElement | null>(null)

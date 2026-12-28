@@ -131,7 +131,6 @@ describe('AI Debug Brief builder (Stage 1)', () => {
 
     const report = analyzeLogEntries('error-20261127.log', parseRawText(raw, 'error-20261127.log', 1), {
       truncated: false,
-      durationMs: 3,
       locale: 'zh-CN'
     })
 
@@ -165,7 +164,7 @@ describe('AI Debug Brief builder (Stage 1)', () => {
     const report = analyzeLogEntries(
       'access-2026-11-27.log',
       parseRawText(raw, 'access-2026-11-27.log', 100),
-      { truncated: false, durationMs: 2, locale: 'zh-CN' }
+      { truncated: false, locale: 'zh-CN' }
     )
     const status: ConnectionStatus = { connected: true, mode: 'local', label: 'gateway' }
 
@@ -254,7 +253,6 @@ describe('AI Debug Brief builder (Stage 1)', () => {
           affectedCtx: ['198.51.100.77', 'user-13911112222'],
           codeLocation: 'internal/service/pay.go:2',
           searchKeyword: 'giant stack boom',
-          hourly: new Array<number>(24).fill(0),
           sampleEntry: {
             ...mkTraceEntry(1, 'ERRO', 'giant stack boom', 'error.log'),
             endLine: giantStack.length + 1,
@@ -285,5 +283,35 @@ describe('AI Debug Brief builder (Stage 1)', () => {
       makeProvider({ connected: true, mode: 'local', label: 'local' })
     )
     expect(traceBrief.markdown).toContain('MUST_KEEP_MIDDLE_ERRO')
+  })
+
+  it('caches per-root basename index so batch missed stack frames scan the directory tree once', async () => {
+    const repoDir = makeTmpDir('viewlog-ide-index-cache-')
+    for (let d = 0; d < 6; d++) {
+      const sub = path.join(repoDir, `pkg_${d}`)
+      fs.mkdirSync(sub, { recursive: true })
+      fs.writeFileSync(path.join(sub, `mod_${d}.go`), `package pkg_${d}\nfunc Run() {}\n`, 'utf8')
+    }
+
+    const { resolveLocalCodeFile } = await import('../src/main/ideOpener')
+    const { vi } = await import('vitest')
+    const spy = vi.spyOn(fs, 'readdirSync')
+    try {
+      // 25 distinct missing files must trigger only 1 directory tree traversal (7 dirs: root + 6 subdirs)
+      for (let i = 0; i < 25; i++) {
+        const res = resolveLocalCodeFile(repoDir, `/vendor/third_party/missing_${i}.go:${i + 1}`)
+        expect(res?.exists).toBe(false)
+      }
+      expect(spy.mock.calls.length).toBeLessThanOrEqual(7)
+
+      // Positive lookup via the same cached index still resolves cleanly with 0 extra readdirSync calls
+      const callsBeforeHit = spy.mock.calls.length
+      const hit = resolveLocalCodeFile(repoDir, '/remote/build/mod_3.go:2')
+      expect(hit?.exists).toBe(true)
+      expect(hit?.filePath).toContain(path.join('pkg_3', 'mod_3.go'))
+      expect(spy.mock.calls.length).toBe(callsBeforeHit)
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

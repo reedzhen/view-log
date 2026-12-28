@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { PushPin, X } from '@phosphor-icons/react'
+import { PushPin, X } from './icons'
 import { hasAnyDynamicField } from '../../../shared/logFields'
 import type { FieldPickMode } from '../../../shared/searchQuery'
 import { buildTimelineStats, type TimelineBucket } from '../../../shared/timeline'
@@ -17,6 +17,8 @@ export interface ActiveTimeBucket {
 
 interface TimelineSparklineProps {
   entries: LogEntry[]
+  entryCount?: number
+  tailMode?: boolean
   activeBucket: ActiveTimeBucket | null
   selectedLevels?: readonly LogLevel[]
   pinnedFields?: readonly string[]
@@ -60,6 +62,8 @@ function summarizeBucketSlice(
 
 export const TimelineSparkline = memo(function TimelineSparkline({
   entries,
+  entryCount,
+  tailMode = false,
   activeBucket,
   selectedLevels = [],
   pinnedFields = [],
@@ -75,12 +79,35 @@ export const TimelineSparkline = memo(function TimelineSparkline({
   const barsRef = useRef<HTMLDivElement | null>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
 
-  const stats = useMemo(() => buildTimelineStats(entries), [entries])
+  // Throttle sparkline stats recomputation during high-frequency live tail bursts
+  const [throttledEntries, setThrottledEntries] = useState<LogEntry[]>(entries)
+  const lastSparkSyncRef = useRef(0)
+  useEffect(() => {
+    if (!tailMode) {
+      setThrottledEntries(entries)
+      lastSparkSyncRef.current = Date.now()
+      return
+    }
+    const elapsed = Date.now() - lastSparkSyncRef.current
+    if (elapsed >= 350) {
+      lastSparkSyncRef.current = Date.now()
+      setThrottledEntries(entries)
+      return
+    }
+    const timer = window.setTimeout(() => {
+      lastSparkSyncRef.current = Date.now()
+      setThrottledEntries(entries)
+    }, 350 - elapsed)
+    return () => window.clearTimeout(timer)
+  }, [entries, tailMode])
+
+  const statsEntries = tailMode ? throttledEntries : entries
+  const stats = useMemo(() => buildTimelineStats(statsEntries), [statsEntries])
   const hasAnyField = useMemo(
     () =>
-      entries.some((e) => Boolean(e.http || e.ctx || e.level !== 'RAW')) ||
-      hasAnyDynamicField(entries),
-    [entries]
+      statsEntries.some((e) => Boolean(e.http || e.ctx || e.level !== 'RAW')) ||
+      hasAnyDynamicField(statsEntries),
+    [statsEntries]
   )
 
   // Cancel any in-progress drag whenever bucket boundaries recompute (e.g. live tail re-bucketing) or unmount
@@ -148,8 +175,14 @@ export const TimelineSparkline = memo(function TimelineSparkline({
     window.addEventListener('blur', onCancel)
   }
 
-  // Avoid rendering an empty strip when there is neither a timeline span nor time-jump/pinned controls
-  if (!stats && !timeJumpSlot && pinnedFields.length === 0) {
+  // Avoid rendering an empty strip when there are no timeline bars, counts, fields, or controls
+  if (
+    !stats &&
+    !timeJumpSlot &&
+    pinnedFields.length === 0 &&
+    !hasAnyField &&
+    !(typeof entryCount === 'number' && entryCount > 0)
+  ) {
     return null
   }
 
@@ -187,12 +220,18 @@ export const TimelineSparkline = memo(function TimelineSparkline({
   return (
     <div
       data-testid="timeline-sparkline"
-      className="flex h-6 shrink-0 items-center gap-2.5 border-b border-[var(--vl-border-subtle)] bg-[var(--vl-bg)] px-3 select-none @[720px]:px-3.5"
+      className="flex h-[26px] shrink-0 items-center gap-2.5 border-b border-[var(--vl-border-subtle)] bg-transparent px-3 select-none @[720px]:px-3.5"
     >
+      {typeof entryCount === 'number' && (
+        <span className="shrink-0 font-mono text-vl-meta tabular-nums text-[var(--vl-text-dim)]">
+          {t('toolbar.entriesCount', { count: entryCount })}
+        </span>
+      )}
+
       {stats ? (
         <>
           {/* Left start timestamp (never truncated) */}
-          <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--vl-text-dim)]">
+          <span className="shrink-0 font-mono text-vl-meta tabular-nums text-[var(--vl-text-dim)]">
             {startLabel || stats.spanLabel}
           </span>
 
@@ -200,7 +239,7 @@ export const TimelineSparkline = memo(function TimelineSparkline({
           <div
             ref={barsRef}
             data-testid="sparkline-bars"
-            className="relative flex h-3.5 min-w-0 flex-1 items-end gap-[2px]"
+            className="relative flex h-3 min-w-0 flex-1 items-end gap-[2px]"
             onMouseLeave={() => setHoveredIdx(null)}
           >
             {stats.buckets.map((bucket, idx) => {
@@ -220,6 +259,7 @@ export const TimelineSparkline = memo(function TimelineSparkline({
                 : 12
               const erroRatio = hasData ? bucket.erro / bucket.total : 0
               const warnRatio = hasData ? bucket.warn / bucket.total : 0
+              const pureErro = bucket.erro > 0 && bucket.warn === 0 && bucket.other === 0
 
               return (
                 <button
@@ -253,7 +293,7 @@ export const TimelineSparkline = memo(function TimelineSparkline({
                         })
                       : t('sparkline.emptyTooltip', { label: bucket.label })
                   }
-                  className={`group relative flex h-full min-w-[3px] flex-1 cursor-pointer items-end rounded-[2px] transition-opacity ${
+                  className={`group relative flex h-full min-w-[3px] flex-1 cursor-pointer items-end rounded-[1.5px] transition-opacity ${
                     isHighlighted
                       ? 'opacity-100'
                       : !hasData
@@ -264,7 +304,7 @@ export const TimelineSparkline = memo(function TimelineSparkline({
                   }`}
                 >
                   <div
-                    className="flex w-full flex-col justify-end overflow-hidden rounded-[2px] transition-all duration-150"
+                    className="flex w-full flex-col justify-end overflow-hidden rounded-[1.5px]"
                     style={{
                       height: `${heightPct}%`,
                       outline: isHighlighted ? '1.5px solid var(--vl-accent)' : undefined,
@@ -276,7 +316,9 @@ export const TimelineSparkline = memo(function TimelineSparkline({
                       <div
                         style={{
                           height: `${Math.max(22, Math.round(erroRatio * 100))}%`,
-                          backgroundColor: 'var(--vl-erro)'
+                          backgroundColor: pureErro
+                            ? 'color-mix(in srgb, var(--vl-erro) 55%, var(--vl-surface-2))'
+                            : 'color-mix(in srgb, var(--vl-erro) 76%, transparent)'
                         }}
                       />
                     )}
@@ -284,14 +326,16 @@ export const TimelineSparkline = memo(function TimelineSparkline({
                       <div
                         style={{
                           height: `${Math.max(18, Math.round(warnRatio * 100))}%`,
-                          backgroundColor: 'var(--vl-warn)'
+                          backgroundColor: 'color-mix(in srgb, var(--vl-warn) 72%, transparent)'
                         }}
                       />
                     )}
                     {bucket.other > 0 && (
                       <div
                         className="flex-1"
-                        style={{ backgroundColor: 'var(--vl-info)', opacity: 0.45 }}
+                        style={{
+                          backgroundColor: 'color-mix(in srgb, var(--vl-text-dim) 45%, transparent)'
+                        }}
                       />
                     )}
                   </div>
@@ -303,7 +347,7 @@ export const TimelineSparkline = memo(function TimelineSparkline({
             {readout && (
               <div
                 data-testid="sparkline-hover-readout"
-                className={`pointer-events-none absolute top-full z-40 mt-1.5 flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--vl-border)] bg-[var(--vl-surface)] px-2 py-0.5 font-mono text-[10.5px] tabular-nums shadow-lg ${
+                className={`pointer-events-none absolute top-full z-40 mt-1.5 flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--vl-border)] bg-[var(--vl-surface)] px-2 py-0.5 font-mono text-vl-meta tabular-nums shadow-lg ${
                   readoutAnchorPct < 15
                     ? 'left-0'
                     : readoutAnchorPct > 85
@@ -335,14 +379,14 @@ export const TimelineSparkline = memo(function TimelineSparkline({
           </div>
 
           {/* Right end timestamp / active time slice chip (layout width stays stable on hover) */}
-          <div className="flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] tabular-nums">
+          <div className="flex shrink-0 items-center gap-1.5 font-mono text-vl-meta tabular-nums">
             {activeBucket ? (
               <button
                 type="button"
                 data-testid="sparkline-active-chip"
                 onClick={() => onSelectBucket(null)}
                 title={t('sparkline.clearFilter')}
-                className="flex h-4.5 items-center gap-1 rounded px-1.5 text-[10.5px] font-medium transition hover:opacity-85"
+                className="flex h-4.5 items-center gap-1 rounded px-1.5 text-vl-meta font-medium transition hover:opacity-85"
                 style={{
                   backgroundColor: 'var(--vl-accent-soft)',
                   color: 'var(--vl-accent-text)'
@@ -399,7 +443,7 @@ export const TimelineSparkline = memo(function TimelineSparkline({
               data-testid="pinned-field-chip"
               onClick={() => onTogglePinField?.(field)}
               title={t('fieldStats.unpinField', { field })}
-              className="flex h-4.5 max-w-[110px] items-center gap-1 rounded border px-1.5 font-mono text-[10px] font-medium transition hover:opacity-85"
+              className="flex h-4.5 max-w-[110px] items-center gap-1 rounded border px-1.5 font-mono text-vl-meta font-medium transition hover:opacity-85"
               style={{
                 borderColor: 'color-mix(in srgb, var(--vl-accent) 45%, var(--vl-border))',
                 backgroundColor: 'var(--vl-accent-soft)',

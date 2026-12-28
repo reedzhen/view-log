@@ -455,12 +455,10 @@ describe('#6 Compare Yesterday diff', () => {
 
     const baselineReport = analyzeLogEntries('app-2026-11-26.log', yesterdayEntries, {
       truncated: false,
-      durationMs: 2,
       locale: 'zh-CN'
     })
     const todayReport = analyzeLogEntries('app-2026-11-27.log', todayEntries, {
       truncated: false,
-      durationMs: 3,
       locale: 'zh-CN'
     })
     const diff = computeIssueBaselineDiff(todayReport, baselineReport, '2026-11-26')

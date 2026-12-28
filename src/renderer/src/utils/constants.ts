@@ -14,19 +14,27 @@ export const LEVEL_CHIPS: readonly LevelChipSpec[] = [
   { level: 'DEBU', label: 'DEBU', colorVar: 'var(--vl-debu)', bgVar: 'var(--vl-debu-bg)' }
 ]
 
-export function getLevelStyle(level: LogLevel | string): { color: string; backgroundColor: string } {
+const LEVEL_STYLE_ERRO = Object.freeze({ color: 'var(--vl-erro)', backgroundColor: 'var(--vl-erro-bg)' })
+const LEVEL_STYLE_WARN = Object.freeze({ color: 'var(--vl-warn)', backgroundColor: 'var(--vl-warn-bg)' })
+const LEVEL_STYLE_INFO = Object.freeze({ color: 'var(--vl-text-muted)', backgroundColor: 'transparent' })
+const LEVEL_STYLE_DEFAULT = Object.freeze({ color: 'var(--vl-text-dim)', backgroundColor: 'transparent' })
+
+export function getLevelStyle(level: LogLevel | string): { readonly color: string; readonly backgroundColor: string } {
   switch (level) {
     case 'ERRO':
-      return { color: 'var(--vl-erro)', backgroundColor: 'var(--vl-erro-bg)' }
+      return LEVEL_STYLE_ERRO
     case 'WARN':
-      return { color: 'var(--vl-warn)', backgroundColor: 'var(--vl-warn-bg)' }
+      return LEVEL_STYLE_WARN
     case 'INFO':
-      return { color: 'var(--vl-info)', backgroundColor: 'var(--vl-info-bg)' }
     case 'HTTP':
-      return { color: 'var(--vl-ctx)', backgroundColor: 'var(--vl-ctx-bg)' }
+      return LEVEL_STYLE_INFO
     default:
-      return { color: 'var(--vl-debu)', backgroundColor: 'var(--vl-debu-bg)' }
+      return LEVEL_STYLE_DEFAULT
   }
+}
+
+export function getLevelChipSpec(level: LogLevel | string): LevelChipSpec {
+  return LEVEL_CHIPS.find((c) => c.level === level) ?? LEVEL_CHIPS[3]
 }
 
 export const SENTINEL_WATCH_LEVELS: readonly LevelChipSpec[] = LEVEL_CHIPS.slice(0, 3)

@@ -43,8 +43,10 @@ import { RemoteExecTimeoutError } from '../ssh/sshManager'
 
 export const DEFAULT_CHUNK_BYTES = 256 * 1024
 export const DEFAULT_MAX_MATCHES = 200
-/** Skip full prefix newline scan above 32 MB so time jumps stay O(log N) on multi-GB logs. */
+/** Skip full prefix newline scan above 32 MB so time jumps & tail samples stay fast on multi-GB logs. */
 export const EXACT_LINE_COUNT_MAX_OFFSET = 32 * 1024 * 1024
+/** Skip full prefix newline scan on initial tail-open above 64 MB so multi-GB files open immediately. */
+export const INITIAL_OPEN_EXACT_LINE_MAX_OFFSET = 64 * 1024 * 1024
 export const TIME_JUMP_PROBE_BYTES = 16 * 1024
 const MAX_EXTRA_AND_TERMS = 5
 
@@ -53,21 +55,22 @@ const MAX_EXTRA_AND_TERMS = 5
  * Single source of truth shared by LocalLogSource, SSHLogSource, and runGlobalSearch.
  */
 export function resolveSearchTerms(
-  req: Pick<SearchRequest, 'query' | 'extraTerms' | 'isRegex'>
-): { query: string; extraTerms: string[] } {
+  req: Pick<SearchRequest, 'query' | 'extraTerms' | 'excludeTerms' | 'isRegex'>
+): { query: string; extraTerms: string[]; excludeTerms: string[] } {
   const rawQuery = req.query.trim()
+  const excludeTerms = (req.excludeTerms ?? []).map((t) => t.trim()).filter(Boolean)
   if (req.isRegex) {
-    return { query: rawQuery, extraTerms: [] }
+    return { query: rawQuery, extraTerms: [], excludeTerms }
   }
   const rawExtra = (req.extraTerms ?? [])
     .map((t) => t.trim())
     .filter(Boolean)
     .slice(0, MAX_EXTRA_AND_TERMS)
   if (rawExtra.length === 0) {
-    return { query: rawQuery, extraTerms: [] }
+    return { query: rawQuery, extraTerms: [], excludeTerms }
   }
   const { primary, extra } = pickPrimarySearchTerm([rawQuery, ...rawExtra])
-  return { query: primary, extraTerms: extra }
+  return { query: primary, extraTerms: extra, excludeTerms }
 }
 
 /**
@@ -512,7 +515,6 @@ export async function runAnalyzeFile(
   source: Pick<LogSource, 'search'>,
   req: AnalyzeFileRequest
 ): Promise<FileIssueReport> {
-  const startedAt = Date.now()
   const maxEntries = Math.min(Math.max(req.maxEntries ?? 1000, 100), 1000)
   const sampleFrom = req.sampleFrom ?? 'head'
   const searchRes = await source.search({
@@ -526,7 +528,6 @@ export async function runAnalyzeFile(
   return analyzeLogEntries(req.file, searchRes.entries, {
     truncated: searchRes.truncated,
     sampleFrom,
-    durationMs: Date.now() - startedAt,
     locale: req.locale
   })
 }
@@ -602,9 +603,9 @@ export async function runGlobalSearch(
 ): Promise<GlobalSearchResponse> {
   const startedAt = Date.now()
   const days: GlobalSearchDays = req.days === 1 || req.days === 3 ? req.days : 7
-  const { query } = resolveSearchTerms(req)
+  const { query, excludeTerms } = resolveSearchTerms(req)
   const levels = req.levels ?? []
-  const hasExcludeTerms = (req.excludeTerms ?? []).some((t) => t.trim())
+  const hasExcludeTerms = excludeTerms.length > 0
   const windowGroups = filterDateGroupsByDays(groups, days)
   const base = {
     searchId: req.searchId,

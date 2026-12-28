@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   CaretDown,
   Check,
@@ -12,7 +12,7 @@ import {
   Plus,
   SignOut,
   X
-} from '@phosphor-icons/react'
+} from './icons'
 import {
   formatLogDirsSummary,
   matchesProfileQuery,
@@ -63,6 +63,9 @@ export function ConnectionSwitcher({
     return profiles.filter((p) => matchesProfileQuery(p, search))
   }, [profiles, search, showSearch])
 
+  const safeHighlightedIdx =
+    filteredProfiles.length === 0 ? 0 : Math.min(highlightedIdx, filteredProfiles.length - 1)
+
   useEffect(() => {
     if (!open) {
       setSearch('')
@@ -71,18 +74,28 @@ export function ConnectionSwitcher({
     }
     const activeIndex = filteredProfiles.findIndex((p) => p.id === status.profileId)
     setHighlightedIdx(activeIndex >= 0 ? activeIndex : 0)
-    if (showSearch) {
-      window.setTimeout(() => searchInputRef.current?.focus(), 30)
-    }
+    if (!showSearch) return
+    const timer = window.setTimeout(() => searchInputRef.current?.focus(), 30)
+    return () => window.clearTimeout(timer)
   }, [open, showSearch, status.profileId])
 
-  useEffect(() => {
-    if (highlightedIdx >= filteredProfiles.length) {
-      setHighlightedIdx(Math.max(0, filteredProfiles.length - 1))
-    }
-  }, [filteredProfiles.length, highlightedIdx])
-
   usePopoverDismiss(open, [containerRef], () => setOpen(false))
+
+  const handleSelectProfile = useCallback(
+    (profile: ServerProfile): void => {
+      if (busy) return
+      const isCurrent = status.connected && status.profileId === profile.id
+      setOpen(false)
+      if (isCurrent) {
+        if (isIdleDisconnected) {
+          onReconnect()
+        }
+        return
+      }
+      onSwitchProfile(profile)
+    },
+    [busy, status.connected, status.profileId, isIdleDisconnected, onReconnect, onSwitchProfile]
+  )
 
   useEffect(() => {
     if (!open) return
@@ -95,7 +108,7 @@ export function ConnectionSwitcher({
         setHighlightedIdx((prev) => (prev - 1 + filteredProfiles.length) % filteredProfiles.length)
       } else if (e.key === 'Enter' && filteredProfiles.length > 0 && !busy) {
         if ((e.target as HTMLElement | null)?.closest('button')) return
-        const target = filteredProfiles[highlightedIdx]
+        const target = filteredProfiles[safeHighlightedIdx]
         if (target) {
           e.preventDefault()
           handleSelectProfile(target)
@@ -104,20 +117,7 @@ export function ConnectionSwitcher({
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [open, filteredProfiles, highlightedIdx, busy])
-
-  const handleSelectProfile = (profile: ServerProfile): void => {
-    if (busy) return
-    const isCurrent = status.connected && status.profileId === profile.id
-    setOpen(false)
-    if (isCurrent) {
-      if (isIdleDisconnected) {
-        onReconnect()
-      }
-      return
-    }
-    onSwitchProfile(profile)
-  }
+  }, [open, filteredProfiles, safeHighlightedIdx, busy, handleSelectProfile])
 
   const dotColor = !status.connected
     ? 'var(--vl-text-dim)'
@@ -135,18 +135,16 @@ export function ConnectionSwitcher({
     : t('titlebar.connectHint')
 
   return (
-    <div className="app-no-drag relative flex min-w-0 items-center gap-1.5" ref={containerRef}>
+    <div className="app-no-drag relative flex min-w-0 items-center gap-0.5" ref={containerRef}>
       <button
         type="button"
         data-testid="connection-switcher-trigger"
         onClick={() => setOpen((v) => !v)}
         title={pillTooltip}
-        className={`flex h-7 min-w-0 max-w-[280px] items-center gap-2 rounded-md border px-2.5 text-xs text-[var(--vl-text)] transition ${
+        className={`flex h-7 min-w-0 max-w-[220px] items-center gap-1.5 rounded-md border px-2 text-vl-body text-[var(--vl-text)] transition ${
           open
-            ? 'border-[var(--vl-accent)] bg-[var(--vl-bg)]'
-            : isIdleDisconnected
-              ? 'border-[var(--vl-warn)]/45 bg-[var(--vl-warn-bg)]/45 hover:border-[var(--vl-warn)]'
-              : 'border-transparent bg-[var(--vl-surface-2)]/65 hover:border-[var(--vl-border)] hover:bg-[var(--vl-bg)]'
+            ? 'border-[var(--vl-border)] bg-[var(--vl-bg)]'
+            : 'border-transparent bg-transparent hover:bg-[var(--vl-hover)]'
         }`}
       >
         <span
@@ -155,40 +153,21 @@ export function ConnectionSwitcher({
         />
         {status.connected ? (
           <>
-            {busy ? (
+            {busy && (
               <CircleNotch
-                size={13}
+                size={12}
                 className="shrink-0 animate-spin text-[var(--vl-accent-text)]"
-              />
-            ) : status.mode === 'local' ? (
-              <Folder size={13} className="shrink-0 text-[var(--vl-accent-text)]" />
-            ) : (
-              <HardDrives
-                size={13}
-                className="shrink-0"
-                style={{
-                  color: isIdleDisconnected ? 'var(--vl-warn)' : 'var(--vl-accent-text)'
-                }}
               />
             )}
             <span className="min-w-0 truncate font-medium">{status.label}</span>
-            {isIdleDisconnected && (
-              <>
-                <span className="shrink-0 text-[var(--vl-text-dim)]">·</span>
-                <span
-                  className="shrink-0 text-[11px] font-medium"
-                  style={{ color: 'var(--vl-warn)' }}
-                >
-                  {t('switcher.idleTag')}
-                </span>
-              </>
+            {!isIdleDisconnected && (
+              <CaretDown
+                size={10}
+                className={`shrink-0 text-[var(--vl-text-dim)] transition-transform duration-150 ${
+                  open ? 'rotate-180' : ''
+                }`}
+              />
             )}
-            <CaretDown
-              size={11}
-              className={`shrink-0 text-[var(--vl-text-dim)] transition-transform duration-150 ${
-                open ? 'rotate-180' : ''
-              }`}
-            />
           </>
         ) : (
           <>
@@ -200,7 +179,7 @@ export function ConnectionSwitcher({
         )}
       </button>
 
-      {/* Explicit Reconnect CTA when SSH auto-disconnected on idle */}
+      {/* Quiet inline reconnect trigger when SSH auto-disconnected on idle */}
       {isIdleDisconnected && (
         <button
           type="button"
@@ -208,18 +187,11 @@ export function ConnectionSwitcher({
           disabled={busy}
           onClick={onReconnect}
           title={t('switcher.reconnectTitle')}
-          className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium shadow-2xs transition hover:opacity-90 active:scale-[0.98] disabled:opacity-55"
-          style={{
-            backgroundColor: 'var(--vl-accent)',
-            color: 'var(--vl-accent-fg)'
-          }}
+          className="flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-vl-meta font-medium transition hover:bg-[var(--vl-warn-bg)] disabled:opacity-55"
+          style={{ color: 'var(--vl-warn)' }}
         >
-          {reconnecting ? (
-            <CircleNotch size={13} className="animate-spin" />
-          ) : (
-            <PlugsConnected size={13} weight="bold" />
-          )}
-          <span>{reconnecting ? t('switcher.reconnecting') : t('switcher.reconnect')}</span>
+          {reconnecting && <CircleNotch size={11} className="animate-spin" />}
+          <span>{reconnecting ? t('switcher.reconnecting') : t('switcher.reconnectShort')}</span>
         </button>
       )}
 
@@ -227,7 +199,7 @@ export function ConnectionSwitcher({
       {mounted && (
         <div
           data-testid="connection-switcher-popover"
-          className={`vl-ease-spring absolute top-full left-0 z-50 mt-1.5 w-[360px] max-w-[calc(100vw-24px)] origin-top-left rounded-xl border border-[var(--vl-border)] bg-[var(--vl-surface)] shadow-2xl transition-all duration-150 ${
+          className={`vl-ease-spring absolute top-full left-0 z-50 mt-1.5 w-[360px] max-w-[calc(100vw-24px)] origin-top-left rounded-xl border border-[var(--vl-border)] bg-[var(--vl-surface)] shadow-2xl transition-[opacity,transform] duration-150 ${
             visible
               ? 'translate-y-0 scale-100 opacity-100'
               : '-translate-y-1 scale-[0.97] opacity-0 pointer-events-none'
@@ -265,10 +237,10 @@ export function ConnectionSwitcher({
 
           {/* List header */}
           <div className="flex items-center justify-between px-3 pt-2 pb-1">
-            <span className="text-[11px] font-medium text-[var(--vl-text-muted)]">
+            <span className="text-vl-meta font-medium text-[var(--vl-text-muted)]">
               {t('switcher.header')}
             </span>
-            <span className="font-mono text-[10.5px] text-[var(--vl-text-dim)]">
+            <span className="font-mono text-vl-meta text-[var(--vl-text-dim)]">
               {t('switcher.count', { count: filteredProfiles.length })}
             </span>
           </div>
@@ -284,7 +256,7 @@ export function ConnectionSwitcher({
                 const isCurrent = status.connected && status.profileId === p.id
                 const isSwitchingThis = switchingProfileId === p.id
                 const needsPassword = profileNeedsPasswordPrompt(p)
-                const isHighlighted = idx === highlightedIdx
+                const isHighlighted = idx === safeHighlightedIdx
                 const dirSummary = formatLogDirsSummary(p.logDirs)
                 const subtitle =
                   p.mode === 'ssh' ? `${p.username}@${p.host} · ${dirSummary}` : dirSummary
@@ -354,7 +326,7 @@ export function ConnectionSwitcher({
                         )}
                         {isCurrent && isIdleDisconnected && (
                           <span
-                            className="shrink-0 rounded px-1 py-0.5 text-[10px] font-medium"
+                            className="shrink-0 rounded px-1 py-0.5 text-vl-meta font-medium"
                             style={{
                               backgroundColor: 'var(--vl-warn-bg)',
                               color: 'var(--vl-warn)'
@@ -364,7 +336,7 @@ export function ConnectionSwitcher({
                           </span>
                         )}
                       </div>
-                      <div className="truncate font-mono text-[10.5px] text-[var(--vl-text-muted)]">
+                      <div className="truncate font-mono text-vl-meta text-[var(--vl-text-muted)]">
                         {subtitle}
                       </div>
                     </div>

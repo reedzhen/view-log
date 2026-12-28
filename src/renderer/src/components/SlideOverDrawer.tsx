@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
-import { Check, X } from '@phosphor-icons/react'
+import { Check, X } from './icons'
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence'
 import { useI18n } from '../i18n'
 
@@ -46,7 +46,7 @@ export function SlideOverDrawer({
         }`}
       >
         <div
-          className={`flex ${headerAlign === 'start' ? 'items-start gap-3' : 'items-center'} justify-between border-b border-[var(--vl-border)] px-4 py-3`}
+          className={`flex ${headerAlign === 'start' ? 'items-start gap-3' : 'items-center'} justify-between border-b border-[var(--vl-border-subtle)] px-4 py-3`}
         >
           <div className="min-w-0 flex-1">{headerLeft}</div>
 
@@ -336,7 +336,7 @@ export function AnchoredPopoverPanel({
   return (
     <div
       data-testid={testId}
-      className={`vl-ease-spring absolute top-full right-0 z-50 mt-1.5 max-w-[calc(100vw-2rem)] origin-top-right rounded-xl border border-[var(--vl-border)] bg-[var(--vl-surface)] font-sans shadow-2xl transition-all duration-160 ${widthClass} ${className} ${
+      className={`vl-ease-spring absolute top-full right-0 z-50 mt-1.5 max-w-[calc(100vw-2rem)] origin-top-right rounded-xl border border-[var(--vl-border)] bg-[var(--vl-surface)] font-sans shadow-2xl transition-[opacity,transform] duration-160 ${widthClass} ${className} ${
         visible ? 'translate-y-0 scale-100 opacity-100' : '-translate-y-1 scale-95 opacity-0'
       }`}
     >
@@ -370,25 +370,5 @@ export function SettingSwitchRow({
       </div>
       <SwitchToggle checked={checked} disabled={disabled} testId={testId} onChange={onChange} />
     </div>
-  )
-}
-
-const IS_TEST_BUILD = typeof __VIEWLOG_TEST_BUILD__ !== 'undefined' && __VIEWLOG_TEST_BUILD__
-
-export function TestBuildBadge({ testId }: { testId: string }): React.JSX.Element | null {
-  const { t } = useI18n()
-  if (!IS_TEST_BUILD) return null
-  return (
-    <span
-      data-testid={testId}
-      className="inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[10px] leading-none font-medium select-none"
-      style={{
-        borderColor: 'color-mix(in srgb, var(--vl-warn) 38%, transparent)',
-        backgroundColor: 'var(--vl-warn-bg)',
-        color: 'var(--vl-warn)'
-      }}
-    >
-      {t('titlebar.testBuildBadge')}
-    </span>
   )
 }

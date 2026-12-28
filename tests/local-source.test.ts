@@ -15,7 +15,7 @@ import { SessionManager } from '../src/main/sessionManager'
 import { KnownHostsStore } from '../src/main/ssh/knownHosts'
 import { RemoteExecTimeoutError } from '../src/main/ssh/sshManager'
 import type { DateGroup, GlobalSearchProgress, LogEntry, LogFileItem } from '../src/shared/types'
-import { filterDateGroupsByDays, formatLocalYmd } from '../src/shared/utils'
+import { filterDateGroupsByDays, formatLocalYmd, parseDateSearchToken } from '../src/shared/utils'
 
 const FIXTURES_DIR = path.resolve(__dirname, './fixtures')
 const tmpDirs: string[] = []
@@ -705,6 +705,18 @@ describe('global search', () => {
       '2026-11-29'
     ])
     expect(
+      filterDateGroupsByDays(['2026-11-30', '2026-11-29'].map(dayGroup), 1, fixedNow).map(
+        (g) => g.date
+      )
+    ).toEqual(['2026-11-30'])
+    expect(parseDateSearchToken('2026-12-18')).toBe('2026-12-18')
+    expect(parseDateSearchToken('20261218')).toBe('2026-12-18')
+    expect(parseDateSearchToken('2026/12')).toBe('2026-12')
+    expect(parseDateSearchToken('12-5')).toBe('-12-05')
+    expect(parseDateSearchToken('12/18')).toBe('-12-18')
+    expect(parseDateSearchToken('1401')).toBeNull()
+    expect(parseDateSearchToken('error')).toBeNull()
+    expect(
       filterDateGroupsByDays(
         ['2026-11-23', '2026-11-17', '2026-11-16'].map(dayGroup),
         7,
@@ -1288,6 +1300,79 @@ describe('global search', () => {
       expect(receivedTailIds.every((id) => id === clientTailId)).toBe(true)
     } finally {
       sm.disconnect()
+    }
+  })
+
+  it('handles giant single lines linearly, skips bare INFO/CJK headers safely, tail-seeks >8MB files, and skips >16MB tail line count', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-local-perf-'))
+    tmpDirs.push(dir)
+
+    // 1. Giant >600 KB single line without newline + bare INFO / CJK info skip vs genuine ERRO with "info" in body
+    const giantLine = `2026-12-28 10:00:00 [INFO] payload=${'a'.repeat(650_000)}`
+    fs.writeFileSync(
+      path.join(dir, 'mixed-2026-12-28.log'),
+      [
+        giantLine,
+        '2026-12-28 10:00:01 INFO bare info line with error=none',
+        '2026-12-28 10:00:02 系统/信息 正常信息日志',
+        '2026-12-28 10:00:03 ERROR get info failed on worker',
+        '2026-12-28 10:00:04 系统/错误 上游连接中断'
+      ].join('\n') + '\n',
+      'utf8'
+    )
+
+    // 2. >8 MB file for tail-seek analyzeFile (early error before 8 MB window must not be scanned; late error must match with exact lineNo)
+    const padLine = `2026-12-28 08:00:00 INFO ${'p'.repeat(1000)}\n`
+    const padCount = 9000 // ~9.2 MB
+    const tailSeekLines = [
+      '2026-12-28 07:00:00 ERROR very-early-error-outside-8mb-window\n',
+      padLine.repeat(padCount),
+      '2026-12-28 23:59:59 ERROR late-tail-error-inside-8mb-window\n'
+    ]
+    fs.writeFileSync(path.join(dir, 'big-tail-2026-12-28.log'), tailSeekLines.join(''), 'utf8')
+
+    // 3. >16 MB file for startTail skipping full prefix newline count
+    const hugePad = `2026-12-28 09:00:00 INFO ${'h'.repeat(1000)}\n`
+    fs.writeFileSync(
+      path.join(dir, 'huge-tail-2026-12-28.log'),
+      hugePad.repeat(17_000) + '2026-12-28 23:59:58 ERROR huge-tail-last-entry\n',
+      'utf8'
+    )
+
+    const source = new LocalLogSource(dir)
+    try {
+      const mixedRes = await source.search({
+        file: 'mixed-2026-12-28.log',
+        query: '',
+        levels: ['ERRO'],
+        maxMatches: 50
+      })
+      expect(mixedRes.entries).toHaveLength(2)
+      expect(mixedRes.entries[0].message).toContain('get info failed')
+      expect(mixedRes.entries[1].message).toContain('上游连接中断')
+
+      const tailReport = await source.analyzeFile({
+        file: 'big-tail-2026-12-28.log',
+        sampleFrom: 'tail',
+        maxEntries: 100
+      })
+      expect(tailReport.truncated).toBe(true)
+      expect(tailReport.errorCount).toBe(1)
+      expect(tailReport.clusters[0].title).toContain('late-tail-error-inside-8mb-window')
+      expect(tailReport.clusters[0].sampleEntry.startLine).toBe(padCount + 2)
+
+      // startTail on >16 MB skips prefix line scan -> starts from approximate line 1 instead of 17000+
+      const tailEntries: number[] = []
+      const handle = await source.startTail('huge-tail-2026-12-28.log', 5, {
+        onEntries: (es) => tailEntries.push(...es.map((e) => e.startLine)),
+        onError: () => {},
+        onClose: () => {}
+      })
+      handle.stop()
+      expect(tailEntries.length).toBeGreaterThan(0)
+      expect(tailEntries[tailEntries.length - 1]).toBeLessThan(1000)
+    } finally {
+      source.close()
     }
   })
 })

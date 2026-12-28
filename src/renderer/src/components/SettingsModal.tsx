@@ -7,7 +7,7 @@ import {
   PlugsConnected,
   SlidersHorizontal,
   X
-} from '@phosphor-icons/react'
+} from './icons'
 import { clampFloatingDialogOffset, type DialogOffset } from '../../../shared/layout'
 import {
   APP_WEBSITE_URL,
@@ -71,8 +71,8 @@ const IDLE_TIMEOUT_OPTIONS: { value: IdleTimeoutMinutes; labelKey: MessageKey }[
 ]
 
 const DATE_RANGE_OPTIONS: { value: DefaultDateRange; labelKey: MessageKey }[] = [
+  { value: '1d', labelKey: 'sidebar.range.1d' },
   { value: '7d', labelKey: 'sidebar.range.7d' },
-  { value: '30d', labelKey: 'sidebar.range.30d' },
   { value: 'all', labelKey: 'sidebar.range.all' }
 ]
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, MagnifyingGlass, Rows, X } from '@phosphor-icons/react'
+import { ArrowDown, ArrowUp, MagnifyingGlass, Rows, X } from './icons'
 import { compileHighlightRegex, getEntryRawText } from '../../../shared/logEntry'
 import {
   MAX_CONTEXT_SIDE_LINES,
@@ -85,7 +85,6 @@ export function ContextDrawer({
       drawer.close()
       centeredKeyRef.current = ''
       scrollAnchorRef.current = null
-      clearFilter()
     }
   }, [open, drawer.close])
 

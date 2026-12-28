@@ -14,7 +14,7 @@ import {
   FileArrowDown,
   FileMagnifyingGlass,
   WarningCircle
-} from '@phosphor-icons/react'
+} from './components/icons'
 import { compileHighlightRegex } from '../../shared/logEntry'
 import { formatPositiveQuery, type FieldPickMode } from '../../shared/searchQuery'
 import {
@@ -142,6 +142,7 @@ export default function App(): React.JSX.Element {
 
   const [profiles, setProfiles] = useState<ServerProfile[]>([])
   const [status, setStatus] = useState<ConnectionStatus>({ connected: false })
+  const showingHome = !status.connected || homeOpen
   const layout = useAppLayout()
   const [dateGroups, setDateGroups] = useState<DateGroup[]>([])
   const [filesLoading, setFilesLoading] = useState(false)
@@ -151,7 +152,8 @@ export default function App(): React.JSX.Element {
   const refreshReqSeqRef = useRef(0)
 
   const [selectedFile, setSelectedFile] = useState<LogFileItem | null>(null)
-  const [selectedDateGroup, setSelectedDateGroup] = useState<DateGroup | null>(null)
+  const dateGroupsRef = useRef<DateGroup[]>(dateGroups)
+  dateGroupsRef.current = dateGroups
 
   const [toast, setToast] = useState<{ kind: 'info' | 'error'; text: string } | null>(null)
   const toastTimerRef = useRef<number | null>(null)
@@ -335,7 +337,6 @@ export default function App(): React.JSX.Element {
     setManualRefreshing(false)
     setDateGroups([])
     setSelectedFile(null)
-    setSelectedDateGroup(null)
     workspace.resetAllWorkspaceLogs()
     tail.resetTail()
     traceDrawer.reset()
@@ -363,7 +364,6 @@ export default function App(): React.JSX.Element {
 
         if (groups.length === 0) {
           setSelectedFile(null)
-          setSelectedDateGroup(null)
           workspace.setBrowseEntries([])
           return { ok: true, fileCount: 0 }
         }
@@ -372,7 +372,6 @@ export default function App(): React.JSX.Element {
           const found = findFileInGroups(groups, selectedFile.relativePath)
           if (found) {
             setSelectedFile(found.file)
-            setSelectedDateGroup(found.group)
             if (!tail.tailMode) {
               if (workspace.searchResult) await workspace.executeRemoteSearch({ file: found.file })
               else await workspace.loadFileTailChunk(found.file)
@@ -385,7 +384,6 @@ export default function App(): React.JSX.Element {
         const firstFile = firstGroup.files[0]
         if (firstFile) {
           setSelectedFile(firstFile)
-          setSelectedDateGroup(firstGroup)
           workspace.clearSearch(true)
           await workspace.loadFileTailChunk(firstFile)
         }
@@ -633,7 +631,7 @@ export default function App(): React.JSX.Element {
   const switchToFile = useCallback(
     (
       file: LogFileItem,
-      group: DateGroup,
+      _group: DateGroup,
       searchOpts?: GlobalSearchOpenFileOptions,
       targetEntry?: { id: string; startLine: number }
     ): void => {
@@ -644,7 +642,6 @@ export default function App(): React.JSX.Element {
         if (tail.tailMode) await tail.stopTailIfRunning()
         if (reqSeq !== refreshReqSeqRef.current) return
         setSelectedFile(file)
-        setSelectedDateGroup(group)
         tail.clearTailBuffer()
         traceDrawer.reset()
         setContextTarget(null)
@@ -791,7 +788,7 @@ export default function App(): React.JSX.Element {
 
   const handleCrossFileTrace = useCallback(
     async (tid: string, sourceFile: string): Promise<void> => {
-      const targetGroup = findFileInGroups(dateGroups, sourceFile)?.group ?? selectedDateGroup
+      const targetGroup = findFileInGroups(dateGroupsRef.current, sourceFile)?.group
       if (!targetGroup) return
       stashGlobalSearch()
       setContextTarget(null)
@@ -803,7 +800,7 @@ export default function App(): React.JSX.Element {
         window.viewLog.traceSearch({ traceId: tid, files })
       )
     },
-    [dateGroups, selectedDateGroup, stashGlobalSearch, issue.close, traceDrawer.run]
+    [stashGlobalSearch, issue.close, traceDrawer.run]
   )
 
   const handleCloseTraceDrawer = useCallback(() => {
@@ -893,8 +890,6 @@ export default function App(): React.JSX.Element {
     },
     [issue.close, workspace.handleApplyIssueFilter]
   )
-
-  const showingHome = !status.connected || homeOpen
 
   const onGlobalKeyDownRef = useRef<(e: KeyboardEvent) => void>(() => {})
   onGlobalKeyDownRef.current = (e: KeyboardEvent): void => {
@@ -1041,12 +1036,12 @@ export default function App(): React.JSX.Element {
   )
 
   const renderLogRow = useCallback(
-    (entry: LogEntry) => (
+    (entry: LogEntry, isFocused: boolean) => (
       <LogEntryRow
         entry={entry}
         highlightRegex={activeHighlightRegex}
         globalExpandStacks={workspace.allStacksExpanded}
-        isFocused={tail.focusedEntryId === entry.id}
+        isFocused={isFocused}
         onPickFieldValue={workspace.handlePickFieldValue}
         onViewContext={canViewContext ? handleViewContext : undefined}
       />
@@ -1054,7 +1049,6 @@ export default function App(): React.JSX.Element {
     [
       activeHighlightRegex,
       workspace.allStacksExpanded,
-      tail.focusedEntryId,
       workspace.handlePickFieldValue,
       canViewContext,
       handleViewContext
@@ -1251,13 +1245,6 @@ export default function App(): React.JSX.Element {
         isFullScreen={layout.isFullScreen}
         refreshing={filesLoading || workspace.logsLoading || manualRefreshing}
         selectedFile={selectedFile}
-        entryCount={
-          workspace.searchResult &&
-          !tail.tailMode &&
-          workspace.displayedEntries.length === workspace.searchResult.totalHits
-            ? undefined
-            : workspace.displayedEntries.length
-        }
         mcpState={mcpState}
         updateState={updateState}
         connectionSlot={
@@ -1289,6 +1276,7 @@ export default function App(): React.JSX.Element {
           profiles={profiles}
           activeStatus={status}
           resolvedMode={layout.resolvedMode}
+          snowPaused={connectModal.open || settingsModal.open}
           quickConnectingId={quickConnectingId}
           errorMsg={quickConnectError}
           onOpenConnect={() => handleOpenConnectModal({ intent: 'new' })}
@@ -1369,6 +1357,14 @@ export default function App(): React.JSX.Element {
 
                 <TimelineSparkline
                   entries={workspace.sparklineSourceEntries}
+                  tailMode={tail.tailMode}
+                  entryCount={
+                    workspace.searchResult &&
+                    !tail.tailMode &&
+                    workspace.displayedEntries.length === workspace.searchResult.totalHits
+                      ? undefined
+                      : workspace.displayedEntries.length
+                  }
                   activeBucket={workspace.activeTimeBucket}
                   selectedLevels={workspace.selectedLevels}
                   pinnedFields={workspace.pinnedFields}
@@ -1397,6 +1393,7 @@ export default function App(): React.JSX.Element {
                   ref={logListRef}
                   entries={workspace.displayedEntries}
                   resetKey={selectedFile.relativePath}
+                  focusedEntryId={tail.focusedEntryId}
                   header={workspace.sortOrder === 'asc' ? loadEarlierBanner : backToLatestBanner}
                   footer={
                     tail.tailMode
@@ -1518,7 +1515,6 @@ export default function App(): React.JSX.Element {
       </LazyMount>
 
       <QuickDecodePopover
-        locale={locale}
         onPickInFile={selectedFile && !status.idleDisconnected ? handleSelectionFilterInFile : undefined}
         onGlobalSearch={
           status.connected && !status.idleDisconnected ? handleOpenGlobalSearch : undefined

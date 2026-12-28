@@ -99,33 +99,47 @@ export function compileHighlightRegex(
   }
 }
 
-export function splitHighlightWithRegex(text: string, regex: RegExp | null): HighlightSegment[] {
-  if (!regex || !text) {
-    return [{ text, highlighted: false }]
-  }
-
+export function collectRegexMatchRanges(
+  text: string,
+  regex: RegExp | null,
+  maxMatches = 200
+): Array<[number, number]> {
+  if (!regex || !text) return []
   const gRegex = regex.global ? regex : new RegExp(regex.source, `${regex.flags}g`)
   gRegex.lastIndex = 0
-  const segments: HighlightSegment[] = []
-  let lastIndex = 0
+  const ranges: Array<[number, number]> = []
   let match: RegExpExecArray | null
   let guard = 0
 
-  while ((match = gRegex.exec(text)) !== null && guard < 200) {
+  while ((match = gRegex.exec(text)) !== null && guard < maxMatches) {
     guard++
     if (match[0].length === 0) {
       gRegex.lastIndex++
       continue
     }
-    if (match.index > lastIndex) {
-      segments.push({ text: text.slice(lastIndex, match.index), highlighted: false })
-    }
-    segments.push({ text: match[0], highlighted: true })
-    lastIndex = match.index + match[0].length
+    ranges.push([match.index, match.index + match[0].length])
+  }
+  return ranges
+}
+
+export function splitHighlightWithRegex(text: string, regex: RegExp | null): HighlightSegment[] {
+  if (!regex || !text) {
+    return [{ text, highlighted: false }]
   }
 
-  if (lastIndex === 0) {
+  const ranges = collectRegexMatchRanges(text, regex)
+  if (ranges.length === 0) {
     return [{ text, highlighted: false }]
+  }
+
+  const segments: HighlightSegment[] = []
+  let lastIndex = 0
+  for (const [start, end] of ranges) {
+    if (start > lastIndex) {
+      segments.push({ text: text.slice(lastIndex, start), highlighted: false })
+    }
+    segments.push({ text: text.slice(start, end), highlighted: true })
+    lastIndex = end
   }
   if (lastIndex < text.length) {
     segments.push({ text: text.slice(lastIndex), highlighted: false })

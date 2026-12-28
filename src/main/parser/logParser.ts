@@ -299,6 +299,15 @@ export function isLogHeaderStart(line: string): boolean {
       (line.includes('] "') && ACCESS_LOG_RE.test(line))
     )
   }
+  if (c0 === 91) {
+    return (
+      BROAD_DATE_TS_RE.test(line) ||
+      THREAD_TIME_RE.test(line) ||
+      BRACKET_TIME_LEVEL_RE.test(line) ||
+      MONTH_NAME_TS_RE.test(line) ||
+      BRACKET_MODULE_LEVEL_RE.test(line)
+    )
+  }
   return parseHeaderLine(line, false) !== null
 }
 

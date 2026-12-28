@@ -503,7 +503,7 @@ describe('structured and generic log parser', () => {
       ...grepParsed[0],
       stackLines: Array.from({ length: 150 }, (_, i) => `\tat pkg.Frame.f${i}(Frame.java:${i + 1})`)
     }
-    const report = analyzeLogEntries('svc.log', [deepEntry], { truncated: false, durationMs: 1 })
+    const report = analyzeLogEntries('svc.log', [deepEntry], { truncated: false })
     expect(report.clusters).toHaveLength(1)
     expect('matchedLines' in report.clusters[0].sampleEntry).toBe(false)
     expect(report.clusters[0].sampleEntry.stackLines).toHaveLength(121)
@@ -588,8 +588,15 @@ describe('structured and generic log parser', () => {
     expect(timeline).not.toBeNull()
     expect(timeline?.spanLabel.startsWith('08:21')).toBe(true)
 
+    // Bracket-prefixed fast path accepts real bracket headers while rejecting non-header lines
+    expect(isLogHeaderStart('[2026-11-27 10:04:00] production.ERROR: boom')).toBe(true)
+    expect(isLogHeaderStart('[http-nio-8090-exec-10]11:22:43 Method: Svc.run')).toBe(true)
+    expect(isLogHeaderStart('[10:04:00 ERR] serilog failure')).toBe(true)
+    expect(isLogHeaderStart('[worker] info ready')).toBe(true)
+    expect(isLogHeaderStart('[0, 1, 2, 3]')).toBe(false)
+
     // Issue analysis picks up ERRO & WARN clusters cleanly
-    const report = analyzeLogEntries('ring.log', entries, { truncated: false, durationMs: 1 })
+    const report = analyzeLogEntries('ring.log', entries, { truncated: false })
     expect(report.errorCount).toBe(2)
     expect(report.warnCount).toBe(3)
   })
@@ -598,6 +605,8 @@ describe('structured and generic log parser', () => {
     const msg =
       'ack cmd=syncConfig id=00000000-0000-4000-8000-000000000001 error=- queued=true body={"cmd":"syncConfig","retryCount":0}'
     const tokens = tokenizeLogMessage(msg)
+    // Bounded LRU cache returns the exact cached token array on repeated scroll mounts
+    expect(tokenizeLogMessage(msg)).toBe(tokens)
 
     expect(tokens.map((t) => `${t.kind}:${t.text}`)).toEqual([
       'plain:ack ',

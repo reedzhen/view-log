@@ -1,5 +1,5 @@
 import { useId } from 'react'
-import { AppWindow, SlidersHorizontal } from '@phosphor-icons/react'
+import { AppWindow, SlidersHorizontal } from './icons'
 import type { IdeType } from '../../../shared/types'
 
 interface IdeIconProps {

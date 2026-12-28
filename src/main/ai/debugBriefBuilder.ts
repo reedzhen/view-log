@@ -88,6 +88,8 @@ export function readLocalCodeSnippet(
   }
 }
 
+const MAX_SNIPPET_CANDIDATE_ATTEMPTS = 12
+
 function collectSnippets(
   localProjectDir: string | undefined,
   candidateLocations: string[],
@@ -96,9 +98,13 @@ function collectSnippets(
   if (!localProjectDir?.trim() || candidateLocations.length === 0) return []
   const snippets: DebugBriefCodeSnippet[] = []
   const seen = new Set<string>()
+  const attempted = new Set<string>()
 
   for (const loc of candidateLocations) {
     if (snippets.length >= MAX_SNIPPETS_PER_BRIEF) break
+    if (attempted.has(loc)) continue
+    if (attempted.size >= MAX_SNIPPET_CANDIDATE_ATTEMPTS) break
+    attempted.add(loc)
     const snippet = readLocalCodeSnippet(localProjectDir, loc, {
       radius: DEFAULT_SNIPPET_RADIUS,
       maskSensitive

@@ -1,4 +1,4 @@
-import { Folder, HardDrives, Plus, Trash } from '@phosphor-icons/react'
+import { Folder, HardDrives, Plus, Trash } from '../icons'
 import { formatLogDirsSummary, type ServerProfile } from '../../../../shared/types'
 import { useI18n } from '../../i18n'
 import { ConfirmDeleteButtons, useConfirmDelete } from '../SlideOverDrawer'

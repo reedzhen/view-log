@@ -4,16 +4,17 @@ import {
   CaretDown,
   CaretRight,
   Folder,
+  FunnelSimple,
   MagnifyingGlass,
   X
-} from '@phosphor-icons/react'
+} from './icons'
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from '../../../shared/layout'
 import type { DateGroup, DefaultDateRange, LogFileItem } from '../../../shared/types'
-import { filterDateGroupsByDays } from '../../../shared/utils'
+import { filterDateGroupsByDays, parseDateSearchToken } from '../../../shared/utils'
+import { useAnimatedPresence, usePopoverDismiss } from '../hooks/useAnimatedPresence'
 import { useI18n } from '../i18n'
-import { formatBytes, formatFriendlyDate } from '../utils/format'
-import { CompactSelect } from './LogToolbar'
-import { SegmentedPicker } from './SlideOverDrawer'
+import { formatBytes, formatFriendlyDate, getTodayYesterdayYmd } from '../utils/format'
+import { AnchoredPopoverPanel, SegmentedPicker } from './SlideOverDrawer'
 
 type SidebarViewMode = 'date' | 'directory'
 
@@ -51,16 +52,30 @@ export const DateFileSidebar = memo(function DateFileSidebar({
   const [filterText, setFilterText] = useState('')
   const [viewMode, setViewMode] = useState<SidebarViewMode>('date')
   const [dateRange, setDateRange] = useState<DefaultDateRange>(defaultDateRange)
+  const [selectedDate, setSelectedDate] = useState<string | null>(null)
+  const [dateSearch, setDateSearch] = useState('')
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({})
+  const [optionsOpen, setOptionsOpen] = useState(false)
+  const optionsRef = useRef<HTMLDivElement | null>(null)
+  const { mounted: optionsMounted, visible: optionsVisible } = useAnimatedPresence(optionsOpen, 150)
+
+  usePopoverDismiss(optionsOpen, [optionsRef], () => setOptionsOpen(false))
 
   useEffect(() => {
     setDateRange(defaultDateRange)
+    setSelectedDate(null)
   }, [defaultDateRange])
 
   useEffect(() => {
     setFilterText('')
+    setSelectedDate(null)
+    setDateSearch('')
     setExpandedMap({})
   }, [sessionKey])
+
+  useEffect(() => {
+    if (!optionsOpen) setDateSearch('')
+  }, [optionsOpen])
 
   const [resizing, setResizing] = useState(false)
   const dragStartRef = useRef<{ startX: number; startWidth: number; latestWidth: number } | null>(
@@ -98,17 +113,28 @@ export const DateFileSidebar = memo(function DateFileSidebar({
     return map
   }, [groups])
 
-  // Apply 7d / 30d / all time window relative to the latest date available
+  const activeSelectedDate = selectedDate && dateGroupMap.has(selectedDate) ? selectedDate : null
+
+  // Apply specific date or 1d / 7d / all time window relative to the latest date available
   const rangeFilteredGroups = useMemo(() => {
-    if (dateRange === 'all' || groups.length === 0) return groups
-    return filterDateGroupsByDays(groups, dateRange === '7d' ? 7 : 30)
-  }, [groups, dateRange])
+    if (groups.length === 0) return groups
+    if (activeSelectedDate) {
+      const picked = dateGroupMap.get(activeSelectedDate)
+      return picked ? [picked] : groups
+    }
+    if (dateRange === 'all') return groups
+    return filterDateGroupsByDays(groups, dateRange === '1d' ? 1 : 7)
+  }, [groups, dateRange, activeSelectedDate, dateGroupMap])
 
   const filteredDateGroups = useMemo(() => {
     const q = filterText.trim().toLowerCase()
-    return rangeFilteredGroups
+    if (!q) return rangeFilteredGroups
+    const dateToken = parseDateSearchToken(q)
+    // When user types a date like `12-18` or `2026-11`, search across all available dates automatically
+    const sourceGroups = dateToken && !activeSelectedDate ? groups : rangeFilteredGroups
+    return sourceGroups
       .map((g) => {
-        if (!q || g.date.includes(q)) return g
+        if ((dateToken && g.date.includes(dateToken)) || g.date.includes(q)) return g
         const matched = g.files.filter(
           (f) =>
             f.name.toLowerCase().includes(q) ||
@@ -119,7 +145,14 @@ export const DateFileSidebar = memo(function DateFileSidebar({
         return { ...g, files: matched }
       })
       .filter((g): g is DateGroup => g !== null)
-  }, [rangeFilteredGroups, filterText])
+  }, [groups, rangeFilteredGroups, filterText, activeSelectedDate])
+
+  const pickerDates = useMemo(() => {
+    const q = dateSearch.trim().toLowerCase()
+    if (!q) return groups
+    const token = parseDateSearchToken(q)
+    return groups.filter((g) => (token && g.date.includes(token)) || g.date.includes(q))
+  }, [groups, dateSearch])
 
   const directoryGroups = useMemo<DirGroup[]>(() => {
     if (viewMode !== 'directory' || !hasSubdirectories) return []
@@ -153,6 +186,8 @@ export const DateFileSidebar = memo(function DateFileSidebar({
     () => ({ today: t('date.today'), yesterday: t('date.yesterday') }),
     [t]
   )
+  const dayKey = groups[0]?.date ?? ''
+  const refDates = useMemo(() => getTodayYesterdayYmd(), [dayKey])
 
   const isFiltering = filterText.trim().length > 0
 
@@ -168,79 +203,37 @@ export const DateFileSidebar = memo(function DateFileSidebar({
     setExpandedMap((prev) => ({ ...prev, [key]: !currentlyExpanded }))
   }
 
-  const renderFileItem = (
-    file: LogFileItem,
-    fullDateGroup: DateGroup,
-    showDirBadge: boolean
-  ): React.JSX.Element => {
-    const active = selectedFile?.relativePath === file.relativePath
-    return (
-      <button
-        key={file.relativePath}
-        type="button"
-        onClick={() => onSelectFile(file, fullDateGroup)}
-        title={file.relativePath}
-        className={`flex w-full items-center justify-between gap-1 rounded-md px-1.5 py-1.5 text-left text-xs transition ${
-          active
-            ? 'bg-[var(--vl-accent-soft)] font-medium text-[var(--vl-accent-text)]'
-            : 'text-[var(--vl-text-secondary)] hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]'
-        }`}
-      >
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span
-            aria-hidden="true"
-            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-              file.category !== 'error' && file.isGzip ? 'border-[1.5px]' : ''
-            }`}
-            style={
-              file.category === 'error'
-                ? { backgroundColor: 'var(--vl-erro)' }
-                : file.isGzip
-                  ? { borderColor: active ? 'var(--vl-accent)' : 'var(--vl-text-dim)' }
-                  : {
-                      backgroundColor: active ? 'var(--vl-accent)' : 'var(--vl-text-dim)',
-                      opacity: active ? 1 : 0.45
-                    }
-            }
-          />
-          {showDirBadge && file.directory && (
-            <span
-              className={`shrink-0 font-mono text-[10px] ${
-                active ? 'opacity-75' : 'text-[var(--vl-text-muted)]'
-              }`}
-            >
-              {file.directory}
-            </span>
-          )}
-          <span className="truncate font-mono text-[11.5px]">{file.name}</span>
-        </div>
-        <span className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--vl-text-dim)]">
-          {formatBytes(file.size)}
-        </span>
-      </button>
-    )
-  }
+  const currentYearPrefix = `${refDates.today.slice(0, 4)}-`
+  const rangeButtonLabel = activeSelectedDate
+    ? activeSelectedDate.startsWith(currentYearPrefix)
+      ? activeSelectedDate.slice(5)
+      : activeSelectedDate
+    : dateRange === '1d'
+      ? t('sidebar.range.1d')
+      : dateRange === '7d'
+        ? t('sidebar.range.7d')
+        : t('sidebar.range.all')
 
   return (
     <aside
       data-testid="date-file-sidebar"
       style={{ width: `${width}px` }}
-      className="relative flex h-full shrink-0 flex-col border-r border-[var(--vl-border)] bg-[var(--vl-surface)]"
+      className="relative flex h-full shrink-0 flex-col border-r border-[var(--vl-border-subtle)] bg-[var(--vl-surface)]"
     >
-      {/* Row 1: Filter | Row 2: Date / Directory switch + Time range */}
-      <div className="space-y-2 border-b border-[var(--vl-border)] px-2.5 py-2">
-        <div className="relative">
+      {/* Single 40px row aligned flush with LogToolbar on the right */}
+      <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-[var(--vl-border-subtle)] px-2.5">
+        <div className="relative min-w-0 flex-1">
           <MagnifyingGlass
-            size={13}
-            className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-[var(--vl-text-dim)]"
+            size={12}
+            className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-[var(--vl-text-dim)]"
           />
           <input
             type="text"
             value={filterText}
             onChange={(e) => setFilterText(e.target.value)}
             placeholder={t('sidebar.filterPlaceholder')}
-            className={`h-7 w-full rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] pl-7 text-xs text-[var(--vl-text)] placeholder:text-[var(--vl-text-dim)] focus:border-[var(--vl-accent)] focus:outline-none ${
-              filterText ? 'pr-7' : 'pr-2'
+            className={`h-7 w-full rounded-md border border-[var(--vl-border-subtle)] bg-[var(--vl-bg)]/75 pl-6.5 text-vl-body text-[var(--vl-text)] placeholder:text-[var(--vl-text-dim)] transition focus:border-[var(--vl-accent)] focus:bg-[var(--vl-bg)] focus:outline-none ${
+              filterText ? 'pr-6.5' : 'pr-2'
             }`}
           />
           {filterText && (
@@ -255,35 +248,168 @@ export const DateFileSidebar = memo(function DateFileSidebar({
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-2">
-          {hasSubdirectories ? (
-            <SegmentedPicker
-              value={viewMode}
-              className="h-7 shrink-0 items-center rounded-md border-0 bg-[var(--vl-surface-2)] text-[11px]"
-              buttonClassName="flex h-full items-center rounded px-2 whitespace-nowrap"
-              options={[
-                { id: 'date', label: t('sidebar.view.date') },
-                { id: 'directory', label: t('sidebar.view.directory') }
-              ]}
-              onSelect={setViewMode}
-            />
-          ) : (
-            <span className="truncate px-1 text-[11px] font-medium text-[var(--vl-text-muted)]">
-              {t('sidebar.logDirectory')}
-            </span>
-          )}
-
-          {/* Time range dropdown: 7d / 30d / all */}
-          <CompactSelect
-            ariaLabel={t('sidebar.timeRangeLabel')}
-            value={dateRange}
-            wrapperClassName="h-7 shrink-0"
-            onChange={(val) => setDateRange(val as DefaultDateRange)}
+        <div ref={optionsRef} className="relative shrink-0">
+          <button
+            type="button"
+            data-testid="sidebar-options-trigger"
+            onClick={() => setOptionsOpen((v) => !v)}
+            title={t('sidebar.viewOptionsTitle')}
+            aria-label={t('sidebar.viewOptionsTitle')}
+            className={`flex h-7 items-center gap-1 rounded-md px-1.5 text-vl-meta transition ${
+              optionsOpen || activeSelectedDate
+                ? 'bg-[var(--vl-hover)] font-medium text-[var(--vl-text)]'
+                : 'text-[var(--vl-text-muted)] hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]'
+            }`}
           >
-            <option value="7d">{t('sidebar.range.7d')}</option>
-            <option value="30d">{t('sidebar.range.30d')}</option>
-            <option value="all">{t('sidebar.range.all')}</option>
-          </CompactSelect>
+            <span className={`whitespace-nowrap ${activeSelectedDate ? 'font-mono tabular-nums' : ''}`}>
+              {rangeButtonLabel}
+            </span>
+            <FunnelSimple size={12} className="shrink-0" />
+          </button>
+
+          {optionsMounted && (
+            <AnchoredPopoverPanel
+              visible={optionsVisible}
+              widthClass="w-[224px]"
+              testId="sidebar-options-popover"
+              className="space-y-3 p-2.5"
+            >
+              {hasSubdirectories && (
+                <div className="space-y-1.5">
+                  <span className="block text-vl-meta text-[var(--vl-text-dim)]">
+                    {t('sidebar.groupByLabel')}
+                  </span>
+                  <SegmentedPicker
+                    colsClass="grid-cols-2"
+                    value={viewMode}
+                    className="grid w-full"
+                    buttonClassName="py-1 text-vl-meta"
+                    options={[
+                      { id: 'date', label: t('sidebar.view.date') },
+                      { id: 'directory', label: t('sidebar.view.directory') }
+                    ]}
+                    onSelect={setViewMode}
+                  />
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <span className="block text-vl-meta text-[var(--vl-text-dim)]">
+                  {t('sidebar.timeRangeLabel')}
+                </span>
+                <SegmentedPicker<DefaultDateRange | ''>
+                  colsClass="grid-cols-3"
+                  value={activeSelectedDate ? '' : dateRange}
+                  className="grid w-full"
+                  buttonClassName="py-1 text-vl-meta"
+                  options={[
+                    { id: '1d', label: t('sidebar.range.1d') },
+                    { id: '7d', label: t('sidebar.range.7d') },
+                    { id: 'all', label: t('sidebar.range.all') }
+                  ]}
+                  onSelect={(val) => {
+                    if (!val) return
+                    setSelectedDate(null)
+                    setDateRange(val)
+                    setOptionsOpen(false)
+                  }}
+                />
+              </div>
+
+              {groups.length > 1 && (
+                <div className="space-y-1.5 border-t border-[var(--vl-border-subtle)] pt-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-vl-meta text-[var(--vl-text-dim)]">
+                      {t('sidebar.pickDateLabel')}
+                    </span>
+                    {activeSelectedDate && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedDate(null)
+                          setOptionsOpen(false)
+                        }}
+                        className="text-vl-meta text-[var(--vl-accent-text)] transition hover:underline"
+                      >
+                        {t('sidebar.clearDate')}
+                      </button>
+                    )}
+                  </div>
+
+                  {groups.length > 6 && (
+                    <div className="relative">
+                      <MagnifyingGlass
+                        size={11}
+                        className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-[var(--vl-text-dim)]"
+                      />
+                      <input
+                        type="text"
+                        value={dateSearch}
+                        onChange={(e) => setDateSearch(e.target.value)}
+                        placeholder={t('sidebar.pickDatePlaceholder')}
+                        className="h-[26px] w-full rounded-md border border-[var(--vl-border-subtle)] bg-[var(--vl-bg)]/80 pr-2 pl-6 font-mono text-vl-meta text-[var(--vl-text)] placeholder:font-sans placeholder:text-[var(--vl-text-dim)] focus:border-[var(--vl-accent)] focus:outline-none"
+                      />
+                    </div>
+                  )}
+
+                  <div className="max-h-[168px] space-y-0.5 overflow-y-auto">
+                    {pickerDates.length === 0 ? (
+                      <div className="py-3 text-center text-vl-meta text-[var(--vl-text-dim)]">
+                        {t('sidebar.noMatchingDates')}
+                      </div>
+                    ) : (
+                      pickerDates.map((g) => {
+                        const isPicked = activeSelectedDate === g.date
+                        const { label, tag } = formatFriendlyDate(
+                          g.date,
+                          friendlyDateLabels,
+                          refDates
+                        )
+                        return (
+                          <button
+                            key={g.date}
+                            type="button"
+                            onClick={() => {
+                              if (isPicked) {
+                                setSelectedDate(null)
+                              } else {
+                                setSelectedDate(g.date)
+                                setExpandedMap((prev) => ({ ...prev, [`date:${g.date}`]: true }))
+                              }
+                              setOptionsOpen(false)
+                            }}
+                            className={`flex w-full items-center justify-between rounded-md px-2 py-1 text-left transition ${
+                              isPicked
+                                ? 'bg-[var(--vl-accent-soft)] font-medium text-[var(--vl-accent-text)]'
+                                : 'text-[var(--vl-text-secondary)] hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]'
+                            }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span className="font-mono text-vl-meta tabular-nums">{label}</span>
+                              {tag && (
+                                <span
+                                  className={`text-vl-meta ${
+                                    isPicked
+                                      ? 'text-[var(--vl-accent-text)]/80'
+                                      : 'text-[var(--vl-text-dim)]'
+                                  }`}
+                                >
+                                  {tag}
+                                </span>
+                              )}
+                            </span>
+                            <span className="shrink-0 font-mono text-vl-meta tabular-nums text-[var(--vl-text-dim)]">
+                              {g.files.length}
+                            </span>
+                          </button>
+                        )
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </AnchoredPopoverPanel>
+          )}
         </div>
       </div>
 
@@ -296,7 +422,7 @@ export const DateFileSidebar = memo(function DateFileSidebar({
             ))}
           </div>
         ) : filteredDateGroups.length === 0 ? (
-          <div className="flex flex-col items-center justify-center px-4 py-12 text-center text-xs text-[var(--vl-text-dim)]">
+          <div className="flex flex-col items-center justify-center px-4 py-12 text-center text-vl-body text-[var(--vl-text-dim)]">
             <CalendarBlank size={22} className="mb-2 opacity-50" />
             <p>{groups.length === 0 ? t('sidebar.noFiles') : t('sidebar.noMatchingFiles')}</p>
           </div>
@@ -304,7 +430,7 @@ export const DateFileSidebar = memo(function DateFileSidebar({
           <div className="space-y-1">
             {(viewMode === 'date' || !hasSubdirectories
               ? filteredDateGroups.map((group, idx) => {
-                  const { label, tag } = formatFriendlyDate(group.date, friendlyDateLabels)
+                  const { label, tag } = formatFriendlyDate(group.date, friendlyDateLabels, refDates)
                   const fullDateGroup = dateGroupMap.get(group.date) ?? group
                   return {
                     key: `date:${group.date}`,
@@ -344,7 +470,7 @@ export const DateFileSidebar = memo(function DateFileSidebar({
                     onClick={() => toggleGroup(section.key, defaultOpen)}
                     className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left transition ${
                       containsActive && !expanded
-                        ? 'bg-[var(--vl-accent-soft)] text-[var(--vl-accent-text)]'
+                        ? 'bg-[var(--vl-surface-2)] text-[var(--vl-text)]'
                         : 'hover:bg-[var(--vl-hover)]'
                     }`}
                   >
@@ -355,31 +481,58 @@ export const DateFileSidebar = memo(function DateFileSidebar({
                         <CaretRight size={11} className="shrink-0 text-[var(--vl-text-dim)]" />
                       )}
                       {section.isDirectory && (
-                        <Folder size={14} className="shrink-0 text-[var(--vl-accent-text)]" />
+                        <Folder size={13} className="shrink-0 text-[var(--vl-text-muted)]" />
                       )}
                       <span
-                        className={`font-mono text-xs font-medium text-[var(--vl-text)] ${
+                        className={`font-mono text-vl-body font-medium text-[var(--vl-text)] ${
                           section.isDirectory ? 'truncate' : ''
                         }`}
                       >
                         {section.label}
                       </span>
                       {section.tag && (
-                        <span className="rounded bg-[var(--vl-accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--vl-accent-text)]">
+                        <span className="text-vl-meta text-[var(--vl-text-muted)]">
                           {section.tag}
                         </span>
                       )}
                     </div>
-                    <span className="shrink-0 font-mono text-[10px] text-[var(--vl-text-dim)]">
-                      {section.items.length}
-                    </span>
+                    {!expanded && (
+                      <span className="shrink-0 font-mono text-vl-meta tabular-nums text-[var(--vl-text-muted)]">
+                        {section.items.length}
+                      </span>
+                    )}
                   </button>
 
                   {expanded && (
-                    <div className="mt-0.5 space-y-0.5 pl-2">
-                      {section.items.map(({ file, dateGroup, showDir }) =>
-                        renderFileItem(file, dateGroup, showDir)
-                      )}
+                    <div className="mt-0.5 space-y-0.5 pl-1">
+                      {section.items.map(({ file, dateGroup, showDir }) => {
+                        const active = selectedFile?.relativePath === file.relativePath
+                        return (
+                          <button
+                            key={file.relativePath}
+                            type="button"
+                            onClick={() => onSelectFile(file, dateGroup)}
+                            title={file.relativePath}
+                            className={`relative flex w-full items-center justify-between gap-1.5 rounded-md py-1.5 pr-2 pl-2.5 text-left transition ${
+                              active
+                                ? 'bg-[var(--vl-surface-2)] font-medium text-[var(--vl-text)] shadow-[inset_0_1px_0_var(--vl-rim)] before:absolute before:top-1.5 before:bottom-1.5 before:left-0 before:w-[2px] before:rounded-full before:bg-[var(--vl-accent)]'
+                                : 'text-[var(--vl-text-secondary)] hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]'
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              {showDir && file.directory && (
+                                <span className="shrink-0 font-sans text-vl-meta text-[var(--vl-text-muted)]">
+                                  {file.directory}
+                                </span>
+                              )}
+                              <span className="truncate font-mono text-vl-body">{file.name}</span>
+                            </div>
+                            <span className="shrink-0 font-sans text-vl-meta tabular-nums text-[var(--vl-text-muted)]">
+                              {formatBytes(file.size)}
+                            </span>
+                          </button>
+                        )
+                      })}
                     </div>
                   )}
                 </div>

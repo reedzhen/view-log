@@ -47,6 +47,7 @@ import {
   finalizeChunkResponse,
   flushTailPendingLines,
   GLOBAL_SEARCH_GZIP_DECOMPRESS_LIMIT_BYTES,
+  INITIAL_OPEN_EXACT_LINE_MAX_OFFSET,
   matchesSearchEntryFilters,
   resolveSearchTerms,
   runAnalyzeFile,
@@ -82,8 +83,60 @@ const GLOBAL_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 
 interface RemoteCapabilities {
   hasRg: boolean
+  hasAwk: boolean
   hasTimeout: boolean
   lowPrioPrefix: string
+}
+
+// POSIX/mawk-safe new-entry header detector used to stop trailing stack capture before unrelated entries
+const AWK_NEW_ENTRY_HEADER_RE =
+  '^(\\[?[0-9][0-9][0-9][0-9][-\\/][0-9][0-9][-\\/][0-9][0-9][T ]|\\[[0-9][0-9]:[0-9][0-9]:[0-9][0-9][ \\t]|(time|ts|level|lvl)=|#[0-9]+[ \\t]+[0-9][0-9][0-9][0-9][-\\/]|[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+[ \\t])'
+
+// POSIX/mawk-safe fast-skip for explicit INFO/DEBU/TRACE headers when searching only ERRO/WARN
+const AWK_EXPLICIT_INFO_DEBU_RE =
+  '^(\\[?[0-9][0-9][0-9][0-9][-\\/][0-9][0-9][-\\/][0-9][0-9][T ][0-9][0-9]:[0-9][0-9]:[0-9][0-9][^ \\t\\r]*[ \\t]+\\[?(info|inf|debug|debu|dbg|trace)\\]?([ \\t\\r:-]|$)|[ \\t]*\\{[^{]*"(level|lvl|severity|@l)"[ \\t]*:[ \\t]*"(info|inf|debug|debu|dbg|trace)")'
+
+// Exported for unit tests asserting strict POSIX/mawk regex compatibility
+export function buildAwkLevelRegex(levels: LogLevel[]): string {
+  return buildLevelPattern(levels)
+    .toLowerCase()
+    .replace(/\[:space:\]/g, ' \\t\\r')
+    .replace(/\[0-9\]\{2\}/g, '[0-9][0-9]')
+    .replace(/\//g, '\\/')
+}
+
+function buildAwkLevelScanStage(
+  caps: RemoteCapabilities,
+  levels: LogLevel[],
+  opts: { maxHits?: number; includeStack: boolean; inputFileRef?: string }
+): string {
+  const awkRe = buildAwkLevelRegex(levels)
+  const skipInfoDebu = !levels.includes('INFO') && !levels.includes('DEBU')
+  const hasCap = Boolean(opts.maxHits && opts.maxHits > 0)
+  const capArg = hasCap ? `-v cap=${opts.maxHits} ` : ''
+  const capGuard = hasCap
+    ? `if (hits >= cap) { if (!k || $0 ~ /${AWK_NEW_ENTRY_HEADER_RE}/ || sc >= 40) exit; print NR "-" $0; sc++; next } `
+    : ''
+  const hitIncr = hasCap ? ' hits++;' : ''
+  const jsonlExit = hasCap ? ' hits++; if (hits >= cap) exit;' : ''
+  const skipClause = skipInfoDebu
+    ? `if (tolower(h) ~ /${AWK_EXPLICIT_INFO_DEBU_RE}/) { k = 0; next } `
+    : ''
+  const jsonlSkipClause = skipInfoDebu
+    ? `if (tolower(substr($0, 1, 256)) ~ /${AWK_EXPLICIT_INFO_DEBU_RE}/) next; `
+    : ''
+  // Scan only the 256-byte header prefix for standard timestamped logs (20x faster on huge JSON payloads),
+  // while falling back to full-line scan for indented/compact JSON, logfmt, and CLF/Nginx access logs > 256B.
+  const prog = opts.includeStack
+    ? `{ ${capGuard}h = substr($0, 1, 256); ${skipClause}p = (length($0) > 256 && (h ~ /^[ \\t]*(\\{|[A-Za-z_@][A-Za-z0-9_.:@-]*=)/ || h ~ /\\/[0-9][0-9][0-9][0-9]:[0-9][0-9]:[0-9][0-9]/)) ? tolower($0) : tolower(h); if (p ~ /${awkRe}/) { print NR ":" $0;${hitIncr} k = 1; sc = 0; next } if (k) { if ($0 ~ /${AWK_NEW_ENTRY_HEADER_RE}/ || sc >= 40) { k = 0 } else { print NR "-" $0; sc++ } } }`
+    : `{ ${jsonlSkipClause}if (tolower($0) ~ /${awkRe}/) { print NR ":" $0;${jsonlExit} } }`
+  const filePart = opts.inputFileRef ? ` ${opts.inputFileRef}` : ''
+  return `LC_ALL=C ${caps.lowPrioPrefix}awk ${capArg}${shellQuote(prog)}${filePart}`
+}
+
+function buildAwkStackTrimPipe(caps: RemoteCapabilities): string {
+  const prog = `/^[0-9]+:/ { print; k = 1; next } /^--$/ { k = 0; next } k { if ($0 ~ /^[0-9]+-${AWK_NEW_ENTRY_HEADER_RE.slice(1)}/) { k = 0; next } print }`
+  return ` | LC_ALL=C ${caps.lowPrioPrefix}awk ${shellQuote(prog)}`
 }
 
 function isAsciiPattern(text: string): boolean {
@@ -155,17 +208,19 @@ function buildRemoteChunkEmitLines(opts: {
   metaPrefix: string
   lowPrioPrefix: string
   lineCountMode: 'always' | 'skip' | 'bounded'
+  maxLineCountOffset?: number
   extraFormat?: string
   extraArgs?: string
 }): string[] {
   const fmtSuffix = opts.extraFormat ?? ''
   const argSuffix = opts.extraArgs ? ` ${opts.extraArgs}` : ''
+  const maxOffset = opts.maxLineCountOffset ?? EXACT_LINE_COUNT_MAX_OFFSET
   const linesBeforeStmt =
     opts.lineCountMode === 'skip'
       ? [`  LINES_BEFORE=-1`]
       : opts.lineCountMode === 'bounded'
         ? [
-            `  if [ "$START" -le ${EXACT_LINE_COUNT_MAX_OFFSET} ]; then`,
+            `  if [ "$START" -le ${maxOffset} ]; then`,
             `    LINES_BEFORE=$(LC_ALL=C ${opts.lowPrioPrefix}head -c "$START" "$F" | LC_ALL=C wc -l | tr -d ' \\t\\n')`,
             `  else`,
             `    LINES_BEFORE=-1`,
@@ -307,10 +362,11 @@ export class SSHLogSource implements LogSource {
         'NICE=$(nice -n 19 true >/dev/null 2>&1 && echo 1 || echo 0)',
         'IONICE=$(ionice -c 2 -n 7 true >/dev/null 2>&1 && echo 1 || echo 0)',
         'TIMEOUT=$(timeout 1 true >/dev/null 2>&1 && echo 1 || echo 0)',
-        `printf '%s %s %s %s\\n' "$RG" "$NICE" "$IONICE" "$TIMEOUT"`
+        'AWK=$(command -v awk >/dev/null 2>&1 && echo 1 || echo 0)',
+        `printf '%s %s %s %s %s\\n' "$RG" "$NICE" "$IONICE" "$TIMEOUT" "$AWK"`
       ].join('\n')
       const res = await this.conn.exec(cmd, 5000)
-      const [rgFlag, niceFlag, ioniceFlag, timeoutFlag] = res.stdout.trim().split(/\s+/)
+      const [rgFlag, niceFlag, ioniceFlag, timeoutFlag, awkFlag] = res.stdout.trim().split(/\s+/)
       const lowPrioPrefix =
         ioniceFlag === '1' && niceFlag === '1'
           ? 'ionice -c 2 -n 7 nice -n 19 '
@@ -319,11 +375,12 @@ export class SSHLogSource implements LogSource {
             : ''
       this.capsCache = {
         hasRg: rgFlag === '1',
+        hasAwk: awkFlag === '1',
         hasTimeout: timeoutFlag === '1',
         lowPrioPrefix
       }
     } catch {
-      this.capsCache = { hasRg: false, hasTimeout: false, lowPrioPrefix: '' }
+      this.capsCache = { hasRg: false, hasAwk: false, hasTimeout: false, lowPrioPrefix: '' }
     }
     return this.capsCache
   }
@@ -486,7 +543,8 @@ export class SSHLogSource implements LogSource {
       ...buildRemoteChunkEmitLines({
         metaPrefix: META_PREFIX,
         lowPrioPrefix: caps.lowPrioPrefix,
-        lineCountMode: skipLineCount ? 'skip' : 'always'
+        lineCountMode: skipLineCount ? 'skip' : fromEndFlag === 1 ? 'bounded' : 'always',
+        maxLineCountOffset: INITIAL_OPEN_EXACT_LINE_MAX_OFFSET
       })
     ].join('\n')
 
@@ -710,8 +768,8 @@ export class SSHLogSource implements LogSource {
     // Append `${endLine}q` so `sed` exits immediately after the target slice instead of scanning to EOF
     const sedExpr = `'${startLine},${endLine}p;${endLine}q'`
     const bodyCmd = remotePath.toLowerCase().endsWith('.gz')
-      ? `${caps.lowPrioPrefix}gzip -dc "$F" | sed -n ${sedExpr}`
-      : `${caps.lowPrioPrefix}sed -n ${sedExpr} "$F"`
+      ? `LC_ALL=C ${caps.lowPrioPrefix}gzip -dc "$F" | LC_ALL=C sed -n ${sedExpr}`
+      : `LC_ALL=C ${caps.lowPrioPrefix}sed -n ${sedExpr} "$F"`
 
     const res = await this.conn.exec(`${fileGuard}\n${bodyCmd}`, 15000, undefined, { slot: 'context' })
     assertRemoteFileExecOk(res, remotePath)
@@ -743,10 +801,9 @@ export class SSHLogSource implements LogSource {
     const { baseDir, remotePath } = this.resolveRemoteTarget(req.file)
     const fileGuard = buildRemoteFileGuard(shellQuote(baseDir), shellQuote(remotePath))
     const maxMatches = clampInt(req.maxMatches, DEFAULT_MAX_MATCHES, 1, 1000)
-    const { query, extraTerms } = resolveSearchTerms(req)
+    const { query, extraTerms, excludeTerms } = resolveSearchTerms(req)
     const hasExtraTerms = extraTerms.length > 0
     const levels = req.levels ?? []
-    const excludeTerms = (req.excludeTerms ?? []).map((t) => t.trim()).filter(Boolean)
     const hasExcludeTerms = excludeTerms.length > 0
     const isTailSample = req.sampleFrom === 'tail'
     const isGlobal = slot === GLOBAL_SLOT
@@ -855,7 +912,6 @@ export class SSHLogSource implements LogSource {
       isCombinedLevelSearch && !(isErrorFile && levels.includes('ERRO'))
         ? buildLevelPattern(levels)
         : ''
-    const excludeExprArgs = excludeTerms.map((term) => `-e ${shellQuote(term)}`).join(' ')
     let jsonlPipe = ''
     if (!isTailSample && (hasExtraTerms || hasExcludeTerms || levelPipePattern)) {
       const hasAfterExtra = hasExcludeTerms || Boolean(levelPipePattern)
@@ -877,10 +933,39 @@ export class SSHLogSource implements LogSource {
         jsonlPipe += ` | ${buildRemoteGrepStage(caps, useRg, { extraFlags: stageFlags, exprArgs: `-e ${shellQuote(pipePattern)}`, useCLocale: termCLocale })}`
       }
       if (hasExcludeTerms) {
-        const exFlags = ['-F', '-v']
-        if (!req.caseSensitive) exFlags.push('-i')
-        if (!levelPipePattern) exFlags.push('-m', String(maxMatches + 1))
-        jsonlPipe += ` | ${buildRemoteGrepStage(caps, useRg, { extraFlags: exFlags, exprArgs: excludeExprArgs })}`
+        const anchoredExcludes: string[] = []
+        const literalExcludes: string[] = []
+        for (const term of excludeTerms) {
+          if (/^\d+$|^\d*:/.test(term)) anchoredExcludes.push(term)
+          else literalExcludes.push(term)
+        }
+        if (literalExcludes.length > 0) {
+          const isLastExclude = anchoredExcludes.length === 0 && !levelPipePattern
+          const literalCaseSensitive =
+            Boolean(req.caseSensitive) || literalExcludes.every((t) => !hasCaseFoldableChars(t))
+          const exFlags = ['-F', '-v']
+          if (!literalCaseSensitive) exFlags.push('-i')
+          if (isLastExclude) exFlags.push('-m', String(maxMatches + 1))
+          const exCLocale =
+            !useRg &&
+            (literalCaseSensitive || literalExcludes.every((t) => isAsciiPattern(t)))
+          const exprArgs = literalExcludes.map((t) => `-e ${shellQuote(t)}`).join(' ')
+          jsonlPipe += ` | ${buildRemoteGrepStage(caps, useRg, { extraFlags: exFlags, exprArgs, useCLocale: exCLocale })}`
+        }
+        if (anchoredExcludes.length > 0) {
+          const isLastExclude = !levelPipePattern
+          const anchoredPatterns = anchoredExcludes.map(
+            (term) => `^[0-9]+:.*${term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`
+          )
+          const anchoredCaseSensitive =
+            Boolean(req.caseSensitive) || anchoredExcludes.every((t) => !hasCaseFoldableChars(t))
+          const exFlags = useRg ? ['-v'] : ['-E', '-v']
+          if (!anchoredCaseSensitive) exFlags.push('-i')
+          if (isLastExclude) exFlags.push('-m', String(maxMatches + 1))
+          const exCLocale = !useRg && anchoredExcludes.every((t) => isAsciiPattern(t))
+          const exprArgs = anchoredPatterns.map((p) => `-e ${shellQuote(p)}`).join(' ')
+          jsonlPipe += ` | ${buildRemoteGrepStage(caps, useRg, { extraFlags: exFlags, exprArgs, useCLocale: exCLocale })}`
+        }
       }
       if (levelPipePattern) {
         const lvlFlags = useRg ? ['-i', '-m', String(maxMatches + 1)] : ['-E', '-i', '-m', String(maxMatches + 1)]
@@ -888,30 +973,50 @@ export class SSHLogSource implements LogSource {
       }
     }
 
+    // Fast remote level-only scan:
+    // - Without rg, LC_ALL=C awk scans only the 256-byte header prefix and stops stack capture
+    //   at the next timestamped entry (20x faster CPU + avoids transferring trailing INFO payloads).
+    // - With rg, keep SIMD rg speed and pipe through awk stack trimmer to drop trailing INFO lines.
+    const useAwkFastLevelScan = isLevelOnly && !isErrorFile && caps.hasAwk && !useRg
+    const levelTrimPipe =
+      isLevelOnly && !isErrorFile && caps.hasAwk && useRg ? buildAwkStackTrimPipe(caps) : ''
+
     let cmd: string
     if (isGzip) {
-      const gzipBody = isTailSample
-        ? `LC_ALL=C ${caps.lowPrioPrefix}gzip -dc ${fileRef} | head -c ${Math.min(gzipLimitBytes, REMOTE_GZIP_TAIL_LIMIT_BYTES)} | ${runPrefix}grep ${flagsStr}${contextPart} -e ${quotedPattern} | tail -n 25000`
-        : `LC_ALL=C ${caps.lowPrioPrefix}gzip -dc ${fileRef} | head -c ${gzipLimitBytes} | ${runPrefix}grep ${flagsStr}${contextPart} -e ${quotedPattern}`
+      const gzipBody = useAwkFastLevelScan
+        ? isTailSample
+          ? `LC_ALL=C ${caps.lowPrioPrefix}gzip -dc ${fileRef} | head -c ${Math.min(gzipLimitBytes, REMOTE_GZIP_TAIL_LIMIT_BYTES)} | ${buildAwkLevelScanStage(caps, levels, { includeStack: true })} | tail -n 25000`
+          : `LC_ALL=C ${caps.lowPrioPrefix}gzip -dc ${fileRef} | head -c ${gzipLimitBytes} | ${buildAwkLevelScanStage(caps, levels, { maxHits: remoteMatchCap, includeStack: true })}`
+        : isTailSample
+          ? `LC_ALL=C ${caps.lowPrioPrefix}gzip -dc ${fileRef} | head -c ${Math.min(gzipLimitBytes, REMOTE_GZIP_TAIL_LIMIT_BYTES)} | ${runPrefix}grep ${flagsStr}${contextPart} -e ${quotedPattern} | tail -n 25000`
+          : `LC_ALL=C ${caps.lowPrioPrefix}gzip -dc ${fileRef} | head -c ${gzipLimitBytes} | ${runPrefix}grep ${flagsStr}${contextPart} -e ${quotedPattern}`
       cmd = `${fileGuard}\n${wrapTimeout(gzipBody)}`
     } else {
       const bin = useRg ? 'rg' : 'grep'
       if (isTailSample) {
         const jsonlTailCmd = wrapTimeout(
-          `${caps.lowPrioPrefix}tail -c ${TAIL_SAMPLE_WINDOW_BYTES} ${fileRef} | ${runPrefix}${bin} ${flagsStr} -e ${quotedPattern} | tail -n 12000`
+          useAwkFastLevelScan
+            ? `${caps.lowPrioPrefix}tail -c ${TAIL_SAMPLE_WINDOW_BYTES} ${fileRef} | ${buildAwkLevelScanStage(caps, levels, { includeStack: false })} | tail -n 12000`
+            : `${caps.lowPrioPrefix}tail -c ${TAIL_SAMPLE_WINDOW_BYTES} ${fileRef} | ${runPrefix}${bin} ${flagsStr} -e ${quotedPattern} | tail -n 12000`
         )
         const normalTailCmd = wrapTimeout(
-          `${caps.lowPrioPrefix}tail -c ${TAIL_SAMPLE_WINDOW_BYTES} ${fileRef} | ${runPrefix}${bin} ${flagsStr}${contextPart} -e ${quotedPattern} | tail -n 25000`
+          useAwkFastLevelScan
+            ? `${caps.lowPrioPrefix}tail -c ${TAIL_SAMPLE_WINDOW_BYTES} ${fileRef} | ${buildAwkLevelScanStage(caps, levels, { includeStack: true })} | tail -n 25000`
+            : `${caps.lowPrioPrefix}tail -c ${TAIL_SAMPLE_WINDOW_BYTES} ${fileRef} | ${runPrefix}${bin} ${flagsStr}${contextPart} -e ${quotedPattern}${levelTrimPipe} | tail -n 25000`
         )
         const metaLines = skipTailLineCount
           ? []
           : [
-              // Bounded 8 MB tail window protects low-RAM servers on multi-GB logs,
-              // while LINES_BEFORE keeps parsed line numbers exact relative to file start.
+              // Bounded 8 MB tail window protects low-RAM servers on multi-GB logs;
+              // skip prefix wc -l beyond 32 MB so multi-GB issue analysis never scans the whole file.
               `SIZE=$(wc -c < "$F" | tr -d ' \\t\\n')`,
               `if [ "$SIZE" -gt ${TAIL_SAMPLE_WINDOW_BYTES} ]; then`,
               `  SKIP=$((SIZE - ${TAIL_SAMPLE_WINDOW_BYTES}))`,
-              `  LINES_BEFORE=$(LC_ALL=C ${caps.lowPrioPrefix}head -c "$SKIP" "$F" | LC_ALL=C wc -l | tr -d ' \\t\\n')`,
+              `  if [ "$SKIP" -le ${EXACT_LINE_COUNT_MAX_OFFSET} ]; then`,
+              `    LINES_BEFORE=$(LC_ALL=C ${caps.lowPrioPrefix}head -c "$SKIP" "$F" | LC_ALL=C wc -l | tr -d ' \\t\\n')`,
+              `  else`,
+              `    LINES_BEFORE=0`,
+              `  fi`,
               `else`,
               `  LINES_BEFORE=0`,
               `fi`,
@@ -923,10 +1028,22 @@ export class SSHLogSource implements LogSource {
         const jsonlSearchCmd = wrapTimeout(
           jsonlPipe
             ? `${runPrefix}${bin} ${uncappedFlagsStr} -e ${quotedPattern} -- ${fileRef}${jsonlPipe}`
-            : `${runPrefix}${bin} ${flagsStr} -e ${quotedPattern} -- ${fileRef}`
+            : useAwkFastLevelScan
+              ? buildAwkLevelScanStage(caps, levels, {
+                  maxHits: remoteMatchCap,
+                  includeStack: false,
+                  inputFileRef: fileRef
+                })
+              : `${runPrefix}${bin} ${flagsStr} -e ${quotedPattern} -- ${fileRef}`
         )
         const normalSearchCmd = wrapTimeout(
-          `${runPrefix}${bin} ${flagsStr}${contextPart} -e ${quotedPattern} -- ${fileRef}`
+          useAwkFastLevelScan
+            ? buildAwkLevelScanStage(caps, levels, {
+                maxHits: remoteMatchCap,
+                includeStack: true,
+                inputFileRef: fileRef
+              })
+            : `${runPrefix}${bin} ${flagsStr}${contextPart} -e ${quotedPattern} -- ${fileRef}${levelTrimPipe}`
         )
         cmd = `${fileGuard}\n${wrapJsonlShellBranch(jsonlSearchCmd, normalSearchCmd)}`
       }
@@ -955,17 +1072,18 @@ export class SSHLogSource implements LogSource {
       }
     }
     if (!rawOutput.trim() && res.stderr.trim() && !/broken pipe|write error/i.test(res.stderr)) {
-      throw new Error(
-        pickLocaleText(
-          `远端搜索失败：${res.stderr.trim()}`,
-          `Remote search failed: ${res.stderr.trim()}`
-        )
+      const errMsg = pickLocaleText(
+        `远端搜索失败：${res.stderr.trim()}`,
+        `Remote search failed: ${res.stderr.trim()}`
       )
+      // Piped commands (e.g. rg | awk) exit 0 from the tail process even when the file vanished mid-scan
+      throw res.stderr.includes(remotePath) ? new LogFileAccessError(errMsg) : new Error(errMsg)
     }
 
     const rawEntries = parseGrepContextOutput(rawOutput, req.file, tailLineOffset)
+    const trackRemoteCapTruncation = (needsPostFilter || isLevelOnly) && !isTailSample
     let rawMatchedLineCount = 0
-    if (needsPostFilter && !isTailSample) {
+    if (trackRemoteCapTruncation) {
       for (const e of rawEntries) {
         rawMatchedLineCount += e.matchedLines?.length ?? 0
       }
@@ -987,7 +1105,7 @@ export class SSHLogSource implements LogSource {
     const truncated =
       entries.length > maxMatches ||
       budgetCapped ||
-      (needsPostFilter && !isTailSample && rawMatchedLineCount >= remoteMatchCap)
+      (trackRemoteCapTruncation && rawMatchedLineCount >= remoteMatchCap)
     if (entries.length > maxMatches) {
       entries = isTailSample ? entries.slice(entries.length - maxMatches) : entries.slice(0, maxMatches)
     }

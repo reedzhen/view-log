@@ -6,7 +6,7 @@ import os from 'os'
 import path from 'path'
 import { Server as SSHServer, utils as sshUtils } from 'ssh2'
 import { afterEach, describe, expect, it } from 'vitest'
-import { SSHLogSource } from '../src/main/logsource/sshSource'
+import { buildAwkLevelRegex, SSHLogSource } from '../src/main/logsource/sshSource'
 import { ProfileStore } from '../src/main/profileStore'
 import { SessionManager } from '../src/main/sessionManager'
 import { HostKeyMismatchError, KnownHostsStore } from '../src/main/ssh/knownHosts'
@@ -710,7 +710,7 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
     // Regular reads must be rejected rather than silently reconnecting
     await expect(
       manager.readChunk({ file: '2026-11-27.log', fromEnd: true })
-    ).rejects.toThrow(/重新连接|Reconnect/)
+    ).rejects.toThrow(/重连|重新连接|Reconnect/)
 
     // Explicit reconnect() restores connectivity and allows reading again
     const reconnected = await manager.reconnect()
@@ -843,21 +843,50 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
     // Remote sampleFrom='tail' on a > 8 MB file must preserve exact file line numbers relative to line 1
     const padLine = `2026-11-27 09:00:00.000 [INFO] ${'x'.repeat(900)}\n`
     const prefixCount = 9200 // ~8.6 MB > 8 MB tail window
-    const tailErrLine = '2026-11-27 23:59:59.000 [ERRO] late-ssh-tail-sentinel\n'
+    const tailBlock = [
+      '2026-11-27 23:59:50.000 [WARN] single-line-mqtt-timeout cmd=setWifi',
+      '2026-11-27 23:59:51.000 [INFO] trailing-info-must-be-trimmed payload={"k":"v"}',
+      '2026-11-27 23:59:55.000 [ERRO] stack-preserved-error',
+      'Stack:',
+      '1. stack-preserved-error',
+      '   /workspace/myapp/internal/handler/demo.go:42',
+      '2026-11-27 23:59:56.000 [INFO] info-after-stack-must-be-trimmed',
+      '2026-11-27 23:59:58.000 [ERROR] php-stack-error',
+      '#0 /var/www/app/OrderService.php(88): charge()',
+      '2026-11-27 23:59:59.000 [ERRO] late-ssh-tail-sentinel'
+    ].join('\n') + '\n'
     const bigPath = path.join(logDir, 'big-2026-11-27.log')
-    fs.writeFileSync(bigPath, padLine.repeat(prefixCount) + tailErrLine, 'utf8')
+    fs.writeFileSync(bigPath, padLine.repeat(prefixCount) + tailBlock, 'utf8')
 
     const tailSampleRes = await source.search({
       file: 'big-2026-11-27.log',
       query: '',
-      levels: ['ERRO'],
+      levels: ['ERRO', 'WARN'],
       sampleFrom: 'tail',
       maxMatches: 100
     })
     expect(tailSampleRes.truncated).toBe(true)
-    expect(tailSampleRes.entries).toHaveLength(1)
-    expect(tailSampleRes.entries[0].startLine).toBe(prefixCount + 1)
-    expect(tailSampleRes.entries[0].message).toContain('late-ssh-tail-sentinel')
+    expect(tailSampleRes.entries).toHaveLength(4)
+    expect(tailSampleRes.entries[0].level).toBe('WARN')
+    expect(tailSampleRes.entries[0].stackLines ?? []).toHaveLength(0)
+    expect(tailSampleRes.entries[1].message).toContain('stack-preserved-error')
+    expect(tailSampleRes.entries[1].stackLines?.some((l) => l.includes('demo.go:42'))).toBe(true)
+    expect(tailSampleRes.entries[2].message).toContain('php-stack-error')
+    expect(tailSampleRes.entries[2].stackLines?.some((l) => l.includes('OrderService.php(88)'))).toBe(true)
+    expect(tailSampleRes.entries[3].startLine).toBe(prefixCount + 10)
+    expect(tailSampleRes.entries[3].message).toContain('late-ssh-tail-sentinel')
+
+    // Head-mode analyzeFile on the same 8.6 MB file must also find all 4 entries accurately with stacks intact
+    const headAnalyzeRes = await source.analyzeFile({
+      file: 'big-2026-11-27.log',
+      sampleFrom: 'head',
+      maxEntries: 100
+    })
+    expect(headAnalyzeRes.truncated).toBe(false)
+    expect(headAnalyzeRes.errorCount).toBe(3)
+    expect(headAnalyzeRes.warnCount).toBe(1)
+    expect(headAnalyzeRes.clusters.some((c) => c.codeLocation === 'internal/handler/demo.go:42')).toBe(true)
+    expect(headAnalyzeRes.clusters.some((c) => c.codeLocation === 'app/OrderService.php:88')).toBe(true)
 
     // 4. Rotated .gz without `.log.` (included), .tar.gz (excluded), plus remote Nginx Access Log & logfmt level/analyze
     fs.writeFileSync(
@@ -1603,5 +1632,296 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
     } finally {
       badSource.close()
     }
+  })
+
+  it('keeps remote awk level scanning mawk-safe, preserves cap-boundary stacks, covers >256B formats, and wires rg/awk dual branches', async () => {
+    // 1. Strict mawk regex compatibility: zero POSIX `[:...:]` classes and zero `{n}` interval quantifiers
+    const fullAwkRe = buildAwkLevelRegex(['ERRO', 'WARN', 'INFO', 'DEBU', 'HTTP'])
+    expect(fullAwkRe).not.toMatch(/\[:[a-z]+:\]/)
+    expect(fullAwkRe).not.toMatch(/\{\d+(?:,\d*)?\}/)
+
+    // 2. Stubbed SSH capability branches: (hasRg=0, hasAwk=1) vs (hasRg=1, hasAwk=1)
+    const runStubBranch = async (capsLine: string, file: string): Promise<string> => {
+      let captured = ''
+      const stubConn = {
+        cancelSlot: () => {},
+        exec: async (cmd: string) => {
+          if (cmd.includes('command -v rg')) {
+            return { stdout: `${capsLine}\n`, stderr: '', exitCode: 0 }
+          }
+          captured = cmd
+          return { stdout: '', stderr: '', exitCode: 0 }
+        }
+      } as unknown as SSHConnection
+      const src = new SSHLogSource(stubConn, '/var/log')
+      await src.search({ file, query: '', levels: ['ERRO', 'WARN'], maxMatches: 50 })
+      return captured
+    }
+
+    const awkPlainCmd = await runStubBranch('0 0 0 0 1', 'app-2026-12-28.log')
+    expect(awkPlainCmd).toContain('LC_ALL=C awk -v cap=51')
+    expect(awkPlainCmd).not.toContain('[:space:]')
+    expect(awkPlainCmd).not.toMatch(/\{\d+(?:,\d*)?\}/)
+
+    const awkGzCmd = await runStubBranch('1 0 0 0 1', 'app-2026-12-28.log.gz')
+    expect(awkGzCmd).toContain('gzip -dc')
+    expect(awkGzCmd).toContain('LC_ALL=C awk -v cap=51')
+
+    const rgTrimCmd = await runStubBranch('1 0 0 0 1', 'app-2026-12-28.log')
+    expect(rgTrimCmd).toContain('rg --no-heading')
+    expect(rgTrimCmd).toContain('| LC_ALL=C awk ')
+
+    // 3. Real SSH execution: bare levels, >256B access/logfmt/indented-JSON, cap-boundary stack preservation, and .gz scan
+    const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-ssh-awk-edge-'))
+    const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viewlog-ssh-awk-store-'))
+    cleanups.push(() => fs.rmSync(logDir, { recursive: true, force: true }))
+    cleanups.push(() => fs.rmSync(storeDir, { recursive: true, force: true }))
+
+    const longUrl = `/api/orders/export?${'filter=alpha_beta_gamma&'.repeat(12)}end=1`
+    expect(longUrl.length).toBeGreaterThan(260)
+    const longMsg = 'x'.repeat(280)
+
+    const mixedFormatLines = [
+      '2026-12-28 10:00:00.100 ERROR Spring Boot bare error hit',
+      '[2026-12-28 10:00:01] production.ERROR: Laravel bare error hit',
+      '2026-12-28 10:00:02 SEVERE Tomcat severe bare hit',
+      '2026-12-28 10:00:03 WARN Python bare warning hit',
+      `198.51.100.12 - - [28/Dec/2026:10:01:00 +0800] "GET ${longUrl} HTTP/1.1" 502 157 "-" "curl/8.4"`,
+      `time=2026-12-28T10:01:05Z msg="${longMsg}" level=error service=worker`,
+      `  {"time":"2026-12-28T10:01:10Z","msg":"${longMsg}","level":"ERROR"}`,
+      '2026-12-28 10:01:15 INFO normal ignored line'
+    ].join('\n') + '\n'
+    fs.writeFileSync(path.join(logDir, 'formats-2026-12-28.log'), mixedFormatLines, 'utf8')
+
+    const capStackLines = [
+      // Triggers awkRe (`error:`) as hit #1 while filtered out later as INFO, forcing hit #3 to land exactly on cap=3
+      '2026-12-28 10:10:00 [INFO] error: benign-info-noise',
+      '2026-12-28 10:10:01 [ERRO] second-hit real-failure',
+      'Stack:',
+      '   /workspace/app/internal/order/pay.go:42',
+      '2026-12-28 10:10:02 [ERRO] third-hit boundary-failure',
+      'Stack:',
+      '   /workspace/app/internal/order/refund.go:88',
+      '2026-12-28 10:10:03 [INFO] trailing info line'
+    ].join('\n') + '\n'
+    fs.writeFileSync(path.join(logDir, 'capstack-2026-12-28.log'), capStackLines, 'utf8')
+
+    const zlib = await import('zlib')
+    fs.writeFileSync(
+      path.join(logDir, 'gzawk-2026-12-28.log.gz'),
+      zlib.gzipSync(
+        Buffer.from(
+          [
+            '2026-12-28 11:00:00 INFO quiet',
+            '2026-12-28 11:00:01 ERROR gz-bare-error',
+            'Stack:',
+            '   /workspace/app/internal/gz/job.go:19',
+            '2026-12-28 11:00:02 INFO after-gz-error'
+          ].join('\n') + '\n',
+          'utf8'
+        )
+      )
+    )
+
+    const srv = await startEmbeddedSSHServer({
+      username: 'ops',
+      password: 'pw',
+      authMode: 'password'
+    })
+    cleanups.push(() => srv.close())
+
+    const knownHosts = new KnownHostsStore(path.join(storeDir, 'known_hosts.json'))
+    const conn = new SSHConnection(
+      { host: '127.0.0.1', port: srv.port, username: 'ops', password: 'pw' },
+      knownHosts
+    )
+    const source = new SSHLogSource(conn, logDir)
+    cleanups.push(() => source.close())
+
+    // All 7 bare-level + >256B lines must match cleanly
+    const fmtRes = await source.search({
+      file: 'formats-2026-12-28.log',
+      query: '',
+      levels: ['ERRO', 'WARN'],
+      maxMatches: 50
+    })
+    expect(fmtRes.entries).toHaveLength(7)
+    expect(fmtRes.entries.some((e) => e.message.includes('Spring Boot bare error hit'))).toBe(true)
+    expect(fmtRes.entries.some((e) => e.message.includes('Laravel bare error hit'))).toBe(true)
+    expect(fmtRes.entries.some((e) => e.message.includes('Tomcat severe bare hit'))).toBe(true)
+    expect(fmtRes.entries.some((e) => e.message.includes('Python bare warning hit'))).toBe(true)
+    expect(fmtRes.entries.some((e) => e.http?.statusCode === 502)).toBe(true)
+    expect(fmtRes.entries.some((e) => e.ctx === 'worker')).toBe(true)
+    expect(fmtRes.entries.some((e) => e.isJson && e.level === 'ERRO')).toBe(true)
+
+    // Cap-boundary stack preservation: hit #1 is INFO noise, so hit #3 (`refund.go:88`) lands exactly
+    // on cap=3 (maxMatches+1) and must still retain its full stack trace instead of exiting mid-entry.
+    const capRes = await source.search({
+      file: 'capstack-2026-12-28.log',
+      query: '',
+      levels: ['ERRO'],
+      maxMatches: 2
+    })
+    expect(capRes.entries).toHaveLength(2)
+    expect(capRes.entries[0].stackLines?.some((l) => l.includes('pay.go:42'))).toBe(true)
+    expect(capRes.entries[1].message).toContain('third-hit boundary-failure')
+    expect(capRes.entries[1].stackLines?.some((l) => l.includes('refund.go:88'))).toBe(true)
+
+    const excludeCapRes = await source.search({
+      file: 'capstack-2026-12-28.log',
+      query: '',
+      levels: ['ERRO'],
+      excludeTerms: ['real-failure'],
+      maxMatches: 2
+    })
+    expect(excludeCapRes.entries).toHaveLength(1)
+    expect(excludeCapRes.entries[0].message).toContain('third-hit boundary-failure')
+    expect(excludeCapRes.entries[0].stackLines?.some((l) => l.includes('refund.go:88'))).toBe(true)
+
+    // .gz level-only awk scan preserves stack and trims trailing INFO
+    const gzRes = await source.search({
+      file: 'gzawk-2026-12-28.log.gz',
+      query: '',
+      levels: ['ERRO'],
+      maxMatches: 50
+    })
+    expect(gzRes.entries).toHaveLength(1)
+    expect(gzRes.entries[0].message).toContain('gz-bare-error')
+    expect(gzRes.entries[0].stackLines?.some((l) => l.includes('job.go:19'))).toBe(true)
+
+    // 4. CRLF (\r\n) logs under awk level scan: bare ERROR, level=error, and CJK 网络/错误 must all match
+    const crlfRaw = [
+      '2026-12-28 12:00:00 ERROR',
+      'time=2026-12-28T12:00:01Z msg="crlf-logfmt" level=error',
+      '2026-12-28 12:00:02 网络/错误',
+      '2026-12-28 12:00:03 INFO benign-crlf-info'
+    ].join('\r\n') + '\r\n'
+    fs.writeFileSync(path.join(logDir, 'crlf-2026-12-28.log'), crlfRaw, 'utf8')
+    const crlfRes = await source.search({
+      file: 'crlf-2026-12-28.log',
+      query: '',
+      levels: ['ERRO'],
+      maxMatches: 50
+    })
+    expect(crlfRes.entries).toHaveLength(3)
+
+    // 5. INFO lines containing `error:` are pre-skipped by awk without starving real ERRO hits;
+    //    unskippable false positives hitting cap truthfully report `truncated: true`.
+    const noisyInfoLines = [
+      ...Array.from({ length: 8 }, (_, i) => `2026-12-28 12:10:0${i} [INFO] error: noise-${i}`),
+      '2026-12-28 12:10:10 [ERRO] real-err-after-info-noise-1',
+      '2026-12-28 12:10:11 [ERRO] real-err-after-info-noise-2'
+    ].join('\n') + '\n'
+    fs.writeFileSync(path.join(logDir, 'infonoise-2026-12-28.log'), noisyInfoLines, 'utf8')
+    const infoNoiseRes = await source.search({
+      file: 'infonoise-2026-12-28.log',
+      query: '',
+      levels: ['ERRO'],
+      maxMatches: 2
+    })
+    expect(infoNoiseRes.entries).toHaveLength(2)
+    expect(infoNoiseRes.entries[0].message).toContain('real-err-after-info-noise-1')
+
+    const fpCapConn = {
+      cancelSlot: () => {},
+      exec: async (cmd: string) => {
+        if (cmd.includes('command -v rg')) return { stdout: '1 0 0 0 1\n', stderr: '', exitCode: 0 }
+        // Simulate rg hitting cap=3 (maxMatches=2 -> cap=3) with 3 INFO false positives
+        return {
+          stdout: [
+            '1:2026-12-28 12:11:00 [INFO] level=error fp1',
+            '2:2026-12-28 12:11:01 [INFO] level=error fp2',
+            '3:2026-12-28 12:11:02 [INFO] level=error fp3'
+          ].join('\n') + '\n',
+          stderr: '',
+          exitCode: 0
+        }
+      }
+    } as unknown as SSHConnection
+    const fpCapSrc = new SSHLogSource(fpCapConn, '/var/log')
+    const fpCapRes = await fpCapSrc.search({
+      file: 'fp.log',
+      query: '',
+      levels: ['ERRO'],
+      maxMatches: 2
+    })
+    expect(fpCapRes.entries).toHaveLength(0)
+    expect(fpCapRes.truncated).toBe(true)
+
+    // 6. JSONL numeric exclude term (`-500`) must not drop line #500 when `500` is only the line number
+    const jsonlLines: string[] = []
+    for (let i = 1; i <= 502; i++) {
+      if (i === 500) {
+        jsonlLines.push(JSON.stringify({ time: '2026-12-28T12:20:00Z', level: 'error', msg: 'keep-target-entry', status: 404 }))
+      } else if (i === 501) {
+        jsonlLines.push(JSON.stringify({ time: '2026-12-28T12:20:01Z', level: 'error', msg: 'drop-status-500', status: 500 }))
+      } else {
+        jsonlLines.push(JSON.stringify({ time: '2026-12-28T12:20:00Z', level: 'info', msg: `ok-${i}` }))
+      }
+    }
+    fs.writeFileSync(path.join(logDir, 'numex-2026-12-28.log'), `${jsonlLines.join('\n')}\n`, 'utf8')
+    const numExRes = await source.search({
+      file: 'numex-2026-12-28.log',
+      query: '',
+      levels: ['ERRO'],
+      excludeTerms: ['500'],
+      maxMatches: 20
+    })
+    expect(numExRes.entries).toHaveLength(1)
+    expect(numExRes.entries[0].startLine).toBe(500)
+    expect(numExRes.entries[0].message).toContain('keep-target-entry')
+
+    // 7. Piped command returning exit 0 with rotated-file stderr containing remotePath skips cleanly in globalSearch;
+    //    tail sample command guards wc -l at 32 MB and readContext uses LC_ALL=C sed -n.
+    const capturedAuxCmds: string[] = []
+    const pipedErrConn = {
+      cancelSlot: () => {},
+      exec: async (cmd: string) => {
+        capturedAuxCmds.push(cmd)
+        if (cmd.includes('command -v rg')) return { stdout: '1 0 0 0 1\n', stderr: '', exitCode: 0 }
+        if (cmd.includes('__VIEWLOG_SKIP__:')) {
+          return {
+            stdout: '/var/log/vanished-2026-12-28.log\n/var/log/ok-2026-12-28.log\n',
+            stderr: '',
+            exitCode: 0
+          }
+        }
+        if (cmd.includes('vanished-2026-12-28.log')) {
+          return {
+            stdout: '',
+            stderr: 'rg: /var/log/vanished-2026-12-28.log: No such file or directory',
+            exitCode: 0
+          }
+        }
+        if (cmd.includes('sed -n')) {
+          return { stdout: '2026-12-28 12:30:00 [ERRO] ctx-line\n', stderr: '', exitCode: 0 }
+        }
+        return { stdout: '1:2026-12-28 12:30:00 [ERRO] ok-hit\n', stderr: '', exitCode: 0 }
+      }
+    } as unknown as SSHConnection
+    const pipedErrSrc = new SSHLogSource(pipedErrConn, '/var/log')
+    const gsSkipRes = await pipedErrSrc.globalSearch(
+      { searchId: 'gs-piped-vanish', query: '', levels: ['ERRO'], days: 7 },
+      [
+        {
+          date: '2026-12-28',
+          files: [
+            { relativePath: 'vanished-2026-12-28.log', directory: '', name: 'vanished-2026-12-28.log', date: '2026-12-28', category: 'service', size: 100, isGzip: false },
+            { relativePath: 'ok-2026-12-28.log', directory: '', name: 'ok-2026-12-28.log', date: '2026-12-28', category: 'service', size: 100, isGzip: false }
+          ]
+        }
+      ],
+      { shouldAbort: () => false, isUserCancelled: () => false, onProgress: () => {} }
+    )
+    expect(gsSkipRes.skippedFiles).toBe(1)
+    expect(gsSkipRes.totalHits).toBe(1)
+
+    await pipedErrSrc.search({ file: 'ok-2026-12-28.log', query: '', levels: ['ERRO'], sampleFrom: 'tail' })
+    const tailMetaCmd = capturedAuxCmds.find((c) => c.includes('LINES_BEFORE')) ?? ''
+    expect(tailMetaCmd).toContain('if [ "$SKIP" -le 33554432 ]')
+
+    await pipedErrSrc.readContext({ file: 'ok-2026-12-28.log', line: 5, before: 5, after: 5 })
+    const sedCmd = capturedAuxCmds.find((c) => c.includes('sed -n')) ?? ''
+    expect(sedCmd).toContain('LC_ALL=C sed -n')
   })
 })

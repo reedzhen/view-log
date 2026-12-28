@@ -61,8 +61,7 @@ describe('issue analyzer & desensitizer', () => {
       1
     )
     const midnightReport = analyzeLogEntries('app.log', midnightEntries, {
-      truncated: false,
-      durationMs: 1
+      truncated: false
     })
     expect(midnightReport.clusters[0].firstSeen).toBe('23:59:58.100')
     expect(midnightReport.clusters[0].lastSeen).toBe('00:00:02.500')
@@ -97,7 +96,6 @@ describe('issue analyzer & desensitizer', () => {
     const entries = parseRawText(raw, 'error-20261126.log', 1)
     const report = analyzeLogEntries('error-20261126.log', entries, {
       truncated: false,
-      durationMs: 5,
       locale: 'zh-CN'
     })
 
@@ -107,13 +105,9 @@ describe('issue analyzer & desensitizer', () => {
     expect(report.clusters[0].codeLocation).toBe('internal/logic/account/auth.go:193')
     expect(report.clusters[1].affectedCtx).toEqual(['NODE2026000001'])
 
-    // Per-hour occurrence slots drive the mini distribution chart on each card
-    expect(report.clusters[0].hourly).toHaveLength(24)
-    expect(report.clusters[0].hourly[8]).toBe(2)
-    expect(report.clusters[1].hourly[9]).toBe(1)
-    expect(report.clusters[1].hourly.reduce((a, b) => a + b, 0)).toBe(1)
-
-    // IPC payload omits precomputed duplicate text blobs
+    // IPC payload omits unused fields and precomputed duplicate text blobs
+    expect('hourly' in report.clusters[0]).toBe(false)
+    expect('durationMs' in report).toBe(false)
     expect('rawText' in report.clusters[0]).toBe(false)
     expect('maskedText' in report.clusters[0]).toBe(false)
     expect('fullRawText' in report).toBe(false)
@@ -200,7 +194,6 @@ describe('issue analyzer & desensitizer', () => {
     const entries = parseRawText([raw1, raw2, raw3, pathParam1, pathParam2].join('\n'), 'error-20261121.log', 1)
     const report = analyzeLogEntries('error-20261121.log', entries, {
       truncated: false,
-      durationMs: 12,
       sampleFrom: 'head',
       locale: 'zh-CN'
     })
@@ -286,7 +279,6 @@ describe('issue analyzer & desensitizer', () => {
     const entries = parseRawText(raw, 'app-20261127.log', 1)
     const report = analyzeLogEntries('app-20261127.log', entries, {
       truncated: false,
-      durationMs: 9,
       sampleFrom: 'head',
       locale: 'zh-CN'
     })
@@ -326,7 +318,6 @@ describe('issue analyzer & desensitizer', () => {
     const entries = parseRawText(raw, 'worker.log', 1)
     const report = analyzeLogEntries('worker.log', entries, {
       truncated: false,
-      durationMs: 2,
       sampleFrom: 'head'
     })
 
@@ -351,7 +342,6 @@ describe('issue analyzer & desensitizer', () => {
     const entries = parseRawText(raw, 'gateway-20261127.log', 1)
     const report = analyzeLogEntries('gateway-20261127.log', entries, {
       truncated: false,
-      durationMs: 4,
       locale: 'zh-CN'
     })
 
@@ -396,7 +386,6 @@ describe('issue analyzer & desensitizer', () => {
     const entries = parseRawText(raw, 'mqtt-20261208.log', 1)
     const report = analyzeLogEntries('mqtt-20261208.log', entries, {
       truncated: false,
-      durationMs: 3,
       locale: 'zh-CN'
     })
 
@@ -479,7 +468,6 @@ describe('issue analyzer & desensitizer', () => {
     const entries = parseRawText(raw, 'mixed-20261208.log', 1)
     const report = analyzeLogEntries('mixed-20261208.log', entries, {
       truncated: false,
-      durationMs: 4,
       locale: 'zh-CN'
     })
 
@@ -524,12 +512,12 @@ describe('issue analyzer & desensitizer', () => {
     const yesterdayReport = analyzeLogEntries(
       'error-20261207.log',
       parseRawText(yesterdayRaw, 'error-20261207.log', 1),
-      { truncated: false, durationMs: 2, locale: 'zh-CN' }
+      { truncated: false, locale: 'zh-CN' }
     )
     const todayReport = analyzeLogEntries(
       'error-20261208.log',
       parseRawText(todayRaw, 'error-20261208.log', 1),
-      { truncated: false, durationMs: 2, locale: 'zh-CN' }
+      { truncated: false, locale: 'zh-CN' }
     )
 
     const diff = computeIssueBaselineDiff(todayReport, yesterdayReport, '2026-12-07')
@@ -544,7 +532,7 @@ describe('issue analyzer & desensitizer', () => {
     const singleYesterday = analyzeLogEntries(
       'store-20261207.log',
       parseRawText('2026-12-07 09:10:00 [ERRO] 同步门店 银泰城店 离线设备配置失败', 'store-20261207.log', 1),
-      { truncated: false, durationMs: 1, locale: 'zh-CN' }
+      { truncated: false, locale: 'zh-CN' }
     )
     const multiToday = analyzeLogEntries(
       'store-20261208.log',
@@ -556,7 +544,7 @@ describe('issue analyzer & desensitizer', () => {
         'store-20261208.log',
         1
       ),
-      { truncated: false, durationMs: 1, locale: 'zh-CN' }
+      { truncated: false, locale: 'zh-CN' }
     )
     const oneVsManyDiff = computeIssueBaselineDiff(multiToday, singleYesterday, '2026-12-07')
     expect(oneVsManyDiff.newClusterIds).toEqual([])
@@ -572,7 +560,7 @@ describe('issue analyzer & desensitizer', () => {
     const singleTodayOther = analyzeLogEntries(
       'store-20261208.log',
       parseRawText('2026-12-08 09:12:00 [ERRO] 同步门店 万达广场店 离线设备配置失败', 'store-20261208.log', 1),
-      { truncated: false, durationMs: 1, locale: 'zh-CN' }
+      { truncated: false, locale: 'zh-CN' }
     )
     const oneVsOneDiff = computeIssueBaselineDiff(singleTodayOther, singleYesterday, '2026-12-07')
     expect(oneVsOneDiff.newClusterIds).toEqual([])
@@ -583,15 +571,82 @@ describe('issue analyzer & desensitizer', () => {
     const mysqlYesterday = analyzeLogEntries(
       'db-20261207.log',
       parseRawText('2026-12-07 09:10:00 [ERRO] connect mysql failed', 'db-20261207.log', 1),
-      { truncated: false, durationMs: 1 }
+      { truncated: false }
     )
     const redisToday = analyzeLogEntries(
       'db-20261208.log',
       parseRawText('2026-12-08 09:10:00 [ERRO] connect redis failed', 'db-20261208.log', 1),
-      { truncated: false, durationMs: 1 }
+      { truncated: false }
     )
     const distinctDiff = computeIssueBaselineDiff(redisToday, mysqlYesterday, '2026-12-07')
     expect(distinctDiff.newClusterIds).toEqual([redisToday.clusters[0].id])
     expect(distinctDiff.resolvedCount).toBe(1)
+  })
+
+  it('merges trailing comma-colon request context (e.g. `, url: /api/...`) into one cluster while preserving distinct causes', () => {
+    const raw = [
+      '2026-12-25 00:51:00 [WARN] auth parse token failed: 令牌解析失败: token has invalid claims: token is expired, url: /api/auth/profile',
+      '2026-12-25 17:12:00 [WARN] auth parse token failed: 令牌解析失败: token has invalid claims: token is expired, url: /api/device/list?page=1&token=secret123',
+      '2026-12-25 05:42:00 [WARN] auth failed: token is empty, url: /api/auth/profile',
+      '2026-12-25 05:43:00 [WARN] auth failed: token is empty, url: /api/report/device-online/list',
+      '2026-12-25 05:44:00 [WARN] auth failed: token is empty, url: /api/role/list',
+      '2026-12-25 05:56:00 [WARN] auth failed: token is empty, url: /api/menu/list',
+      // Trailing context with extra fields keeps detail while still merging by cause
+      '2026-12-25 06:00:00 [WARN] rate limit exceeded, ip: 198.51.100.10, url: /api/order/create?uid=1',
+      '2026-12-25 06:01:00 [WARN] rate limit exceeded, ip: 198.51.100.11, url: /api/order/export?uid=2',
+      // Tail containing a semantic cause (`reason:`) must NOT be peeled or merged across causes
+      '2026-12-25 06:10:00 [ERRO] request rejected, url: /api/pay, reason: insufficient_balance',
+      '2026-12-25 06:11:00 [ERRO] request rejected, url: /api/pay, reason: card_expired'
+    ].join('\n')
+
+    const entries = parseRawText(raw, 'service-2026-12-25.log', 1)
+    const report = analyzeLogEntries('service-2026-12-25.log', entries, {
+      truncated: false,
+      locale: 'zh-CN'
+    })
+
+    expect(report.warnCount).toBe(8)
+    expect(report.errorCount).toBe(2)
+    // 2 distinct ERRO reasons + 3 merged WARN groups = 5 clusters total
+    expect(report.clusterCount).toBe(5)
+
+    const emptyTokenCluster = report.clusters.find((c) => c.title === 'auth failed: token is empty')!
+    expect(emptyTokenCluster).toBeDefined()
+    expect(emptyTokenCluster.count).toBe(4)
+    expect(emptyTokenCluster.detail).toBeUndefined()
+    expect(emptyTokenCluster.affectedCtx).toEqual([
+      '/api/auth/profile',
+      '/api/report/device-online/list',
+      '/api/role/list',
+      '/api/menu/list'
+    ])
+    expect(emptyTokenCluster.searchKeyword).toBe('auth failed: token is empty')
+
+    const expiredCluster = report.clusters.find((c) => c.title.includes('token is expired'))!
+    expect(expiredCluster).toBeDefined()
+    expect(expiredCluster.count).toBe(2)
+    expect(expiredCluster.detail).toBeUndefined()
+    // Query params stripped before adding to affectedCtx
+    expect(expiredCluster.affectedCtx).toEqual(['/api/auth/profile', '/api/device/list'])
+
+    const rateLimitCluster = report.clusters.find((c) => c.title === 'rate limit exceeded')!
+    expect(rateLimitCluster).toBeDefined()
+    expect(rateLimitCluster.count).toBe(2)
+    expect(rateLimitCluster.detail).toContain('ip: 198.51.100.10')
+    expect(rateLimitCluster.affectedCtx).toEqual(['/api/order/create', '/api/order/export'])
+
+    // Baseline diff matches across days even when different URLs were hit
+    const yesterdayEntries = parseRawText(
+      '2026-12-24 09:00:00 [WARN] auth failed: token is empty, url: /api/transfer/list',
+      'service-2026-12-24.log',
+      1
+    )
+    const yesterdayReport = analyzeLogEntries('service-2026-12-24.log', yesterdayEntries, {
+      truncated: false,
+      locale: 'zh-CN'
+    })
+    const diff = computeIssueBaselineDiff(report, yesterdayReport, '2026-12-24')
+    expect(diff.newClusterIds).not.toContain(emptyTokenCluster.id)
+    expect(diff.countDeltaById[emptyTokenCluster.id]).toBe(3)
   })
 })

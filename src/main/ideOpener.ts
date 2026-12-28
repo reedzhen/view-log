@@ -132,24 +132,30 @@ function isSafeFileInsideRoot(root: string, realRoot: string, candidate: string)
   return path.resolve(root, relFromRealRoot)
 }
 
-/**
- * Fast bounded BFS inside localProjectDir for basename-only stack frames
- * (e.g. Java `OrderService.java:84` or short paths whose prefix differs from local layout).
- */
-function findFileBySuffixBounded(
+const MAX_DIR_INDEX_CACHE = 8
+const DIR_INDEX_TTL_MS = 45_000
+const dirBasenameIndexCache = new Map<
+  string,
+  { byBase: Map<string, string[]>; cachedAt: number }
+>()
+
+function getOrBuildDirBasenameIndex(
   root: string,
   realRoot: string,
-  targetSuffix: string,
   maxVisits = 4000
-): string | null {
-  const suffixParts = targetSuffix.split('/').filter(Boolean)
-  const targetBase = suffixParts[suffixParts.length - 1]
-  if (!targetBase) return null
+): Map<string, string[]> {
+  const now = Date.now()
+  const cached = dirBasenameIndexCache.get(realRoot)
+  if (cached && now - cached.cachedAt < DIR_INDEX_TTL_MS) {
+    dirBasenameIndexCache.delete(realRoot)
+    dirBasenameIndexCache.set(realRoot, cached)
+    return cached.byBase
+  }
 
+  const byBase = new Map<string, string[]>()
   const queue: { dir: string; depth: number }[] = [{ dir: root, depth: 0 }]
   let head = 0
   let visits = 0
-  let basenameFallback: string | null = null
 
   while (head < queue.length && visits < maxVisits) {
     const { dir, depth } = queue[head++]
@@ -168,17 +174,53 @@ function findFileBySuffixBounded(
         if (!SKIP_DIRS.has(entry.name) && depth < 10) {
           queue.push({ dir: full, depth: depth + 1 })
         }
-      } else if ((entry.isFile() || entry.isSymbolicLink()) && entry.name === targetBase) {
-        const safeReal = isSafeFileInsideRoot(root, realRoot, full)
-        if (!safeReal) continue
+      } else if (entry.isFile() || entry.isSymbolicLink()) {
         const relPosix = path.relative(root, full).split(path.sep).join('/')
-        if (relPosix === targetSuffix || relPosix.endsWith(`/${targetSuffix}`)) {
-          return safeReal
-        }
-        if (!basenameFallback) {
-          basenameFallback = safeReal
-        }
+        const list = byBase.get(entry.name)
+        if (list) list.push(relPosix)
+        else byBase.set(entry.name, [relPosix])
       }
+    }
+  }
+
+  if (dirBasenameIndexCache.has(realRoot)) {
+    dirBasenameIndexCache.delete(realRoot)
+  } else if (dirBasenameIndexCache.size >= MAX_DIR_INDEX_CACHE) {
+    const oldest = dirBasenameIndexCache.keys().next().value
+    if (oldest !== undefined) dirBasenameIndexCache.delete(oldest)
+  }
+  dirBasenameIndexCache.set(realRoot, { byBase, cachedAt: now })
+  return byBase
+}
+
+/**
+ * Fast bounded lookup inside localProjectDir for basename-only stack frames
+ * (e.g. Java `OrderService.java:84` or short paths whose prefix differs from local layout).
+ * Reuses a per-root TTL-bounded basename index so batch misses scan the directory tree once.
+ */
+function findFileBySuffixBounded(
+  root: string,
+  realRoot: string,
+  targetSuffix: string,
+  maxVisits = 4000
+): string | null {
+  const suffixParts = targetSuffix.split('/').filter(Boolean)
+  const targetBase = suffixParts[suffixParts.length - 1]
+  if (!targetBase) return null
+
+  const byBase = getOrBuildDirBasenameIndex(root, realRoot, maxVisits)
+  const relCandidates = byBase.get(targetBase)
+  if (!relCandidates || relCandidates.length === 0) return null
+
+  let basenameFallback: string | null = null
+  for (const relPosix of relCandidates) {
+    const safeReal = isSafeFileInsideRoot(root, realRoot, path.resolve(root, relPosix))
+    if (!safeReal) continue
+    if (relPosix === targetSuffix || relPosix.endsWith(`/${targetSuffix}`)) {
+      return safeReal
+    }
+    if (!basenameFallback) {
+      basenameFallback = safeReal
     }
   }
 

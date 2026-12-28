@@ -8,7 +8,6 @@ import {
 } from '../../shared/issueDiff'
 import { pickLocaleText, type Locale } from '../../shared/locale'
 import { getEntryRawText } from '../../shared/logEntry'
-import { parseEntrySecondsOfDay } from '../../shared/timeline'
 import type { AnalyzeSampleMode, FileIssueReport, IssueCluster, LogEntry } from '../../shared/types'
 import { normalizeHttpPathForCluster, stripHttpQuery } from '../../shared/utils'
 
@@ -20,6 +19,18 @@ const TRAILING_PAREN_META_RE = /\s+(\((?:[^()]{1,120}(?:=|: )[^()]*|\{[^{}]*\})\
 const TRAILING_JSON_CTX_RE = /\s+(\{"[^"]+"\s*:.*)$/
 // Trailing key=value parameters (supports ASCII & CJK keys like `elapsed=100ms`, `耗时=10000ms`, `seq=12`)
 const TRAILING_KV_RE = /\s+((?:[\p{L}_][\p{L}0-9_.-]{0,24})=(?:[^\s,)]+).*)$/u
+// Trailing comma/semicolon-separated context metadata like `, url: /api/role/list, ip: 1.2.3.4`
+const TRAILING_CONTEXT_KEYS =
+  'url|uri|path|route|endpoint|method|ip|client_ip|clientIp|remote_addr|remoteAddr|host|ua|user_agent|userAgent|referer|trace_id|traceId|request_id|requestId|req_id|reqId|session_id|sessionId|user_id|userId|tenant_id|tenantId|device_id|deviceId|sn|client_id|clientId|topic|duration|elapsed|cost|latency|耗时'
+const TRAILING_COLON_META_RE = new RegExp(
+  `\\s*[,;，]\\s*((?:${TRAILING_CONTEXT_KEYS})\\s*:\\s*\\S.*)$`,
+  'i'
+)
+// Guard: never peel a trailing tail that still carries a semantic error/cause/code field
+const TAIL_CAUSE_OR_CODE_RE =
+  /(?:^|[\s,;，])(?:error|err|msg|message|reason|cause|exception|code|errcode|error_code|bizcode|biz_code|status|statuscode|status_code|errno)\s*[:=]/i
+const INLINE_URL_CTX_RE = /\b(?:url|uri|path|route|endpoint)\s*[:=]\s*([^\s,;)}\]"']+)/i
+const ONLY_URL_DETAIL_RE = /^(?:url|uri|path|route|endpoint)\s*[:=]\s*[^\s,;)}\]"']+$/i
 // Error-code keys whose numeric values carry semantic meaning and should not be collapsed into `<*>`
 const PRESERVED_CODE_KEYS =
   'code|errcode|error_code|bizcode|biz_code|status|statuscode|status_code|errno|sqlstate|http'
@@ -193,6 +204,19 @@ function extractCtx(entry: LogEntry, leadingCtx?: string): string | undefined {
   return snMatch ? snMatch[1] : undefined
 }
 
+function extractInlineUrlCtx(text: string): string | undefined {
+  const m = INLINE_URL_CTX_RE.exec(text)
+  if (!m) return undefined
+  const raw = stripHttpQuery(m[1]).trim()
+  if (!raw) return undefined
+  if (/^https?:\/\//i.test(raw)) {
+    const pathIdx = raw.indexOf('/', raw.indexOf('://') + 3)
+    if (pathIdx === -1) return raw
+    return raw.slice(pathIdx) || '/'
+  }
+  return raw.startsWith('/') ? raw : undefined
+}
+
 function truncateText(text: string, maxLen: number): string {
   return text.length > maxLen ? `${text.slice(0, maxLen - 3)}...` : text
 }
@@ -222,10 +246,19 @@ function splitDisplayTitleAndDetail(rawBody: string): { title: string; detail?: 
     candidates.push({ idx: kvMatch.index, detail: kvMatch[1].trim() })
   }
 
+  const colonMetaMatch = TRAILING_COLON_META_RE.exec(singleLine)
+  if (
+    colonMetaMatch &&
+    colonMetaMatch.index >= 8 &&
+    !TAIL_CAUSE_OR_CODE_RE.test(colonMetaMatch[1])
+  ) {
+    candidates.push({ idx: colonMetaMatch.index, detail: colonMetaMatch[1].trim() })
+  }
+
   if (candidates.length > 0) {
     candidates.sort((a, b) => a.idx - b.idx)
     const earliest = candidates[0]
-    const head = singleLine.slice(0, earliest.idx).replace(/[\s,;:-]+$/, '').trim()
+    const head = singleLine.slice(0, earliest.idx).replace(/[\s,;，:-]+$/, '').trim()
     if (head.length >= 6) {
       return {
         title: truncateText(head, 130),
@@ -382,7 +415,7 @@ function compactSampleEntry(entry: LogEntry): LogEntry {
 export function analyzeLogEntries(
   file: string,
   entries: LogEntry[],
-  options: { truncated: boolean; durationMs: number; sampleFrom?: AnalyzeSampleMode; locale?: Locale }
+  options: { truncated: boolean; sampleFrom?: AnalyzeSampleMode; locale?: Locale }
 ): FileIssueReport {
   let errorCount = 0
   let warnCount = 0
@@ -394,6 +427,44 @@ export function analyzeLogEntries(
     cluster: IssueCluster
     firstSortTime: string
     lastSortTime: string
+  }
+
+  const mergeClusterMetadata = (
+    target: ClusterEntry,
+    inc: {
+      count: number
+      firstSortTime: string
+      firstSeen: string
+      lastSortTime: string
+      lastSeen: string
+      ctxVals: readonly string[]
+      detail?: string
+      sampleEntry: LogEntry
+    }
+  ): void => {
+    target.cluster.count += inc.count
+    if (inc.firstSeen && (!target.firstSortTime || inc.firstSortTime < target.firstSortTime)) {
+      target.firstSortTime = inc.firstSortTime
+      target.cluster.firstSeen = inc.firstSeen
+    }
+    if (inc.lastSeen && (!target.lastSortTime || inc.lastSortTime > target.lastSortTime)) {
+      target.lastSortTime = inc.lastSortTime
+      target.cluster.lastSeen = inc.lastSeen
+    }
+    for (const ctxVal of inc.ctxVals) {
+      if (target.cluster.affectedCtx.length < 8 && !target.cluster.affectedCtx.includes(ctxVal)) {
+        target.cluster.affectedCtx.push(ctxVal)
+      }
+    }
+    if (!target.cluster.detail && inc.detail) {
+      target.cluster.detail = inc.detail
+    }
+    if (
+      (target.cluster.sampleEntry.stackLines?.length ?? 0) === 0 &&
+      (inc.sampleEntry.stackLines?.length ?? 0) > 0
+    ) {
+      target.cluster.sampleEntry = inc.sampleEntry
+    }
   }
 
   const allClusters: ClusterEntry[] = []
@@ -419,7 +490,14 @@ export function analyzeLogEntries(
     const bizCode = entry.http?.bizCode
 
     const { leadingCtx, body } = splitLeadingContext(entry.message)
-    const { title, detail, stackRootDetail } = buildDisplayFields(entry, body, options.locale)
+    const { title, detail: rawDetail, stackRootDetail } = buildDisplayFields(
+      entry,
+      body,
+      options.locale
+    )
+    const inlineUrlCtx = !entry.http ? extractInlineUrlCtx(body) : undefined
+    const detail =
+      rawDetail && inlineUrlCtx && ONLY_URL_DETAIL_RE.test(rawDetail) ? undefined : rawDetail
     const clusterSourceText = stackRootDetail ? `${title} ${stackRootDetail}` : title
     const normKeyText = normalizeIssueMessage(clusterSourceText).slice(0, MAX_NORM_KEY_LEN)
     const candidateTokens = tokenizeIssueTemplate(normKeyText)
@@ -459,46 +537,39 @@ export function analyzeLogEntries(
       }
     }
 
-    const ctxVal = extractCtx(entry, leadingCtx)
+    const primaryCtx = extractCtx(entry, leadingCtx)
+    const ctxVals = [primaryCtx, inlineUrlCtx].filter((v): v is string => Boolean(v))
     const timeVal = entry.displayTime || entry.timestamp
     const sortTime = entry.timestamp || timeVal
-    const secOfDay = parseEntrySecondsOfDay(entry)
 
-    let cluster: IssueCluster
     if (existing) {
-      cluster = existing.cluster
-      cluster.count++
-      if (timeVal) {
-        if (!existing.firstSortTime || sortTime < existing.firstSortTime) {
-          existing.firstSortTime = sortTime
-          cluster.firstSeen = timeVal
-        }
-        if (!existing.lastSortTime || sortTime > existing.lastSortTime) {
-          existing.lastSortTime = sortTime
-          cluster.lastSeen = timeVal
-        }
-      }
-      if (ctxVal && cluster.affectedCtx.length < 8 && !cluster.affectedCtx.includes(ctxVal)) {
-        cluster.affectedCtx.push(ctxVal)
-      }
-      if (!cluster.detail && detail) {
-        cluster.detail = detail
-      }
-      if ((cluster.sampleEntry.stackLines?.length ?? 0) === 0 && stackLines.length > 0) {
-        cluster.sampleEntry = entry
-      }
+      mergeClusterMetadata(existing, {
+        count: 1,
+        firstSortTime: sortTime,
+        firstSeen: timeVal,
+        lastSortTime: sortTime,
+        lastSeen: timeVal,
+        ctxVals,
+        detail,
+        sampleEntry: entry
+      })
     } else {
-      cluster = {
+      const initialCtx: string[] = []
+      for (const ctxVal of ctxVals) {
+        if (initialCtx.length < 8 && !initialCtx.includes(ctxVal)) {
+          initialCtx.push(ctxVal)
+        }
+      }
+      const cluster: IssueCluster = {
         id: '',
         level: entry.level,
         count: 1,
         title,
         firstSeen: timeVal,
         lastSeen: timeVal,
-        affectedCtx: ctxVal ? [ctxVal] : [],
+        affectedCtx: initialCtx,
         searchKeyword: extractSearchKeyword(entry, title, codeLocation),
-        sampleEntry: entry,
-        hourly: new Array<number>(24).fill(0)
+        sampleEntry: entry
       }
       if (detail) cluster.detail = detail
       if (httpEndpoint) cluster.httpEndpoint = httpEndpoint
@@ -522,7 +593,6 @@ export function analyzeLogEntries(
         else scopeBuckets.set(bucketKey, [created])
       }
     }
-    if (secOfDay !== null) cluster.hourly[Math.floor(secOfDay / 3600)]++
   }
 
   // Finalize stable cluster IDs from converged templates (order-independent for baseline diffs)
@@ -531,32 +601,16 @@ export function analyzeLogEntries(
     const finalId = `${item.scopeKey}|${item.normalizedText}`
     const dup = finalById.get(finalId)
     if (dup) {
-      dup.cluster.count += item.cluster.count
-      if (item.firstSortTime && (!dup.firstSortTime || item.firstSortTime < dup.firstSortTime)) {
-        dup.firstSortTime = item.firstSortTime
-        dup.cluster.firstSeen = item.cluster.firstSeen
-      }
-      if (item.lastSortTime && (!dup.lastSortTime || item.lastSortTime > dup.lastSortTime)) {
-        dup.lastSortTime = item.lastSortTime
-        dup.cluster.lastSeen = item.cluster.lastSeen
-      }
-      for (const ctx of item.cluster.affectedCtx) {
-        if (dup.cluster.affectedCtx.length < 8 && !dup.cluster.affectedCtx.includes(ctx)) {
-          dup.cluster.affectedCtx.push(ctx)
-        }
-      }
-      if (!dup.cluster.detail && item.cluster.detail) {
-        dup.cluster.detail = item.cluster.detail
-      }
-      if (
-        (dup.cluster.sampleEntry.stackLines?.length ?? 0) === 0 &&
-        (item.cluster.sampleEntry.stackLines?.length ?? 0) > 0
-      ) {
-        dup.cluster.sampleEntry = item.cluster.sampleEntry
-      }
-      for (let h = 0; h < 24; h++) {
-        dup.cluster.hourly[h] += item.cluster.hourly[h]
-      }
+      mergeClusterMetadata(dup, {
+        count: item.cluster.count,
+        firstSortTime: item.firstSortTime,
+        firstSeen: item.cluster.firstSeen,
+        lastSortTime: item.lastSortTime,
+        lastSeen: item.cluster.lastSeen,
+        ctxVals: item.cluster.affectedCtx,
+        detail: item.cluster.detail,
+        sampleEntry: item.cluster.sampleEntry
+      })
     } else {
       item.cluster.id = finalId
       finalById.set(finalId, item)
@@ -595,7 +649,6 @@ export function analyzeLogEntries(
     clusterCount: clusters.length,
     truncated: options.truncated,
     sampleFrom: options.sampleFrom ?? 'head',
-    durationMs: options.durationMs,
     clusters
   }
 }

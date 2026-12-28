@@ -1,10 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+  type ReactNode
+} from 'react'
+import {
+  CaretDown,
   FileMagnifyingGlass,
   MagnifyingGlass,
   Stop,
   WarningCircle
-} from '@phosphor-icons/react'
+} from './icons'
 import { compileHighlightRegex, isValidRegex } from '../../../shared/logEntry'
 import {
   buildRemoteSearchTerms,
@@ -12,6 +21,7 @@ import {
   toggleLevelInQuery,
   type SearchCondition
 } from '../../../shared/searchQuery'
+import { formatElapsedMs } from '../../../shared/timeline'
 import {
   isCancelledIpcError,
   type DateGroup,
@@ -30,7 +40,7 @@ import { useI18n, type MessageKey } from '../i18n'
 import { LEVEL_CHIPS } from '../utils/constants'
 import { cleanIpcError, formatBytes } from '../utils/format'
 import { LogEntryRow } from './LogEntryRow'
-import { CompactSelect, LogSearchForm, SortAndStackControls } from './LogToolbar'
+import { LogSearchForm, SortAndStackControls } from './LogToolbar'
 import { SlideOverDrawer } from './SlideOverDrawer'
 import { VirtualLogList } from './VirtualLogList'
 
@@ -82,8 +92,43 @@ const DAY_LABEL_KEYS: Record<GlobalSearchDays, MessageKey> = {
   7: 'globalSearch.range.7d'
 }
 
-function formatSearchDuration(ms: number): string {
-  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.max(0, Math.round(ms))}ms`
+function CompactSelect({
+  value,
+  ariaLabel,
+  title,
+  testId,
+  wrapperClassName = 'h-8 shrink-0',
+  selectClassName = 'border-[var(--vl-border)] text-[var(--vl-text-secondary)]',
+  onChange,
+  children
+}: {
+  value: string | number
+  ariaLabel: string
+  title?: string
+  testId?: string
+  wrapperClassName?: string
+  selectClassName?: string
+  onChange: (value: string) => void
+  children: ReactNode
+}): React.JSX.Element {
+  return (
+    <div className={`relative flex items-center ${wrapperClassName}`}>
+      <select
+        data-testid={testId}
+        aria-label={ariaLabel}
+        title={title}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className={`h-full cursor-pointer appearance-none rounded-md border bg-[var(--vl-bg)] pr-5 pl-2 text-[11px] transition hover:border-[var(--vl-accent)] focus:border-[var(--vl-accent)] focus:outline-none ${selectClassName}`}
+      >
+        {children}
+      </select>
+      <CaretDown
+        size={10}
+        className="pointer-events-none absolute right-1.5 text-[var(--vl-text-dim)]"
+      />
+    </div>
+  )
 }
 
 export function GlobalSearchDrawer({
@@ -614,7 +659,7 @@ export function GlobalSearchDrawer({
                     title={summaryDetailTitle}
                     className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--vl-text-muted)]"
                   >
-                    {formatSearchDuration(data.durationMs)}
+                    {formatElapsedMs(data.durationMs, false)}
                   </span>
                 </>
               ) : (
@@ -624,7 +669,7 @@ export function GlobalSearchDrawer({
                 >
                   {t('globalSearch.summary', {
                     hits: data.totalHits,
-                    duration: formatSearchDuration(data.durationMs)
+                    duration: formatElapsedMs(data.durationMs, false)
                   })}
                 </span>
               )}

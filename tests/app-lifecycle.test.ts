@@ -5,7 +5,7 @@ import net from 'net'
 import os from 'os'
 import path from 'path'
 import { pathToFileURL } from 'url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   isProtectedWindowsSystemDir,
   migrateLegacyConfigFiles,
@@ -1360,5 +1360,90 @@ describe('version bumping and release artifact organization', () => {
       x: 0,
       y: 0
     })
+  })
+
+  it('writes multi-chunk backpressure downloads cleanly without accumulating stream error listeners', async () => {
+    const dir = makeTmpDir()
+    const chunkCount = 40
+    const chunkSize = 64 * 1024 // 2.5 MB total across 40 chunks triggers WriteStream backpressure
+    const payload = Buffer.alloc(chunkCount * chunkSize, 0x61)
+    const expectedSha = crypto.createHash('sha256').update(payload).digest('hex')
+
+    const origCreateWriteStream = fs.createWriteStream
+    let maxErrorListeners = 0
+    const spy = vi.spyOn(fs, 'createWriteStream').mockImplementation((...args) => {
+      const ws = origCreateWriteStream(...args)
+      const origOn = ws.on.bind(ws)
+      const origOnce = ws.once.bind(ws)
+      ws.on = ((event: string | symbol, listener: (...a: unknown[]) => void) => {
+        const ret = origOn(event, listener)
+        if (event === 'error') {
+          maxErrorListeners = Math.max(maxErrorListeners, ws.listenerCount('error'))
+        }
+        return ret
+      }) as typeof ws.on
+      ws.once = ((event: string | symbol, listener: (...a: unknown[]) => void) => {
+        const ret = origOnce(event, listener)
+        if (event === 'error') {
+          maxErrorListeners = Math.max(maxErrorListeners, ws.listenerCount('error'))
+        }
+        return ret
+      }) as typeof ws.once
+      return ws
+    })
+
+    try {
+      const checker = new UpdateChecker({
+        filePath: path.join(dir, 'update-state.json'),
+        currentVersion: '2.7.0',
+        platform: 'darwin',
+        arch: 'arm64',
+        isPackaged: true,
+        fetchImpl: async (input) => {
+          const url = typeof input === 'string' ? input : input.toString()
+          if (url.includes('api.github.com')) {
+            return new Response(
+              JSON.stringify({
+                tag_name: 'v2.8.0',
+                html_url: 'https://github.com/reedzhen/view-log/releases/tag/v2.8.0',
+                assets: [
+                  {
+                    name: 'ViewLog-2.8.0-mac-arm64.dmg',
+                    browser_download_url:
+                      'https://github.com/reedzhen/view-log/releases/download/v2.8.0/ViewLog-2.8.0-mac-arm64.dmg',
+                    digest: `sha256:${expectedSha}`,
+                    size: payload.length
+                  }
+                ]
+              }),
+              { status: 200 }
+            )
+          }
+          let sent = 0
+          const stream = new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (sent >= chunkCount) {
+                controller.close()
+                return
+              }
+              const start = sent * chunkSize
+              sent++
+              controller.enqueue(payload.subarray(start, start + chunkSize))
+            }
+          })
+          return new Response(stream, {
+            status: 200,
+            headers: { 'content-length': String(payload.length) }
+          })
+        }
+      })
+
+      await checker.check({ manual: true })
+      const res = await checker.downloadUpdate()
+      expect(res.status).toBe('downloaded')
+      expect(maxErrorListeners).toBeLessThanOrEqual(1)
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

@@ -763,6 +763,9 @@ export function useLogWorkspace({
     ? fileTimeSpan.start > fileTimeSpan.end
     : loadedCrossesMidnight
 
+  const selectedLevelsKey = parsedQuery.levels.join(',')
+  const selectedLevels = useMemo(() => parsedQuery.levels, [selectedLevelsKey])
+
   return {
     chunkMeta,
     trimmedNewerEntries: browseState.trimmedNewer,
@@ -782,7 +785,7 @@ export function useLogWorkspace({
     isRegex,
     invalidRegex,
     caseSensitive,
-    selectedLevels: parsedQuery.levels,
+    selectedLevels,
     sortOrder,
     setSortOrder,
     allStacksExpanded,

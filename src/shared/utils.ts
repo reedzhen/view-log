@@ -218,6 +218,27 @@ export function filterDateGroupsByDays(
   })
 }
 
+const FULL_YMD_QUERY_RE = /^(20\d{2})[-/.]?(0[1-9]|1[0-2])[-/.]?(0[1-9]|[12]\d|3[01])$/
+const YM_QUERY_RE = /^(20\d{2})[-/.](0?[1-9]|1[0-2])$/
+const MD_QUERY_RE = /^(0?[1-9]|1[0-2])[-/.](0?[1-9]|[12]\d|3[01])$/
+
+/**
+ * Parse a user-entered date query (`2026-12-18`, `20261218`, `2026-12`, `12-18`, `12/5`)
+ * into a canonical substring that matches `YYYY-MM-DD` date group keys.
+ * Returns `null` for non-date queries (e.g. `error`, `1401`, `mqtt`).
+ */
+export function parseDateSearchToken(raw: string): string | null {
+  const q = raw.trim()
+  if (!q) return null
+  const full = FULL_YMD_QUERY_RE.exec(q)
+  if (full) return `${full[1]}-${full[2]}-${full[3]}`
+  const ym = YM_QUERY_RE.exec(q)
+  if (ym) return `${ym[1]}-${ym[2].padStart(2, '0')}`
+  const md = MD_QUERY_RE.exec(q)
+  if (md) return `-${md[1].padStart(2, '0')}-${md[2].padStart(2, '0')}`
+  return null
+}
+
 export function matchesGlobalSearchDir(fileDir: string, filter: string): boolean {
   return !filter || fileDir === (filter === GLOBAL_SEARCH_ROOT_DIR ? '' : filter)
 }

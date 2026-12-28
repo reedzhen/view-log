@@ -10,7 +10,7 @@ import {
   FunnelSimple,
   PushPin,
   Rows
-} from '@phosphor-icons/react'
+} from './icons'
 import { findStackLocationSpan } from '../../../shared/codeLocation'
 import { getEntryRawText, splitHighlightWithRegex } from '../../../shared/logEntry'
 import {
@@ -65,7 +65,7 @@ export const useLogViewerContext = (): LogViewerContextValue => useContext(LogVi
 
 const EMPTY_STRINGS: readonly string[] = []
 const SOURCE_BADGE_CLASS =
-  'shrink-0 rounded bg-[var(--vl-surface-2)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--vl-text-secondary)]'
+  'shrink-0 rounded bg-[var(--vl-surface-2)] px-1.5 py-0.5 text-vl-meta font-medium text-[var(--vl-text-secondary)]'
 
 interface LogEntryRowProps {
   entry: LogEntry
@@ -420,7 +420,7 @@ function jsonValueColor(kind: JsonFieldRow['valueKind']): string {
   }
 }
 
-function JsonFieldList({
+const JsonFieldList = memo(function JsonFieldList({
   rows,
   truncated,
   rawHeader,
@@ -449,7 +449,7 @@ function JsonFieldList({
 
   if (showFullRaw) {
     return (
-      <pre className="mt-1.5 ml-2 max-h-[380px] overflow-auto rounded-md border border-[var(--vl-border)] bg-[var(--vl-code-bg)] px-3 py-2 font-mono text-[11.5px] leading-[1.55] whitespace-pre-wrap break-words text-[var(--vl-text-secondary)] @[740px]:ml-[48px]">
+      <pre className="mt-1.5 ml-2 max-h-[380px] overflow-auto rounded-md border border-[var(--vl-border-subtle)] bg-[var(--vl-code-bg)] px-3 py-2 font-mono text-vl-meta leading-[1.6] whitespace-pre-wrap break-words text-[var(--vl-text-secondary)] @[740px]:ml-[40px]">
         <LogMessageText text={fullRawText} regex={regex} />
       </pre>
     )
@@ -458,7 +458,7 @@ function JsonFieldList({
   return (
     <div
       data-testid="json-field-list"
-      className="mt-1.5 ml-2 max-h-[380px] overflow-auto rounded-md border border-[var(--vl-border)] bg-[var(--vl-code-bg)] py-1.5 font-mono text-[11.5px] leading-[1.6] @[740px]:ml-[48px]"
+      className="mt-1.5 ml-2 max-h-[380px] overflow-auto rounded-md border border-[var(--vl-border-subtle)] bg-[var(--vl-code-bg)] py-1.5 font-mono text-vl-meta leading-[1.6] @[740px]:ml-[40px]"
       onMouseLeave={() => setHoveredIdx(null)}
     >
       {rows.map((row, idx) => {
@@ -511,7 +511,7 @@ function JsonFieldList({
                           : t('fieldStats.pinField', { field: pinnablePath })
                     }
                     onClick={() => onTogglePinField!(pinnablePath)}
-                    className="flex h-[20px] items-center gap-0.5 rounded border px-1.5 text-[10.5px] transition disabled:cursor-not-allowed disabled:opacity-45"
+                    className="flex h-[20px] items-center gap-0.5 rounded border px-1.5 text-vl-meta transition disabled:cursor-not-allowed disabled:opacity-45"
                     style={
                       isPinned
                         ? {
@@ -537,7 +537,7 @@ function JsonFieldList({
                       data-testid="json-field-search"
                       title={t('selection.searchTitle')}
                       onClick={(e) => onPickFieldValue!(actionValue, e.shiftKey ? 'append' : 'replace')}
-                      className="rounded border border-[var(--vl-border)] bg-[var(--vl-surface)] px-1.5 text-[10.5px] leading-[18px] text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] hover:bg-[var(--vl-accent-soft)] hover:text-[var(--vl-accent-text)]"
+                      className="rounded border border-[var(--vl-border)] bg-[var(--vl-surface)] px-1.5 text-vl-meta leading-[18px] text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] hover:bg-[var(--vl-accent-soft)] hover:text-[var(--vl-accent-text)]"
                     >
                       {t('selection.search')}
                     </button>
@@ -545,7 +545,7 @@ function JsonFieldList({
                       type="button"
                       data-testid="json-field-exclude"
                       onClick={() => onPickFieldValue!(actionValue, 'exclude')}
-                      className="rounded border border-[var(--vl-border)] bg-[var(--vl-surface)] px-1.5 text-[10.5px] leading-[18px] text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-erro)] hover:bg-[var(--vl-erro-bg)] hover:text-[var(--vl-erro)]"
+                      className="rounded border border-[var(--vl-border)] bg-[var(--vl-surface)] px-1.5 text-vl-meta leading-[18px] text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-erro)] hover:bg-[var(--vl-erro-bg)] hover:text-[var(--vl-erro)]"
                     >
                       {t('selection.exclude')}
                     </button>
@@ -554,7 +554,7 @@ function JsonFieldList({
                 <button
                   type="button"
                   onClick={() => void copy(rowKey, actionValue)}
-                  className="rounded border border-[var(--vl-border)] bg-[var(--vl-surface)] px-1.5 text-[10.5px] leading-[18px] text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] hover:text-[var(--vl-text)]"
+                  className="rounded border border-[var(--vl-border)] bg-[var(--vl-surface)] px-1.5 text-vl-meta leading-[18px] text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] hover:text-[var(--vl-text)]"
                 >
                   {copied ? t('decode.copied') : t('decode.copy')}
                 </button>
@@ -577,7 +577,7 @@ function JsonFieldList({
       )}
     </div>
   )
-}
+})
 
 function hasTextSelectionIn(el: Node): boolean {
   const sel = window.getSelection()
@@ -612,11 +612,6 @@ export const LogEntryRow = memo(function LogEntryRow({
   const hasMultilineBody = Boolean(entry.multilineBody && entry.multilineBody.length > 1)
   const hasJsonDetail = Boolean(entry.isJson && entry.rawHeader)
 
-  const matchedLineSet = useMemo(
-    () => (entry.matchedLines && entry.matchedLines.length > 0 ? new Set(entry.matchedLines) : null),
-    [entry.matchedLines]
-  )
-
   const matchedInsideStack = useMemo(
     () => Boolean(entry.matchedLines?.some((ln) => ln > entry.startLine)),
     [entry.matchedLines, entry.startLine]
@@ -636,6 +631,14 @@ export const LogEntryRow = memo(function LogEntryRow({
   }, [globalExpandStacks])
 
   const stackExpanded = localStackOpen ?? globalExpandStacks ?? matchedInsideStack
+
+  const matchedLineSet = useMemo(
+    () =>
+      stackExpanded && entry.matchedLines && entry.matchedLines.length > 0
+        ? new Set(entry.matchedLines)
+        : null,
+    [stackExpanded, entry.matchedLines]
+  )
 
   const parsedStackMeta = useMemo(() => {
     if (!stackExpanded || stackLines.length === 0) return null
@@ -680,10 +683,10 @@ export const LogEntryRow = memo(function LogEntryRow({
       data-focused-row={isFocused ? 'true' : undefined}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => setHovered(false)}
-      className={`group relative select-text border-b border-[var(--vl-border-subtle)] px-3 py-[7px] transition-colors @[740px]:px-3.5 ${rowBgClass}`}
+      className={`group relative select-text border-b border-[var(--vl-row-divider)] px-3 py-[7px] transition-colors @[740px]:px-3.5 ${rowBgClass}`}
     >
       <div
-        className={`flex items-start gap-x-2 gap-y-1 font-mono text-[12px] leading-[1.5] ${
+        className={`flex items-start gap-x-2 gap-y-1 font-mono text-vl-body leading-[1.5] ${
           showSourceBadge ? 'flex-wrap' : 'flex-wrap @[740px]:flex-nowrap'
         }`}
       >
@@ -696,7 +699,7 @@ export const LogEntryRow = memo(function LogEntryRow({
                 ? t('row.lineRangeMulti', { start: entry.startLine, end: entry.endLine })
                 : t('row.lineRange', { start: entry.startLine })
           }
-          className="w-10 shrink-0 pt-[1px] text-right text-[11px] tabular-nums text-[var(--vl-text-dim)] select-none"
+          className="w-8 shrink-0 pt-[1px] text-right text-vl-meta tabular-nums text-[var(--vl-text-dim)] select-none"
         >
           {entry.startLine > 0 ? entry.startLine : '·'}
         </span>
@@ -718,7 +721,7 @@ export const LogEntryRow = memo(function LogEntryRow({
         {entry.displayTime && (
           <span
             title={entry.timestamp}
-            className="shrink-0 text-[11.5px] tabular-nums text-[var(--vl-text-muted)]"
+            className="shrink-0 text-vl-meta tabular-nums text-[var(--vl-text-muted)]"
           >
             {entry.displayTime}
           </span>
@@ -734,24 +737,23 @@ export const LogEntryRow = memo(function LogEntryRow({
               ? t('row.levelClickTitle', { level: entry.level })
               : undefined
           }
-          className="mt-[1px] inline-flex w-[38px] shrink-0 justify-center rounded px-1 text-[10px] leading-[18px] font-semibold tracking-wide"
+          className="mt-[1px] inline-flex w-[38px] shrink-0 justify-center rounded px-1 text-vl-meta leading-[18px] font-semibold tracking-wide"
           interactiveClass="transition hover:opacity-80"
           style={getLevelStyle(entry.level)}
         >
           {entry.level}
         </InteractiveTag>
 
-        {/* TraceId link (stable width on hover -- no inline text shift) */}
+        {/* TraceId link (warm muted tone at rest, highlights on hover) */}
         {entry.traceId && (
           <InteractiveTag
             interactive={Boolean(onCrossFileTrace)}
             onClick={onCrossFileTrace ? () => onCrossFileTrace(entry.traceId!, entry.sourceFile) : undefined}
             title={onCrossFileTrace ? t('row.traceTitle', { id: entry.traceId }) : entry.traceId}
-            className="inline-flex shrink-0 items-center rounded px-1 -mx-0.5 text-[11px]"
-            interactiveClass="transition hover:bg-[var(--vl-trace-bg)]"
-            style={{ color: 'var(--vl-trace)' }}
+            className="inline-flex shrink-0 items-center rounded px-1 -mx-0.5 text-vl-meta text-[var(--vl-trace-muted)]"
+            interactiveClass="transition hover:bg-[var(--vl-trace-bg)] hover:text-[var(--vl-trace)]"
           >
-            {entry.traceId.slice(0, 10)}
+            {entry.traceId.slice(0, 8)}
           </InteractiveTag>
         )}
 
@@ -761,7 +763,7 @@ export const LogEntryRow = memo(function LogEntryRow({
             interactive={Boolean(onPickFieldValue)}
             {...(onPickFieldValue ? makeFieldPickProps(entry.ctx) : {})}
             title={onPickFieldValue ? t('row.ctxTitle', { ctx: entry.ctx }) : entry.ctx}
-            className="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[11px] font-medium"
+            className="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-vl-meta font-medium"
             interactiveClass="transition hover:opacity-85"
             style={{ color: 'var(--vl-ctx)', backgroundColor: 'var(--vl-ctx-bg)' }}
           >
@@ -786,7 +788,7 @@ export const LogEntryRow = memo(function LogEntryRow({
                     ? t('row.fieldClickTitle', { value: `${field}=${val}` })
                     : `${field}=${val}`
                 }
-                className="inline-flex max-w-[150px] shrink-0 items-center gap-0.5 rounded border border-[var(--vl-border-subtle)] bg-[var(--vl-surface-2)] px-1.5 py-0.5 text-[10.5px] leading-[16px]"
+                className="inline-flex max-w-[150px] shrink-0 items-center gap-0.5 rounded border border-[var(--vl-border-subtle)] bg-[var(--vl-surface-2)] px-1.5 py-0.5 text-vl-meta leading-[16px]"
                 interactiveClass="transition hover:border-[var(--vl-accent)] hover:bg-[var(--vl-accent-soft)]"
               >
                 <span className="shrink-0 text-[var(--vl-text-dim)]">{field}=</span>
@@ -801,7 +803,7 @@ export const LogEntryRow = memo(function LogEntryRow({
         <div
           className={`min-w-0 break-words text-[var(--vl-text)] ${
             showSourceBadge
-              ? 'order-last mt-1 w-full pl-[48px]'
+              ? 'order-last mt-1 w-full pl-[40px]'
               : 'order-last w-full pl-2 @[740px]:order-none @[740px]:w-auto @[740px]:flex-1 @[740px]:pl-0'
           }`}
         >
@@ -812,7 +814,7 @@ export const LogEntryRow = memo(function LogEntryRow({
           ) : entry.http ? (
             <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
               {entry.http.method && (
-                <span className="text-[11px] font-semibold text-[var(--vl-text-muted)]">
+                <span className="text-vl-meta font-semibold text-[var(--vl-text-muted)]">
                   {entry.http.method}
                 </span>
               )}
@@ -837,12 +839,12 @@ export const LogEntryRow = memo(function LogEntryRow({
               {entry.http.statusCode > 0 && (!entry.http.bizCode || entry.http.statusCode >= 400) && (
                 <span
                   data-testid="http-field-status"
-                  className="rounded px-1.5 text-[11px] leading-[18px] font-semibold tabular-nums"
+                  className="rounded px-1.5 text-vl-meta leading-[18px] font-medium tabular-nums"
                   style={
                     entry.http.statusCode >= 500
-                      ? { color: 'var(--vl-erro)', backgroundColor: 'var(--vl-erro-bg)' }
+                      ? { color: 'var(--vl-erro)', backgroundColor: 'var(--vl-surface-2)' }
                       : entry.http.statusCode >= 400
-                        ? { color: 'var(--vl-warn)', backgroundColor: 'var(--vl-warn-bg)' }
+                        ? { color: 'var(--vl-warn)', backgroundColor: 'var(--vl-surface-2)' }
                         : { color: 'var(--vl-text-muted)', backgroundColor: 'var(--vl-surface-2)' }
                   }
                 >
@@ -853,16 +855,15 @@ export const LogEntryRow = memo(function LogEntryRow({
                 <span
                   data-testid="http-field-bizcode"
                   {...makeFieldPickProps(entry.http.bizCode)}
-                  className={`rounded px-1.5 text-[11px] leading-[18px] font-semibold ${
-                    onPickFieldValue ? 'cursor-pointer transition hover:opacity-80' : ''
+                  className={`rounded bg-[var(--vl-surface-2)] px-1.5 text-vl-meta leading-[18px] font-medium text-[var(--vl-text-secondary)] ${
+                    onPickFieldValue ? 'cursor-pointer transition hover:text-[var(--vl-text)]' : ''
                   }`}
-                  style={{ color: 'var(--vl-erro)', backgroundColor: 'var(--vl-erro-bg)' }}
                 >
                   {entry.http.bizCode}
                 </span>
               )}
               {entry.http.bizMessage && (
-                <span className="font-sans text-[12.5px] font-medium text-[var(--vl-text)]">
+                <span className="font-sans text-vl-body font-medium text-[var(--vl-text)]">
                   <HighlightedText text={entry.http.bizMessage} regex={highlightRegex} />
                 </span>
               )}
@@ -870,9 +871,9 @@ export const LogEntryRow = memo(function LogEntryRow({
                 <span
                   data-testid="http-field-ip"
                   {...makeFieldPickProps(entry.http.clientIp)}
-                  className={`text-[11px] text-[var(--vl-text-dim)] ${
+                  className={`text-vl-meta text-[var(--vl-text-dim)] transition-colors group-hover:text-[var(--vl-text-muted)] ${
                     onPickFieldValue
-                      ? '-mx-1 cursor-pointer rounded px-1 transition hover:bg-[var(--vl-accent-soft)] hover:text-[var(--vl-accent-text)]'
+                      ? '-mx-1 cursor-pointer rounded px-1 hover:bg-[var(--vl-accent-soft)] hover:text-[var(--vl-accent-text)]'
                       : ''
                   }`}
                 >
@@ -885,7 +886,7 @@ export const LogEntryRow = memo(function LogEntryRow({
           )}
         </div>
 
-        {/* Right persistent controls (Full body / JSON / Stack) + non-overlapping hover action pill */}
+        {/* Right quiet persistent indicators (Full body / open JSON / compact Stack count) + hover action pill */}
         <div
           className={`relative flex shrink-0 items-center gap-1 select-none ${
             showSourceBadge ? 'ml-auto' : 'ml-auto @[740px]:ml-0'
@@ -895,18 +896,37 @@ export const LogEntryRow = memo(function LogEntryRow({
           {showActionBar && (
             <div
               className={`absolute top-1/2 z-10 flex -translate-y-1/2 items-center gap-0.5 rounded-md border border-[var(--vl-border)] bg-[var(--vl-surface)] p-0.5 shadow-sm select-none ${
-                hasMultilineBody || hasJsonDetail || hasStack ? 'right-full mr-1.5' : 'right-0'
+                hasMultilineBody || (hasJsonDetail && jsonOpen) || hasStack
+                  ? 'right-full mr-1.5'
+                  : 'right-0'
               }`}
             >
+              {hasJsonDetail && (
+                <button
+                  type="button"
+                  onClick={() => setJsonOpen((v) => !v)}
+                  title={jsonOpen ? t('row.collapseJson') : t('row.expandJson')}
+                  className="flex h-6 items-center gap-1 rounded px-1.5 text-vl-meta whitespace-nowrap transition hover:bg-[var(--vl-surface-2)]"
+                  style={
+                    jsonOpen
+                      ? { backgroundColor: 'var(--vl-accent-soft)', color: 'var(--vl-accent-text)' }
+                      : { color: 'var(--vl-text-muted)' }
+                  }
+                >
+                  <BracketsCurly size={12} />
+                  <span>JSON</span>
+                </button>
+              )}
+
               {entry.http && !entry.isJson && (
                 <button
                   type="button"
                   onClick={() => setShowRaw((v) => !v)}
                   title={showRaw ? t('row.summaryView') : t('row.rawView')}
-                  className="flex h-6 items-center gap-1 rounded px-1.5 text-[11px] whitespace-nowrap transition hover:bg-[var(--vl-surface-2)]"
+                  className="flex h-6 items-center gap-1 rounded px-1.5 text-vl-meta whitespace-nowrap transition hover:bg-[var(--vl-surface-2)]"
                   style={
                     showRaw
-                      ? { backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }
+                      ? { backgroundColor: 'var(--vl-accent-soft)', color: 'var(--vl-accent-text)' }
                       : { color: 'var(--vl-text-muted)' }
                   }
                 >
@@ -920,7 +940,7 @@ export const LogEntryRow = memo(function LogEntryRow({
                   type="button"
                   onClick={() => onPickFieldValue(entry.traceId!, 'replace')}
                   title={t('row.filterInFileTitle')}
-                  className="flex h-6 items-center gap-1 rounded px-1.5 text-[11px] whitespace-nowrap text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-surface-2)] hover:text-[var(--vl-text)]"
+                  className="flex h-6 items-center gap-1 rounded px-1.5 text-vl-meta whitespace-nowrap text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-surface-2)] hover:text-[var(--vl-text)]"
                 >
                   <FunnelSimple size={12} />
                   <span>{t('row.filterInFile')}</span>
@@ -932,7 +952,7 @@ export const LogEntryRow = memo(function LogEntryRow({
                   type="button"
                   onClick={() => onViewContext(entry)}
                   title={t('row.contextTitle')}
-                  className="flex h-6 items-center gap-1 rounded px-1.5 text-[11px] whitespace-nowrap text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-surface-2)] hover:text-[var(--vl-text)]"
+                  className="flex h-6 items-center gap-1 rounded px-1.5 text-vl-meta whitespace-nowrap text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-surface-2)] hover:text-[var(--vl-text)]"
                 >
                   <Rows size={12} />
                   <span>{t('row.contextButton')}</span>
@@ -958,14 +978,14 @@ export const LogEntryRow = memo(function LogEntryRow({
             <button
               type="button"
               onClick={() => setBodyOpen((v) => !v)}
-              className={`flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium transition ${
+              className={`flex items-center gap-1 rounded px-1.5 py-0.5 text-vl-meta font-medium transition ${
                 bodyOpen
                   ? ''
                   : 'text-[var(--vl-text-muted)] hover:bg-[var(--vl-surface-2)] hover:text-[var(--vl-text)]'
               }`}
               style={
                 bodyOpen
-                  ? { backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }
+                  ? { backgroundColor: 'var(--vl-accent-soft)', color: 'var(--vl-accent-text)' }
                   : undefined
               }
             >
@@ -974,23 +994,15 @@ export const LogEntryRow = memo(function LogEntryRow({
             </button>
           )}
 
-          {hasJsonDetail && (
+          {hasJsonDetail && jsonOpen && (
             <button
               type="button"
-              onClick={() => setJsonOpen((v) => !v)}
-              title={jsonOpen ? t('row.collapseJson') : t('row.expandJson')}
-              className={`flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium transition ${
-                jsonOpen
-                  ? ''
-                  : 'text-[var(--vl-text-muted)] hover:bg-[var(--vl-surface-2)] hover:text-[var(--vl-text)]'
-              }`}
-              style={
-                jsonOpen
-                  ? { backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }
-                  : undefined
-              }
+              onClick={() => setJsonOpen(false)}
+              title={t('row.collapseJson')}
+              className="flex items-center gap-1 rounded px-1.5 py-0.5 text-vl-meta font-medium transition hover:opacity-85"
+              style={{ backgroundColor: 'var(--vl-accent-soft)', color: 'var(--vl-accent-text)' }}
             >
-              <BracketsCurly size={12} />
+              <BracketsCurly size={11} />
               <span>JSON</span>
             </button>
           )}
@@ -999,10 +1011,13 @@ export const LogEntryRow = memo(function LogEntryRow({
             <button
               type="button"
               onClick={() => setLocalStackOpen(!stackExpanded)}
-              className={`flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium transition ${
+              title={t(stackExpanded ? 'row.collapseStackTitle' : 'row.expandStackTitle', {
+                count: stackLines.length
+              })}
+              className={`flex items-center gap-1 rounded px-1.5 py-0.5 text-vl-meta font-medium tabular-nums transition ${
                 matchedInsideStack || stackExpanded
                   ? ''
-                  : 'text-[var(--vl-text-muted)] hover:bg-[var(--vl-surface-2)] hover:text-[var(--vl-text)]'
+                  : 'text-[var(--vl-text-muted)] group-hover:text-[var(--vl-text-secondary)] hover:bg-[var(--vl-surface-2)] hover:text-[var(--vl-text)]'
               }`}
               style={
                 matchedInsideStack
@@ -1021,7 +1036,7 @@ export const LogEntryRow = memo(function LogEntryRow({
 
       {/* Expandable multi-line body */}
       {hasMultilineBody && bodyOpen && (
-        <div className="mt-1.5 ml-2 max-h-[360px] overflow-auto rounded-md border border-[var(--vl-border)] bg-[var(--vl-code-bg)] px-3 py-2 font-mono text-[11.5px] leading-[1.55] text-[var(--vl-text-secondary)] @[740px]:ml-[48px]">
+        <div className="mt-1.5 ml-2 max-h-[360px] overflow-auto rounded-md border border-[var(--vl-border-subtle)] bg-[var(--vl-code-bg)] px-3 py-2 font-mono text-vl-meta leading-[1.6] text-[var(--vl-text-secondary)] @[740px]:ml-[40px]">
           {entry.multilineBody!.map((line, idx) => (
             <div key={idx} className="whitespace-pre">
               <LogMessageText text={line} regex={highlightRegex} />
@@ -1044,14 +1059,14 @@ export const LogEntryRow = memo(function LogEntryRow({
             onPickFieldValue={onPickFieldValue}
           />
         ) : (
-          <pre className="mt-1.5 ml-2 max-h-[380px] overflow-auto rounded-md border border-[var(--vl-border)] bg-[var(--vl-code-bg)] px-3 py-2 font-mono text-[11.5px] leading-[1.55] whitespace-pre-wrap break-words text-[var(--vl-text-secondary)] @[740px]:ml-[48px]">
+          <pre className="mt-1.5 ml-2 max-h-[380px] overflow-auto rounded-md border border-[var(--vl-border-subtle)] bg-[var(--vl-code-bg)] px-3 py-2 font-mono text-vl-meta leading-[1.6] whitespace-pre-wrap break-words text-[var(--vl-text-secondary)] @[740px]:ml-[40px]">
             <LogMessageText text={entry.rawHeader} regex={highlightRegex} />
           </pre>
         ))}
 
       {/* Collapsible Stack block */}
       {hasStack && stackExpanded && (
-        <div className="mt-1.5 ml-2 overflow-x-auto rounded-md border border-[var(--vl-border)] bg-[var(--vl-code-bg)] px-3 py-2 font-mono text-[11.5px] leading-[1.55] @[740px]:ml-[48px]">
+        <div className="mt-1.5 ml-2 overflow-x-auto rounded-md border border-[var(--vl-border-subtle)] bg-[var(--vl-code-bg)] px-3 py-2 font-mono text-vl-meta leading-[1.6] @[740px]:ml-[40px]">
           {stackLines.map((line, idx) => {
             const hasPhysicalStackLines = !entry.isJson && entry.endLine > entry.startLine
             const lineNo = hasPhysicalStackLines
@@ -1069,7 +1084,7 @@ export const LogEntryRow = memo(function LogEntryRow({
                 className="flex gap-2.5 whitespace-pre rounded px-1 -mx-1"
                 style={isMatchedLine ? { backgroundColor: 'var(--vl-warn-bg)' } : undefined}
               >
-                <span className="w-8 shrink-0 text-right text-[10.5px] text-[var(--vl-text-dim)] select-none">
+                <span className="w-8 shrink-0 text-right text-vl-meta text-[var(--vl-text-dim)] select-none">
                   {lineNo}
                 </span>
                 <span

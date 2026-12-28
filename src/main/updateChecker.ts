@@ -1150,11 +1150,21 @@ export class UpdateChecker {
 
       const hash = crypto.createHash('sha256')
       const out = fs.createWriteStream(partPath)
+      let writeError: Error | null = null
+      let rejectPendingWrite: ((err: Error) => void) | null = null
+      const onOutError = (err: Error): void => {
+        writeError = err
+        const rejectPending = rejectPendingWrite
+        rejectPendingWrite = null
+        rejectPending?.(err)
+      }
+      out.on('error', onOutError)
       const reader = response.body!.getReader()
       let downloaded = 0
 
       try {
         while (true) {
+          if (writeError) throw writeError
           const { done, value } = await reader.read()
           if (done) break
           resetIdleTimer()
@@ -1166,10 +1176,22 @@ export class UpdateChecker {
           }
 
           hash.update(value)
+          if (writeError) throw writeError
           if (!out.write(value)) {
             await new Promise<void>((resolve, reject) => {
-              out.once('drain', resolve)
-              out.once('error', reject)
+              if (writeError) {
+                reject(writeError)
+                return
+              }
+              const onDrain = (): void => {
+                rejectPendingWrite = null
+                resolve()
+              }
+              rejectPendingWrite = (err: Error): void => {
+                out.off('drain', onDrain)
+                reject(err)
+              }
+              out.once('drain', onDrain)
             })
           }
 
@@ -1178,11 +1200,23 @@ export class UpdateChecker {
         }
 
         await new Promise<void>((resolve, reject) => {
-          out.once('error', reject)
-          out.once('close', resolve)
+          if (writeError) {
+            reject(writeError)
+            return
+          }
+          const onClose = (): void => {
+            rejectPendingWrite = null
+            resolve()
+          }
+          rejectPendingWrite = (err: Error): void => {
+            out.off('close', onClose)
+            reject(err)
+          }
+          out.once('close', onClose)
           out.end()
         })
       } catch (streamErr) {
+        rejectPendingWrite = null
         out.destroy()
         try {
           await reader.cancel()
@@ -1190,6 +1224,8 @@ export class UpdateChecker {
           // ignore
         }
         throw streamErr
+      } finally {
+        out.off('error', onOutError)
       }
 
       if (this.downloadSeq !== seq) {

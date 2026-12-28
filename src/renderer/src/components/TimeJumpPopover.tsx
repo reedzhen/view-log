@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Clock } from '@phosphor-icons/react'
+import { Clock } from './icons'
 import { formatSecondsOfDay, parseTimeInputSeconds } from '../../../shared/timeline'
 import { useAnimatedPresence, usePopoverDismiss } from '../hooks/useAnimatedPresence'
 import { useI18n } from '../i18n'
@@ -77,15 +77,18 @@ export function TimeJumpPopover({
         data-testid="time-jump-trigger"
         onClick={() => setOpen((v) => !v)}
         title={t('timeJump.buttonTitle')}
-        className="flex h-4.5 items-center gap-1 rounded border px-1.5 font-sans text-[10.5px] font-medium transition"
+        className={`flex h-4.5 items-center gap-1 rounded px-1.5 font-sans text-vl-meta font-medium transition ${
+          open
+            ? ''
+            : 'text-[var(--vl-text-muted)] hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]'
+        }`}
         style={
           open
             ? {
-                borderColor: 'var(--vl-accent)',
                 backgroundColor: 'var(--vl-accent-soft)',
                 color: 'var(--vl-accent-text)'
               }
-            : { borderColor: 'var(--vl-border)', color: 'var(--vl-text-muted)' }
+            : undefined
         }
       >
         <Clock size={11} />
@@ -100,11 +103,11 @@ export function TimeJumpPopover({
           className="p-3"
         >
           <div className="mb-2 flex items-baseline justify-between gap-2">
-            <p className="text-xs font-semibold text-[var(--vl-text)]">{t('timeJump.title')}</p>
+            <p className="text-vl-body font-semibold text-[var(--vl-text)]">{t('timeJump.title')}</p>
             {fileTimeSpan && (
               <span
                 data-testid="time-jump-span"
-                className="truncate font-mono text-[10px] tabular-nums text-[var(--vl-text-dim)]"
+                className="truncate font-mono text-vl-meta tabular-nums text-[var(--vl-text-dim)]"
               >
                 {fileTimeSpan.start.slice(0, 5)} ~ {fileTimeSpan.end.slice(0, 5)}
               </span>
@@ -124,13 +127,13 @@ export function TimeJumpPopover({
               placeholder={t('timeJump.placeholder')}
               aria-invalid={invalid || undefined}
               style={invalid ? { borderColor: 'var(--vl-erro)' } : undefined}
-              className="h-7 min-w-0 flex-1 rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2 font-mono text-xs text-[var(--vl-text)] placeholder:font-sans placeholder:text-[var(--vl-text-dim)] focus:border-[var(--vl-accent)] focus:outline-none"
+              className="h-7 min-w-0 flex-1 rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2 font-mono text-vl-body text-[var(--vl-text)] placeholder:font-sans placeholder:text-[var(--vl-text-dim)] focus:border-[var(--vl-accent)] focus:outline-none"
             />
             <button
               type="submit"
               data-testid="time-jump-submit"
               disabled={jumping || !input.trim()}
-              className="h-7 shrink-0 rounded-md px-2.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-45"
+              className="h-7 shrink-0 rounded-md px-2.5 text-vl-body font-medium transition disabled:cursor-not-allowed disabled:opacity-45"
               style={{
                 backgroundColor: 'var(--vl-accent)',
                 color: 'var(--vl-accent-fg)'
@@ -141,7 +144,7 @@ export function TimeJumpPopover({
           </form>
 
           {invalid && (
-            <p className="mt-1 text-[10.5px]" style={{ color: 'var(--vl-erro)' }}>
+            <p className="mt-1 text-vl-meta" style={{ color: 'var(--vl-erro)' }}>
               {t('timeJump.invalidInput')}
             </p>
           )}
@@ -163,7 +166,7 @@ export function TimeJumpPopover({
                       setInput(formatSecondsOfDay(target, true))
                       void submitSeconds(target)
                     }}
-                    className="h-5 rounded border border-[var(--vl-border-subtle)] bg-[var(--vl-bg)] px-1.5 font-mono text-[10.5px] text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] hover:text-[var(--vl-accent-text)] disabled:opacity-45"
+                    className="h-5 rounded border border-[var(--vl-border-subtle)] bg-[var(--vl-bg)] px-1.5 font-mono text-vl-meta text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] hover:text-[var(--vl-accent-text)] disabled:opacity-45"
                   >
                     -{key}
                   </button>
@@ -176,7 +179,7 @@ export function TimeJumpPopover({
               onClick={() => {
                 void onJumpToStart().then(() => setOpen(false))
               }}
-              className="h-5 rounded border border-[var(--vl-border-subtle)] bg-[var(--vl-bg)] px-1.5 text-[10.5px] text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] hover:text-[var(--vl-accent-text)] disabled:opacity-45"
+              className="h-5 rounded border border-[var(--vl-border-subtle)] bg-[var(--vl-bg)] px-1.5 text-vl-meta text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] hover:text-[var(--vl-accent-text)] disabled:opacity-45"
             >
               {t('timeJump.fileStart')}
             </button>
@@ -188,7 +191,7 @@ export function TimeJumpPopover({
                 onClick={() => {
                   void onJumpToLatest().then(() => setOpen(false))
                 }}
-                className="h-5 rounded border border-[var(--vl-border-subtle)] bg-[var(--vl-bg)] px-1.5 text-[10.5px] text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] hover:text-[var(--vl-accent-text)] disabled:opacity-45"
+                className="h-5 rounded border border-[var(--vl-border-subtle)] bg-[var(--vl-bg)] px-1.5 text-vl-meta text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] hover:text-[var(--vl-accent-text)] disabled:opacity-45"
               >
                 {t('app.backToLatest')}
               </button>

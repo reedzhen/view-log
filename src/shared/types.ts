@@ -42,7 +42,7 @@ export type ThemeMode = 'system' | 'light' | 'dark'
 
 export type IdleTimeoutMinutes = 0 | 5 | 15 | 30 | 60
 
-export type DefaultDateRange = '7d' | '30d' | 'all'
+export type DefaultDateRange = '1d' | '7d' | 'all'
 
 export interface IdleDisconnectPolicy {
   /** Auto-disconnect SSH after N minutes of inactivity; 0 disables auto-disconnect. */
@@ -486,8 +486,6 @@ export interface IssueCluster {
   affectedCtx: string[]
   searchKeyword: string
   sampleEntry: LogEntry
-  /** Occurrences per hour of day (24 slots); entries without a parsable time are not counted. */
-  hourly: number[]
 }
 
 export interface FileIssueReport {
@@ -498,7 +496,6 @@ export interface FileIssueReport {
   clusterCount: number
   truncated: boolean
   sampleFrom: AnalyzeSampleMode
-  durationMs: number
   clusters: IssueCluster[]
 }
 

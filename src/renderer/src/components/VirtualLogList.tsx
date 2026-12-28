@@ -22,10 +22,11 @@ export interface VirtualLogListHandle {
 interface VirtualLogListProps {
   entries: LogEntry[]
   resetKey?: string
+  focusedEntryId?: string | null
   header?: ReactNode
   footer?: ReactNode
   emptyOrLoading?: ReactNode
-  renderRow: (entry: LogEntry) => ReactNode
+  renderRow: (entry: LogEntry, isFocused: boolean) => ReactNode
 }
 
 const DEFAULT_ROW_HEIGHT = 42
@@ -35,7 +36,8 @@ const MAX_STALE_HEIGHT_CACHE = 2000
 
 interface VirtualRowProps {
   entry: LogEntry
-  renderRow: (entry: LogEntry) => ReactNode
+  isFocused: boolean
+  renderRow: (entry: LogEntry, isFocused: boolean) => ReactNode
   observerRef: MutableRefObject<ResizeObserver | null>
   rowNodesRef: MutableRefObject<Map<string, HTMLElement>>
 }
@@ -46,6 +48,7 @@ interface VirtualRowProps {
  */
 const VirtualRow = memo(function VirtualRow({
   entry,
+  isFocused,
   renderRow,
   observerRef,
   rowNodesRef
@@ -68,14 +71,14 @@ const VirtualRow = memo(function VirtualRow({
 
   return (
     <div ref={nodeRef} data-vrow-id={id}>
-      {renderRow(entry)}
+      {renderRow(entry, isFocused)}
     </div>
   )
 })
 
 export const VirtualLogList = memo(
   forwardRef<VirtualLogListHandle, VirtualLogListProps>(function VirtualLogList(
-    { entries, resetKey, header, footer, emptyOrLoading, renderRow },
+    { entries, resetKey, focusedEntryId = null, header, footer, emptyOrLoading, renderRow },
     ref
   ) {
     const containerRef = useRef<HTMLDivElement | null>(null)
@@ -87,7 +90,22 @@ export const VirtualLogList = memo(
     const [viewportHeight, setViewportHeight] = useState(720)
     const [measureTick, setMeasureTick] = useState(0)
     const rafScrollRef = useRef<number | null>(null)
+    const scrollBottomRafRef = useRef<{ outer: number | null; inner: number | null }>({
+      outer: null,
+      inner: null
+    })
     const alignTimerRef = useRef<number | null>(null)
+
+    const cancelScrollBottomRaf = useCallback(() => {
+      if (scrollBottomRafRef.current.outer !== null) {
+        cancelAnimationFrame(scrollBottomRafRef.current.outer)
+        scrollBottomRafRef.current.outer = null
+      }
+      if (scrollBottomRafRef.current.inner !== null) {
+        cancelAnimationFrame(scrollBottomRafRef.current.inner)
+        scrollBottomRafRef.current.inner = null
+      }
+    }, [])
 
     // Clear measured height cache and scroll offset when switching files
     useEffect(() => {
@@ -178,7 +196,6 @@ export const VirtualLogList = memo(
         return { startIdx: 0, endIdx: n }
       }
       const effectiveScrollTop = Math.min(scrollTop, Math.max(0, totalHeight - viewportHeight))
-      // Binary search first row whose bottom > effectiveScrollTop
       let lo = 0
       let hi = n - 1
       while (lo < hi) {
@@ -217,16 +234,18 @@ export const VirtualLogList = memo(
         if (rafScrollRef.current !== null) {
           cancelAnimationFrame(rafScrollRef.current)
         }
+        cancelScrollBottomRaf()
         if (alignTimerRef.current !== null) {
           window.clearTimeout(alignTimerRef.current)
         }
       }
-    }, [])
+    }, [cancelScrollBottomRaf])
 
     useImperativeHandle(
       ref,
       () => ({
         scrollToTop: () => {
+          cancelScrollBottomRaf()
           requestAnimationFrame(() => {
             if (containerRef.current) {
               containerRef.current.scrollTop = 0
@@ -235,14 +254,19 @@ export const VirtualLogList = memo(
           })
         },
         scrollToBottom: () => {
-          requestAnimationFrame(() => {
+          cancelScrollBottomRaf()
+          scrollBottomRafRef.current.outer = requestAnimationFrame(() => {
+            scrollBottomRafRef.current.outer = null
             const apply = (): void => {
               if (!containerRef.current) return
               containerRef.current.scrollTop = containerRef.current.scrollHeight
               setScrollTop(containerRef.current.scrollTop)
             }
             apply()
-            requestAnimationFrame(apply)
+            scrollBottomRafRef.current.inner = requestAnimationFrame(() => {
+              scrollBottomRafRef.current.inner = null
+              apply()
+            })
           })
         },
         scrollToEntryId: (entryId: string) => {
@@ -250,6 +274,7 @@ export const VirtualLogList = memo(
           if (idx === -1) return
           const container = containerRef.current
           if (!container) return
+          cancelScrollBottomRaf()
           if (rafScrollRef.current !== null) {
             cancelAnimationFrame(rafScrollRef.current)
             rafScrollRef.current = null
@@ -290,7 +315,7 @@ export const VirtualLogList = memo(
           alignTarget(2)
         }
       }),
-      [entries, offsets, shouldVirtualize, viewportHeight]
+      [entries, offsets, shouldVirtualize, viewportHeight, cancelScrollBottomRaf]
     )
 
     const visibleSlice = shouldVirtualize ? entries.slice(startIdx, endIdx) : entries
@@ -307,19 +332,21 @@ export const VirtualLogList = memo(
         {emptyOrLoading ?? (
           <div>
             {topSpacer > 0 && <div style={{ height: `${topSpacer}px` }} aria-hidden="true" />}
-            {visibleSlice.map((entry) =>
-              shouldVirtualize ? (
+            {visibleSlice.map((entry) => {
+              const isFocused = focusedEntryId !== null && entry.id === focusedEntryId
+              return shouldVirtualize ? (
                 <VirtualRow
                   key={entry.id}
                   entry={entry}
+                  isFocused={isFocused}
                   renderRow={renderRow}
                   observerRef={observerRef}
                   rowNodesRef={rowNodesRef}
                 />
               ) : (
-                <div key={entry.id}>{renderRow(entry)}</div>
+                <div key={entry.id}>{renderRow(entry, isFocused)}</div>
               )
-            )}
+            })}
             {bottomSpacer > 0 && <div style={{ height: `${bottomSpacer}px` }} aria-hidden="true" />}
             {footer}
           </div>

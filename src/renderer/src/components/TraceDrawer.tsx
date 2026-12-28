@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Eraser, FileCode, GitBranch } from '@phosphor-icons/react'
+import { Eraser, FileCode, GitBranch } from './icons'
 import { desensitizeText, getEntryRawText } from '../../../shared/logEntry'
 import {
   diffParsedTimestampMs,
@@ -150,7 +150,7 @@ export function TraceDrawer({
   }
 
   const handleCopyTraceForAi = async (): Promise<void> => {
-    if (!onCopyForAi || buildingAi) return
+    if (buildingAi) return
     setBuildingAi(true)
     try {
       const ok = await onCopyForAi()

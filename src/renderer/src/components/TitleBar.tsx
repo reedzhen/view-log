@@ -6,18 +6,18 @@ import {
   MagnifyingGlass,
   SidebarSimple,
   X
-} from '@phosphor-icons/react'
+} from './icons'
 import type {
   AppUpdateState,
   ConnectionStatus,
   LogFileItem,
   McpRuntimeState
 } from '../../../shared/types'
-import { usePopoverDismiss } from '../hooks/useAnimatedPresence'
+import { useAnimatedPresence, usePopoverDismiss } from '../hooks/useAnimatedPresence'
 import { useI18n } from '../i18n'
 import { formatBytes } from '../utils/format'
 import { AppLogo } from './AppLogo'
-import { TestBuildBadge } from './SlideOverDrawer'
+import { AnchoredPopoverPanel } from './SlideOverDrawer'
 import {
   deriveUpdateView,
   runUpdateIpc,
@@ -33,7 +33,6 @@ interface TitleBarProps {
   isFullScreen: boolean
   refreshing: boolean
   selectedFile?: LogFileItem | null
-  entryCount?: number
   mcpState?: McpRuntimeState | null
   updateState?: AppUpdateState | null
   connectionSlot: ReactNode
@@ -48,6 +47,26 @@ interface TitleBarProps {
   showToast: (kind: 'info' | 'error', text: string) => void
 }
 
+const IS_TEST_BUILD = typeof __VIEWLOG_TEST_BUILD__ !== 'undefined' && __VIEWLOG_TEST_BUILD__
+
+function TestBuildBadge({ testId }: { testId: string }): React.JSX.Element | null {
+  const { t } = useI18n()
+  if (!IS_TEST_BUILD) return null
+  return (
+    <span
+      data-testid={testId}
+      className="inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[10px] leading-none font-medium select-none"
+      style={{
+        borderColor: 'color-mix(in srgb, var(--vl-warn) 38%, transparent)',
+        backgroundColor: 'var(--vl-warn-bg)',
+        color: 'var(--vl-warn)'
+      }}
+    >
+      {t('titlebar.testBuildBadge')}
+    </span>
+  )
+}
+
 export function TitleBar({
   status,
   showingHome,
@@ -55,7 +74,6 @@ export function TitleBar({
   isFullScreen,
   refreshing,
   selectedFile,
-  entryCount,
   mcpState,
   updateState,
   connectionSlot,
@@ -77,6 +95,10 @@ export function TitleBar({
   const globalSearchShortcut = isMac ? 'Cmd+Shift+F' : 'Ctrl+Shift+F'
 
   const [updatePopoverOpen, setUpdatePopoverOpen] = useState(false)
+  const { mounted: updatePopoverMounted, visible: updatePopoverVisible } = useAnimatedPresence(
+    updatePopoverOpen,
+    160
+  )
   const updateMenuRef = useRef<HTMLDivElement | null>(null)
 
   const upd = deriveUpdateView(updateState)
@@ -114,14 +136,14 @@ export function TitleBar({
       className={`app-drag relative z-30 flex h-10 shrink-0 items-center justify-between px-3 transition-[padding,background-color,border-color] duration-200 vl-ease-spring ${
         showingHome
           ? 'border-b border-transparent bg-transparent'
-          : 'border-b border-[var(--vl-border)] bg-[var(--vl-surface)]'
+          : 'border-b border-[var(--vl-border-subtle)] bg-[var(--vl-surface)]'
       } ${isMac && !isFullScreen ? 'pl-[78px]' : 'pl-3'} ${isWin ? 'pr-[142px]' : 'pr-3'}`}
     >
-      <div className="mr-2 flex min-w-0 flex-1 items-center gap-2">
+      <div className="mr-2 flex min-w-0 flex-1 items-center gap-1.5">
         {showingHome ? (
           <div className="flex select-none items-center gap-2">
             {(isFullScreen || !isMac) && <AppLogo size={18} />}
-            <span className="text-[12.5px] font-medium tracking-tight text-[var(--vl-text-muted)]">
+            <span className="text-vl-body font-medium tracking-tight text-[var(--vl-text-muted)]">
               ViewLog
             </span>
             <TestBuildBadge testId="titlebar-test-badge" />
@@ -132,11 +154,11 @@ export function TitleBar({
               type="button"
               onClick={onGoHome}
               title={t('titlebar.goHome')}
+              aria-label={t('titlebar.goHome')}
               data-testid="go-home-btn"
-              className="app-no-drag group flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-[var(--vl-text)] transition hover:bg-[var(--vl-hover)]"
+              className="app-no-drag group flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1 text-[var(--vl-text)] transition hover:bg-[var(--vl-hover)]"
             >
               <AppLogo size={18} />
-              <span className="text-[13px] font-semibold tracking-tight">ViewLog</span>
               <TestBuildBadge testId="titlebar-test-badge" />
             </button>
 
@@ -151,25 +173,23 @@ export function TitleBar({
 
             {connectionSlot}
 
-            {selectedFile && (
+            {!sidebarOpen && selectedFile && (
               <div
-                className="flex min-w-0 items-center gap-1.5 select-none"
+                className="ml-0.5 flex min-w-0 items-center gap-1.5 border-l border-[var(--vl-border-subtle)] pl-2.5 select-none"
                 title={`${selectedFile.relativePath} · ${formatBytes(selectedFile.size)}`}
               >
-                <span className="shrink-0 text-xs text-[var(--vl-text-dim)]">/</span>
                 {selectedFile.directory && (
-                  <span className="hidden shrink-0 font-mono text-[11.5px] text-[var(--vl-text-muted)] md:inline">
-                    {selectedFile.directory} /
-                  </span>
+                  <>
+                    <span className="hidden shrink-0 text-vl-meta text-[var(--vl-text-muted)] md:inline">
+                      {selectedFile.directory}
+                    </span>
+                    <span className="hidden shrink-0 text-vl-meta text-[var(--vl-text-dim)] opacity-60 md:inline">
+                      ·
+                    </span>
+                  </>
                 )}
-                <span className="truncate font-mono text-[12px] font-medium text-[var(--vl-text)]">
+                <span className="truncate font-mono text-vl-body font-medium text-[var(--vl-text)]">
                   {selectedFile.name}
-                </span>
-                <span className="hidden shrink-0 font-mono text-[11px] tabular-nums text-[var(--vl-text-dim)] lg:inline">
-                  {formatBytes(selectedFile.size)}
-                  {typeof entryCount === 'number'
-                    ? ` · ${t('toolbar.entriesCount', { count: entryCount })}`
-                    : ''}
                 </span>
               </div>
             )}
@@ -191,7 +211,7 @@ export function TitleBar({
             onClick={onResumeSession}
             title={homeSessionTooltip}
             data-testid="resume-session-btn"
-            className="flex min-w-0 items-center gap-1.5 rounded-l-full py-1 pr-2 pl-2.5 text-[11.5px] transition hover:bg-[var(--vl-hover)]"
+            className="flex min-w-0 items-center gap-1.5 rounded-l-full py-1 pr-2 pl-2.5 text-vl-meta transition hover:bg-[var(--vl-hover)]"
           >
             <span
               className="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -238,7 +258,7 @@ export function TitleBar({
               data-testid="titlebar-update-pill"
               onClick={() => setUpdatePopoverOpen((v) => !v)}
               title={t('titlebar.updateTitle', { version: latestVersion })}
-              className="inline-flex h-6 items-center gap-1 rounded-full border px-2 font-mono text-[10.5px] font-medium transition hover:opacity-90"
+              className="inline-flex h-6 items-center gap-1 rounded-full border px-2 font-mono text-vl-meta font-medium transition hover:opacity-90"
               style={{
                 borderColor: 'color-mix(in srgb, var(--vl-accent) 38%, transparent)',
                 backgroundColor: 'var(--vl-accent-soft)',
@@ -249,103 +269,108 @@ export function TitleBar({
               <span>{updatePillLabel}</span>
             </button>
 
-            {updatePopoverOpen && (
-              <div
-                data-testid="titlebar-update-popover"
-                role="dialog"
-                aria-label={t('titlebar.updatePopoverTitle', { version: latestVersion })}
-                className="absolute top-full right-0 z-50 mt-2 w-[312px] rounded-xl border border-[var(--vl-border)] bg-[var(--vl-bg)] p-3.5 shadow-2xl"
+            {updatePopoverMounted && (
+              <AnchoredPopoverPanel
+                visible={updatePopoverVisible}
+                widthClass="w-[312px]"
+                testId="titlebar-update-popover"
+                className="bg-[var(--vl-bg)] p-3.5"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--vl-text)]">
-                    <ArrowCircleUp size={15} style={{ color: 'var(--vl-accent-text)' }} />
-                    <span>{t('titlebar.updatePopoverTitle', { version: latestVersion })}</span>
-                  </div>
-                  {updateState?.currentVersion && (
-                    <span className="font-mono text-[10.5px] text-[var(--vl-text-dim)]">
-                      {t('titlebar.updateCurrentVersion', { version: updateState.currentVersion })}
-                    </span>
-                  )}
-                </div>
-
-                <div className="mt-2.5 max-h-40 overflow-y-auto rounded-lg border border-[var(--vl-border-subtle)] bg-[var(--vl-surface)] px-2.5 py-2 text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--vl-text-secondary)]">
-                  {updateState?.releaseNotes || t('titlebar.updateNotesFallback')}
-                </div>
-
-                {updateDownloading && (
-                  <div className="mt-2.5 space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px] text-[var(--vl-text-muted)]">
-                      <span>
-                        {t('settings.update.downloading', {
-                          latest: latestVersion,
-                          progress: downloadPercent
-                        })}
-                      </span>
-                      {transferText && (
-                        <span className="font-mono text-[10.5px] tabular-nums">{transferText}</span>
-                      )}
+                <div
+                  role="dialog"
+                  aria-label={t('titlebar.updatePopoverTitle', { version: latestVersion })}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-vl-body font-semibold text-[var(--vl-text)]">
+                      <ArrowCircleUp size={15} style={{ color: 'var(--vl-accent-text)' }} />
+                      <span>{t('titlebar.updatePopoverTitle', { version: latestVersion })}</span>
                     </div>
-                    <UpdateProgressBar percent={downloadPercent} />
+                    {updateState?.currentVersion && (
+                      <span className="font-mono text-vl-meta text-[var(--vl-text-dim)]">
+                        {t('titlebar.updateCurrentVersion', { version: updateState.currentVersion })}
+                      </span>
+                    )}
                   </div>
-                )}
 
-                {updateDownloaded && (
-                  <p className="mt-2.5 text-[11px] leading-relaxed text-[var(--vl-accent-text)]">
-                    {updateMode === 'auto'
-                      ? t('settings.update.downloadedAuto', { latest: latestVersion })
-                      : t('settings.update.downloadedInstaller', { latest: latestVersion })}
-                  </p>
-                )}
+                  <div className="mt-2.5 max-h-40 overflow-y-auto rounded-lg border border-[var(--vl-border-subtle)] bg-[var(--vl-surface)] px-2.5 py-2 text-vl-meta leading-relaxed whitespace-pre-wrap text-[var(--vl-text-secondary)]">
+                    {updateState?.releaseNotes || t('titlebar.updateNotesFallback')}
+                  </div>
 
-                <div className="mt-3 flex items-center justify-between gap-2">
-                  {updateDownloading ? (
-                    <button
-                      type="button"
-                      data-testid="titlebar-update-cancel-btn"
-                      onClick={() => runUpdateIpc(() => window.viewLog.cancelUpdateDownload(), showToast)}
-                      className="rounded-md px-2 py-1 text-[11.5px] text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
-                    >
-                      {t('settings.update.cancelDownload')}
-                    </button>
-                  ) : (
-                    <>
+                  {updateDownloading && (
+                    <div className="mt-2.5 space-y-1.5">
+                      <div className="flex items-center justify-between text-vl-meta text-[var(--vl-text-muted)]">
+                        <span>
+                          {t('settings.update.downloading', {
+                            latest: latestVersion,
+                            progress: downloadPercent
+                          })}
+                        </span>
+                        {transferText && (
+                          <span className="font-mono text-vl-meta tabular-nums">{transferText}</span>
+                        )}
+                      </div>
+                      <UpdateProgressBar percent={downloadPercent} />
+                    </div>
+                  )}
+
+                  {updateDownloaded && (
+                    <p className="mt-2.5 text-vl-meta leading-relaxed text-[var(--vl-accent-text)]">
+                      {updateMode === 'auto'
+                        ? t('settings.update.downloadedAuto', { latest: latestVersion })
+                        : t('settings.update.downloadedInstaller', { latest: latestVersion })}
+                    </p>
+                  )}
+
+                  <div className="mt-3 flex items-center justify-between gap-2">
+                    {updateDownloading ? (
                       <button
                         type="button"
-                        data-testid={
-                          updateDownloaded
-                            ? 'titlebar-update-later-btn'
-                            : 'titlebar-update-dismiss-btn'
-                        }
-                        onClick={() => {
-                          if (!updateDownloaded) {
-                            void window.viewLog.dismissUpdateVersion(latestVersion).catch(() => {})
-                          }
-                          setUpdatePopoverOpen(false)
-                        }}
-                        className="rounded-md px-2 py-1 text-[11.5px] text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+                        data-testid="titlebar-update-cancel-btn"
+                        onClick={() => runUpdateIpc(() => window.viewLog.cancelUpdateDownload(), showToast)}
+                        className="rounded-md px-2 py-1 text-vl-meta text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
                       >
-                        {updateDownloaded ? t('titlebar.updateLater') : t('titlebar.updateDismiss')}
+                        {t('settings.update.cancelDownload')}
                       </button>
-                      <UpdatePrimaryButton
-                        downloaded={updateDownloaded}
-                        installMode={updateMode}
-                        testId={
-                          updateDownloaded
-                            ? 'titlebar-update-install-btn'
-                            : 'titlebar-update-download-btn'
-                        }
-                        className="gap-1.5 px-3 py-1.5 text-[11.5px]"
-                        onClick={() =>
-                          triggerUpdatePrimaryAction(upd, showToast, {
-                            onClosePopover: () => setUpdatePopoverOpen(false),
-                            toastDownloadError: true
-                          })
-                        }
-                      />
-                    </>
-                  )}
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          data-testid={
+                            updateDownloaded
+                              ? 'titlebar-update-later-btn'
+                              : 'titlebar-update-dismiss-btn'
+                          }
+                          onClick={() => {
+                            if (!updateDownloaded) {
+                              void window.viewLog.dismissUpdateVersion(latestVersion).catch(() => {})
+                            }
+                            setUpdatePopoverOpen(false)
+                          }}
+                          className="rounded-md px-2 py-1 text-vl-meta text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+                        >
+                          {updateDownloaded ? t('titlebar.updateLater') : t('titlebar.updateDismiss')}
+                        </button>
+                        <UpdatePrimaryButton
+                          downloaded={updateDownloaded}
+                          installMode={updateMode}
+                          testId={
+                            updateDownloaded
+                              ? 'titlebar-update-install-btn'
+                              : 'titlebar-update-download-btn'
+                          }
+                          className="gap-1.5 px-3 py-1.5 text-vl-meta"
+                          onClick={() =>
+                            triggerUpdatePrimaryAction(upd, showToast, {
+                              onClosePopover: () => setUpdatePopoverOpen(false),
+                              toastDownloadError: true
+                            })
+                          }
+                        />
+                      </>
+                    )}
+                  </div>
                 </div>
-              </div>
+              </AnchoredPopoverPanel>
             )}
           </div>
         )}
@@ -359,12 +384,7 @@ export function TitleBar({
               endpoint: mcpState.endpoint.replace(/^http:\/\//, ''),
               count: mcpState.totalCalls
             })}
-            className="mr-0.5 inline-flex h-6 items-center gap-1.5 rounded-full border px-2 font-mono text-[10.5px] font-medium transition hover:opacity-90"
-            style={{
-              borderColor: 'color-mix(in srgb, var(--vl-ctx) 35%, transparent)',
-              backgroundColor: 'var(--vl-ctx-bg)',
-              color: 'var(--vl-ctx)'
-            }}
+            className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 font-mono text-vl-meta font-medium text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
           >
             <span
               className="h-1.5 w-1.5 rounded-full"

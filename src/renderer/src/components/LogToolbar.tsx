@@ -3,7 +3,6 @@ import {
   ArrowsInLineVertical,
   ArrowsOutLineVertical,
   Broadcast,
-  CaretDown,
   ClockCounterClockwise,
   MagnifyingGlass,
   SortAscending,
@@ -12,7 +11,7 @@ import {
   TextAa,
   WarningCircle,
   X
-} from '@phosphor-icons/react'
+} from './icons'
 import type { SearchCondition } from '../../../shared/searchQuery'
 import type { LogFileItem, LogLevel } from '../../../shared/types'
 import { usePopoverDismiss } from '../hooks/useAnimatedPresence'
@@ -79,12 +78,12 @@ export function LogSearchForm({
   const renderFlagBadges = (item: Pick<SearchCondition, 'isRegex' | 'caseSensitive'>) => (
     <>
       {item.isRegex && (
-        <span className="shrink-0 rounded bg-[var(--vl-accent-soft)] px-1 font-mono text-[10px] text-[var(--vl-accent-text)]">
+        <span className="shrink-0 rounded bg-[var(--vl-accent-soft)] px-1 font-mono text-vl-meta text-[var(--vl-accent-text)]">
           .*
         </span>
       )}
       {item.caseSensitive && (
-        <span className="shrink-0 rounded bg-[var(--vl-accent-soft)] px-1 font-mono text-[10px] text-[var(--vl-accent-text)]">
+        <span className="shrink-0 rounded bg-[var(--vl-accent-soft)] px-1 font-mono text-vl-meta text-[var(--vl-accent-text)]">
           Aa
         </span>
       )}
@@ -108,7 +107,7 @@ export function LogSearchForm({
     >
       <div
         style={invalidRegex ? { borderColor: 'var(--vl-erro)' } : undefined}
-        className={`flex w-full items-center gap-1.5 rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] pr-1 pl-2.5 focus-within:border-[var(--vl-accent)] ${fieldHeightClass}`}
+        className={`flex w-full items-center gap-1.5 rounded-md border border-[var(--vl-border-subtle)] bg-[var(--vl-bg)]/80 pr-1 pl-2.5 transition focus-within:border-[var(--vl-accent)] focus-within:bg-[var(--vl-bg)] ${fieldHeightClass}`}
       >
         <MagnifyingGlass size={13} className="shrink-0 text-[var(--vl-text-dim)]" />
         <input
@@ -139,7 +138,7 @@ export function LogSearchForm({
           aria-invalid={invalidRegex || undefined}
           title={invalidRegex ? t('toolbar.invalidRegex') : undefined}
           placeholder={placeholder}
-          className="h-full min-w-0 flex-1 bg-transparent font-mono text-xs text-[var(--vl-text)] placeholder:font-sans placeholder:text-[var(--vl-text-dim)] focus:outline-none"
+          className="h-full min-w-0 flex-1 bg-transparent font-mono text-vl-body text-[var(--vl-text)] placeholder:font-sans placeholder:text-[var(--vl-text-dim)] focus:outline-none"
         />
 
         <div className="flex shrink-0 items-center gap-0.5">
@@ -157,10 +156,10 @@ export function LogSearchForm({
             type="button"
             onClick={onToggleCaseSensitive}
             title={t('toolbar.caseSensitive')}
-            className={`flex w-6 items-center justify-center rounded text-xs transition hover:bg-[var(--vl-hover)] ${controlHeightClass}`}
+            className={`flex w-6 items-center justify-center rounded text-vl-meta transition hover:bg-[var(--vl-hover)] ${controlHeightClass}`}
             style={
               caseSensitive
-                ? { backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }
+                ? { backgroundColor: 'var(--vl-accent-soft)', color: 'var(--vl-accent-text)' }
                 : { color: 'var(--vl-text-muted)' }
             }
           >
@@ -170,10 +169,10 @@ export function LogSearchForm({
             type="button"
             onClick={onToggleRegex}
             title={t('toolbar.regexMode')}
-            className={`flex items-center justify-center rounded px-1.5 font-mono text-[11px] font-semibold transition hover:bg-[var(--vl-hover)] ${controlHeightClass}`}
+            className={`flex items-center justify-center rounded px-1.5 font-mono text-vl-meta font-semibold transition hover:bg-[var(--vl-hover)] ${controlHeightClass}`}
             style={
               isRegex
-                ? { backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }
+                ? { backgroundColor: 'var(--vl-accent-soft)', color: 'var(--vl-accent-text)' }
                 : { color: 'var(--vl-text-muted)' }
             }
           >
@@ -191,11 +190,11 @@ export function LogSearchForm({
         >
           {showLevelBar && onToggleLevel && (
             <div
-              className={`flex shrink-0 flex-wrap items-center gap-1.5 px-3 py-2 text-[11px] ${
+              className={`flex shrink-0 flex-wrap items-center gap-1.5 px-3 py-2 text-vl-meta ${
                 showRecent ? 'border-b border-[var(--vl-border-subtle)]' : ''
               }`}
             >
-              <span className="text-[10.5px] text-[var(--vl-text-dim)]">
+              <span className="text-vl-meta text-[var(--vl-text-dim)]">
                 {t('toolbar.quickLevelLabel')}
               </span>
               {LEVEL_CHIPS.map(({ level, label, colorVar, bgVar }) => {
@@ -206,7 +205,7 @@ export function LogSearchForm({
                     type="button"
                     data-testid={`quick-level-${level.toLowerCase()}`}
                     onClick={() => onToggleLevel(level)}
-                    className="rounded border px-1.5 py-0.5 font-mono text-[10.5px] font-semibold transition hover:opacity-85"
+                    className="rounded border px-1.5 py-0.5 font-mono text-vl-meta font-semibold transition hover:opacity-85"
                     style={
                       active
                         ? {
@@ -230,7 +229,7 @@ export function LogSearchForm({
 
           {showRecent && (
             <div className="min-h-0 flex-1 overflow-y-auto pb-1">
-              <div className="flex items-center justify-between px-3 pt-2 pb-1 text-[10.5px] text-[var(--vl-text-dim)]">
+              <div className="flex items-center justify-between px-3 pt-2 pb-1 text-vl-meta text-[var(--vl-text-dim)]">
                 <span>{t('recentSearch.listTitle')}</span>
                 <button
                   type="button"
@@ -257,7 +256,7 @@ export function LogSearchForm({
                       onApplyRecentSearch(item)
                       setListDismissed(true)
                     }}
-                    className="min-w-0 flex-1 truncate text-left font-mono text-[11.5px] text-[var(--vl-text)]"
+                    className="min-w-0 flex-1 truncate text-left font-mono text-vl-body text-[var(--vl-text)]"
                   >
                     {item.query}
                   </button>
@@ -334,45 +333,6 @@ export function SortAndStackControls({
   )
 }
 
-export function CompactSelect({
-  value,
-  ariaLabel,
-  title,
-  testId,
-  wrapperClassName = 'h-8 shrink-0',
-  selectClassName = 'border-[var(--vl-border)] text-[var(--vl-text-secondary)]',
-  onChange,
-  children
-}: {
-  value: string | number
-  ariaLabel: string
-  title?: string
-  testId?: string
-  wrapperClassName?: string
-  selectClassName?: string
-  onChange: (value: string) => void
-  children: ReactNode
-}): React.JSX.Element {
-  return (
-    <div className={`relative flex items-center ${wrapperClassName}`}>
-      <select
-        data-testid={testId}
-        aria-label={ariaLabel}
-        title={title}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className={`h-full cursor-pointer appearance-none rounded-md border bg-[var(--vl-bg)] pr-5 pl-2 text-[11px] transition hover:border-[var(--vl-accent)] focus:border-[var(--vl-accent)] focus:outline-none ${selectClassName}`}
-      >
-        {children}
-      </select>
-      <CaretDown
-        size={10}
-        className="pointer-events-none absolute right-1.5 text-[var(--vl-text-dim)]"
-      />
-    </div>
-  )
-}
-
 interface LogToolbarProps {
   file: LogFileItem
   searchInputRef: RefObject<HTMLInputElement | null>
@@ -431,9 +391,9 @@ export function LogToolbar({
   const { t } = useI18n()
 
   return (
-    <div className="shrink-0 border-b border-[var(--vl-border)] bg-[var(--vl-surface)] px-3 py-1.5 @[720px]:px-3.5">
-      {/* Unified single-row toolbar */}
-      <div className="flex flex-wrap items-center gap-2">
+    <div className="shrink-0 border-b border-[var(--vl-border-subtle)] bg-[var(--vl-surface)] px-3 @[720px]:px-3.5">
+      {/* Unified 40px single-row toolbar aligned flush with DateFileSidebar header */}
+      <div className="flex min-h-10 flex-wrap items-center gap-2 py-1.5">
         <LogSearchForm
           inputRef={searchInputRef}
           query={query}
@@ -454,26 +414,17 @@ export function LogToolbar({
           selectedLevels={selectedLevels}
           onToggleLevel={onToggleLevel}
           action={
-            !tailMode ? (
+            !tailMode && (query.trim().length > 0 || searching) ? (
               <button
                 type="submit"
                 disabled={searching}
-                className="ml-0.5 flex h-5 items-center rounded px-2 text-[11px] font-medium transition hover:opacity-90 disabled:opacity-50"
-                style={
-                  query.trim() || searching
-                    ? { backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }
-                    : { backgroundColor: 'var(--vl-accent-soft)', color: 'var(--vl-accent-text)' }
-                }
+                className="ml-0.5 flex h-5 items-center rounded px-2 text-vl-meta font-medium transition hover:opacity-90 disabled:opacity-50"
+                style={{ backgroundColor: 'var(--vl-accent)', color: 'var(--vl-accent-fg)' }}
               >
                 {searching ? t('toolbar.searching') : t('toolbar.search')}
               </button>
             ) : undefined
           }
-        />
-
-        <span
-          aria-hidden="true"
-          className="hidden h-3.5 w-px bg-[var(--vl-border)] @[720px]:inline-block"
         />
 
         <SortAndStackControls
@@ -484,20 +435,15 @@ export function LogToolbar({
           onToggleExpandAllStacks={onToggleExpandAllStacks}
         />
 
-        <span
-          aria-hidden="true"
-          className="hidden h-3.5 w-px bg-[var(--vl-border)] @[720px]:inline-block"
-        />
-
-        {/* Primary workspace actions: Issues + Live Tail */}
-        <div className="flex shrink-0 items-center gap-1.5">
+        {/* Primary workspace actions: borderless ghost controls (accented only when Live Tail is active) */}
+        <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
             onClick={onOpenIssueSummary}
             title={t('toolbar.issueSummaryTitle')}
-            className="flex h-7 items-center gap-1.5 rounded-md border border-[var(--vl-border)] bg-[var(--vl-bg)] px-2.5 text-xs font-medium text-[var(--vl-text-secondary)] transition hover:border-[var(--vl-accent)] hover:text-[var(--vl-accent-text)]"
+            className="flex h-7 items-center gap-1.5 rounded-md border border-transparent bg-transparent px-2 text-vl-body font-medium text-[var(--vl-text-secondary)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
           >
-            <WarningCircle size={13} />
+            <WarningCircle size={14} />
             <span>{t('toolbar.issueSummary')}</span>
           </button>
 
@@ -506,19 +452,19 @@ export function LogToolbar({
             disabled={file.isGzip}
             onClick={onToggleTailMode}
             title={file.isGzip ? t('toolbar.tailDisabledGzip') : t('toolbar.tailTitle')}
-            className="flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-45"
+            className={`flex h-7 items-center gap-1.5 rounded-md border px-2 text-vl-body font-medium transition disabled:cursor-not-allowed disabled:opacity-45 ${
+              tailMode
+                ? ''
+                : 'border-transparent bg-transparent text-[var(--vl-text-secondary)] hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]'
+            }`}
             style={
               tailMode
                 ? {
-                    borderColor: 'var(--vl-ctx)',
+                    borderColor: 'color-mix(in srgb, var(--vl-ctx) 35%, transparent)',
                     backgroundColor: 'var(--vl-ctx-bg)',
                     color: 'var(--vl-ctx)'
                   }
-                : {
-                    borderColor: 'var(--vl-border)',
-                    backgroundColor: 'var(--vl-bg)',
-                    color: 'var(--vl-text-secondary)'
-                  }
+                : undefined
             }
           >
             {tailMode ? (
@@ -528,7 +474,7 @@ export function LogToolbar({
               </>
             ) : (
               <>
-                <Broadcast size={13} />
+                <Broadcast size={14} />
                 <span>{t('toolbar.liveTail')}</span>
               </>
             )}
@@ -539,7 +485,7 @@ export function LogToolbar({
       {/* Search result banner (only shown during active search) */}
       {searchStats && !tailMode && (
         <div
-          className="mt-1.5 flex items-center justify-between rounded-md px-2.5 py-1 text-[11px]"
+          className="mb-1.5 flex items-center justify-between rounded-md px-2.5 py-1 text-vl-meta"
           style={{
             backgroundColor: 'var(--vl-accent-soft)',
             color: 'var(--vl-accent-text)'

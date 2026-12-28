@@ -1,11 +1,11 @@
 import { useRef, useState } from 'react'
-import { BellRinging, BellSimple, SpeakerHigh, Trash } from '@phosphor-icons/react'
+import { BellRinging, BellSimple, SpeakerHigh, Trash } from './icons'
 import { isValidRegex } from '../../../shared/logEntry'
 import type { SentinelConfig, SentinelHit } from '../../../shared/sentinel'
 import type { LogLevel } from '../../../shared/types'
 import { useAnimatedPresence, usePopoverDismiss } from '../hooks/useAnimatedPresence'
 import { useI18n } from '../i18n'
-import { SENTINEL_WATCH_LEVELS } from '../utils/constants'
+import { getLevelChipSpec, SENTINEL_WATCH_LEVELS } from '../utils/constants'
 import { AnchoredPopoverPanel, SwitchToggle } from './SlideOverDrawer'
 
 interface TailSentinelPopoverProps {
@@ -192,9 +192,7 @@ export function TailSentinelPopover({
                   >
                     <span
                       className="mt-0.5 shrink-0 font-mono text-[9.5px] font-bold"
-                      style={{
-                        color: hit.level === 'ERRO' ? 'var(--vl-erro)' : 'var(--vl-warn)'
-                      }}
+                      style={{ color: getLevelChipSpec(hit.level).colorVar }}
                     >
                       {hit.level}
                     </span>

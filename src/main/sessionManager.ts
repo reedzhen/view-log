@@ -507,7 +507,7 @@ export class SessionManager {
     if (this.status.idleDisconnected) {
       throw new Error(
         pickLocaleText(
-          'SSH 已空闲断开，请点击顶部「重新连接」恢复',
+          'SSH 已空闲断开，请点击顶部「重连」恢复',
           'SSH disconnected due to inactivity. Click "Reconnect" in the top bar.'
         )
       )

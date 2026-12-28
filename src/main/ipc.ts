@@ -156,10 +156,18 @@ export function registerIpcHandlers(
       silent: true
     })
     activeNotifications.add(notification)
+    let fallbackTimer: NodeJS.Timeout | null = null
     const release = (): void => {
+      if (fallbackTimer) {
+        clearTimeout(fallbackTimer)
+        fallbackTimer = null
+      }
       activeNotifications.delete(notification)
     }
+    fallbackTimer = setTimeout(release, 60_000)
+    fallbackTimer.unref?.()
     notification.once('close', release)
+    notification.once('failed', release)
     notification.once('click', () => {
       release()
       const win = getMainWindow()
@@ -221,7 +229,7 @@ export function registerIpcHandlers(
           win.setTitleBarOverlay({
             color: opts.color,
             symbolColor: opts.symbolColor,
-            height: 44
+            height: 40
           })
         } catch {
           // ignore on unsupported window states

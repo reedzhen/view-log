@@ -9,7 +9,7 @@ import {
   ShieldWarning,
   WarningCircle,
   X
-} from '@phosphor-icons/react'
+} from './icons'
 import {
   isCancelledIpcError,
   MAX_LOG_DIRS,
@@ -396,7 +396,7 @@ export function ConnectionModal({
         role="dialog"
         aria-modal="true"
         aria-label={form.id ? t('conn.editConnection') : t('conn.newConnection')}
-        className={`app-no-drag vl-ease-spring flex h-[720px] max-h-[92vh] w-full max-w-[min(940px,calc(100vw-24px))] overflow-hidden rounded-2xl border border-[var(--vl-border)] bg-[var(--vl-bg)] shadow-2xl transition-all duration-180 ${
+        className={`app-no-drag vl-ease-spring flex h-[720px] max-h-[92vh] w-full max-w-[min(940px,calc(100vw-24px))] overflow-hidden rounded-2xl border border-[var(--vl-border)] bg-[var(--vl-bg)] shadow-2xl transition-[opacity,transform] duration-180 ${
           visible ? 'translate-y-0 scale-100 opacity-100' : 'translate-y-2 scale-[0.98] opacity-0'
         }`}
       >

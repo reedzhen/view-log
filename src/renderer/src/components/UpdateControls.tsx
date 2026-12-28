@@ -1,4 +1,4 @@
-import { ArrowsClockwise, ArrowSquareOut, DownloadSimple } from '@phosphor-icons/react'
+import { ArrowsClockwise, ArrowSquareOut, DownloadSimple } from './icons'
 import type { AppUpdateState, UpdateCheckStatus, UpdateInstallMode } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { cleanIpcError, formatBytes } from '../utils/format'

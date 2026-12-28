@@ -54,11 +54,13 @@ import {
   finalizeChunkResponse,
   flushTailPendingLines,
   GLOBAL_SEARCH_GZIP_DECOMPRESS_LIMIT_BYTES,
+  INITIAL_OPEN_EXACT_LINE_MAX_OFFSET,
   matchesSearchEntryFilters,
   resolveSearchTerms,
   runAnalyzeFile,
   runGlobalSearch,
   runTraceSearch,
+  TAIL_SAMPLE_WINDOW_BYTES,
   TIME_JUMP_PROBE_BYTES,
   trimLeadingHeadlessEntries,
   trimLeadingPartialLineFromBuffer,
@@ -76,8 +78,11 @@ const LOCAL_GLOBAL_MAX_FILES = 80
 const LOCAL_GLOBAL_TIME_BUDGET_MS = 15_000
 const BINARY_PROBE_BYTES = 4096
 const INFO_DEBU_TOKENS = [...LEVEL_TOKEN_GROUPS.INFO.ascii, ...LEVEL_TOKEN_GROUPS.DEBU.ascii].join('|')
+const INFO_DEBU_BARE = [...LEVEL_TOKEN_GROUPS.INFO.bare, ...LEVEL_TOKEN_GROUPS.DEBU.bare].join('|')
+const INFO_DEBU_CJK = [...LEVEL_TOKEN_GROUPS.INFO.cjk, ...LEVEL_TOKEN_GROUPS.DEBU.cjk].join('|')
+const LOCAL_TAIL_SKIP_LINE_COUNT_BYTES = 16 * 1024 * 1024
 const EXPLICIT_INFO_DEBU_HEAD_RE = new RegExp(
-  `^.{0,45}?(?:\\[(?:${INFO_DEBU_TOKENS})\\]|\\b(?:level|lvl)="?(?:${INFO_DEBU_TOKENS})"?\\b|"(?:level|lvl|severity|@l)"\\s*:\\s*"(?:${INFO_DEBU_TOKENS})")`,
+  `^(?:.{0,45}?(?:\\[(?:${INFO_DEBU_TOKENS})\\]|\\b(?:level|lvl)="?(?:${INFO_DEBU_TOKENS})"?\\b|"(?:level|lvl|severity|@l)"\\s*:\\s*"(?:${INFO_DEBU_TOKENS})")|\\[?\\d{4}[-/]\\d{2}[-/]\\d{2}[T ]\\d{2}:\\d{2}:\\d{2}(?:[.,]\\d{1,9})?(?:\\s*(?:Z|[+-]\\d{2}:?\\d{2}))?\\]?\\s+(?:(?:${INFO_DEBU_BARE})(?:[\\s:-]|$)|\\S+/(?:${INFO_DEBU_CJK})(?:\\s|$)))`,
   'i'
 )
 
@@ -233,17 +238,28 @@ async function readLineWindowByByteScan(
 function forEachFileLine(
   fullPath: string,
   onLine: (line: string, lineNo: number) => boolean | void,
-  options?: { shouldStop?: () => boolean; maxDecompressedBytes?: number }
+  options?: {
+    shouldStop?: () => boolean
+    maxDecompressedBytes?: number
+    startOffset?: number
+    initialLineNo?: number
+    dropLeadingPartialLine?: boolean
+  }
 ): Promise<{ lineNo: number; stopped: boolean }> {
   return new Promise((resolve, reject) => {
-    const fileStream = fs.createReadStream(fullPath, { highWaterMark: 256 * 1024 })
     const isGzip = fullPath.toLowerCase().endsWith('.gz')
+    const startOffset = !isGzip && options?.startOffset && options.startOffset > 0 ? options.startOffset : 0
+    const fileStream = fs.createReadStream(fullPath, {
+      highWaterMark: 256 * 1024,
+      start: startOffset
+    })
     const gunzip = isGzip ? zlib.createGunzip() : null
     const source = gunzip ? fileStream.pipe(gunzip) : fileStream
     const decoder = new StringDecoder('utf8')
     const maxBytes = (isGzip && options?.maxDecompressedBytes) || Infinity
     let carry = ''
-    let lineNo = 0
+    let lineNo = options?.initialLineNo ?? 0
+    let dropFirstLine = Boolean(startOffset > 0 && options?.dropLeadingPartialLine)
     let totalBytes = 0
     let stopped = false
     let settled = false
@@ -280,14 +296,21 @@ function forEachFileLine(
         stopped = true
       }
       totalBytes += buf.length
+      const prevCarryLen = carry.length
       const data = carry + decoder.write(buf)
       let start = 0
+      let searchFrom = prevCarryLen
       let nl: number
-      while ((nl = data.indexOf('\n', start)) !== -1) {
+      while ((nl = data.indexOf('\n', searchFrom)) !== -1) {
         lineNo++
         const end = nl > start && data.charCodeAt(nl - 1) === 13 ? nl - 1 : nl
         const line = data.slice(start, end)
         start = nl + 1
+        searchFrom = start
+        if (dropFirstLine) {
+          dropFirstLine = false
+          continue
+        }
         if (onLine(line, lineNo)) {
           finishOk()
           return
@@ -299,7 +322,7 @@ function forEachFileLine(
     source.on('end', () => {
       if (settled) return
       const rest = carry + decoder.end()
-      if (rest.length > 0) {
+      if (rest.length > 0 && !dropFirstLine) {
         lineNo++
         const line = rest.charCodeAt(rest.length - 1) === 13 ? rest.slice(0, -1) : rest
         onLine(line, lineNo)
@@ -560,8 +583,13 @@ export class LocalLogSource implements LogSource {
       const hasKnownEnd = Boolean(
         req.knownEndLine && req.knownEndLine > 1 && rawBuf[rawBuf.length - 1] === 0x0a
       )
-      // Only skip prefix newline counting when explicitly requested (e.g. deep >32 MB time jump)
-      const skipCount = Boolean(req.skipLineCount) && !hasKnownStart && !hasKnownEnd
+      // Skip prefix newline counting when explicitly requested (deep time jump / large tail) or initial >64 MB open
+      const isInitialTailOpen = req.fromEnd || req.offset === undefined
+      const skipCount =
+        (Boolean(req.skipLineCount) ||
+          (isInitialTailOpen && startOffset > INITIAL_OPEN_EXACT_LINE_MAX_OFFSET)) &&
+        !hasKnownStart &&
+        !hasKnownEnd
 
       if (startOffset > 0) {
         if (hasKnownStart || hasKnownEnd || skipCount) {
@@ -782,9 +810,8 @@ export class LocalLogSource implements LogSource {
     const startedAt = Date.now()
     const fullPath = this.resolveSafeFilePath(req.file)
     const maxMatches = clampInt(req.maxMatches, DEFAULT_MAX_MATCHES, 1, 1000)
-    const { query, extraTerms } = resolveSearchTerms(req)
+    const { query, extraTerms, excludeTerms } = resolveSearchTerms(req)
     const levels = req.levels ?? []
-    const excludeTerms = (req.excludeTerms ?? []).map((t) => t.trim()).filter(Boolean)
 
     if (!query && levels.length === 0 && excludeTerms.length === 0) {
       return {
@@ -866,6 +893,31 @@ export class LocalLogSource implements LogSource {
       return false
     }
 
+    const isGzip = fullPath.toLowerCase().endsWith('.gz')
+    let tailStartOffset = 0
+    let tailInitialLineNo = 0
+    let tailDropPartial = false
+    let tailWindowClipped = false
+    if (isTailSample && !isGzip) {
+      const { size } = await fs.promises.stat(fullPath)
+      if (size > TAIL_SAMPLE_WINDOW_BYTES) {
+        tailStartOffset = size - TAIL_SAMPLE_WINDOW_BYTES
+        tailWindowClipped = true
+        const handle = await fs.promises.open(fullPath, 'r')
+        try {
+          if (tailStartOffset <= EXACT_LINE_COUNT_MAX_OFFSET) {
+            const counted = await countNewlinesAndBoundary(handle, tailStartOffset)
+            tailInitialLineNo = counted.nlCount
+            tailDropPartial = !counted.endsWithNewline
+          } else {
+            tailDropPartial = !(await isPrevByteNewline(handle, tailStartOffset))
+          }
+        } finally {
+          await handle.close()
+        }
+      }
+    }
+
     const scanRes = await forEachFileLine(
       fullPath,
       (line, lineNo) => {
@@ -875,12 +927,17 @@ export class LocalLogSource implements LogSource {
         blockBuffer.push({ lineNo, text: line, isMatch })
         return blockBuffer.length > MAX_BLOCK_LINES && flushBlock()
       },
-      scanOpts
+      {
+        ...scanOpts,
+        startOffset: tailStartOffset,
+        initialLineNo: tailInitialLineNo,
+        dropLeadingPartialLine: tailDropPartial
+      }
     )
     if (!truncated || isTailSample) {
       flushBlock()
     }
-    if (scanRes.stopped) {
+    if (scanRes.stopped || tailWindowClipped) {
       truncated = true
     }
 
@@ -955,7 +1012,13 @@ export class LocalLogSource implements LogSource {
     const fullPath = this.resolveSafeFilePath(file)
     assertTailNotGzip(fullPath)
 
-    const initialChunk = await this.readChunk({ file, fromEnd: true, limitBytes: 128 * 1024 })
+    const { size: initialSize } = await fs.promises.stat(fullPath)
+    const initialChunk = await this.readChunk({
+      file,
+      fromEnd: true,
+      limitBytes: 128 * 1024,
+      skipLineCount: initialSize > LOCAL_TAIL_SKIP_LINE_COUNT_BYTES
+    })
     let lastPos = initialChunk.endOffset
     const cleanInitial = initialChunk.hasMoreBefore
       ? trimLeadingHeadlessEntries(initialChunk.entries)
