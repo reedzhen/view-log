@@ -183,9 +183,9 @@ function createWindow(statePath: string): BrowserWindow {
     titleBarStyle: isMac ? 'hiddenInset' : isWin ? 'hidden' : 'default',
     trafficLightPosition: isMac ? { x: 14, y: 15 } : undefined,
     titleBarOverlay: isWin
-      ? { color: '#17181d', symbolColor: '#eceef2', height: 40 }
+      ? { color: '#22262d', symbolColor: '#e2e5e9', height: 40 }
       : undefined,
-    backgroundColor: '#121317',
+    backgroundColor: '#252930',
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,

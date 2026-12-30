@@ -16,7 +16,7 @@ export const LEVEL_CHIPS: readonly LevelChipSpec[] = [
 
 const LEVEL_STYLE_ERRO = Object.freeze({ color: 'var(--vl-erro)', backgroundColor: 'var(--vl-erro-bg)' })
 const LEVEL_STYLE_WARN = Object.freeze({ color: 'var(--vl-warn)', backgroundColor: 'var(--vl-warn-bg)' })
-const LEVEL_STYLE_INFO = Object.freeze({ color: 'var(--vl-text-muted)', backgroundColor: 'transparent' })
+const LEVEL_STYLE_INFO = Object.freeze({ color: 'var(--vl-info)', backgroundColor: 'transparent' })
 const LEVEL_STYLE_DEFAULT = Object.freeze({ color: 'var(--vl-text-dim)', backgroundColor: 'transparent' })
 
 export function getLevelStyle(level: LogLevel | string): { readonly color: string; readonly backgroundColor: string } {

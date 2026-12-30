@@ -40,7 +40,7 @@ export function normalizeIdeType(raw: unknown): IdeType | undefined {
 
 export type ThemeMode = 'system' | 'light' | 'dark'
 
-export type IdleTimeoutMinutes = 0 | 5 | 15 | 30 | 60
+export type IdleTimeoutMinutes = 0 | 15 | 30
 
 export type DefaultDateRange = '1d' | '7d' | 'all'
 
@@ -50,10 +50,6 @@ export interface IdleDisconnectPolicy {
   /** When true (default), active live tail is also stopped and disconnected on idle timeout. */
   disconnectDuringTail: boolean
 }
-
-const VALID_IDLE_TIMEOUTS: ReadonlySet<IdleTimeoutMinutes> = new Set<IdleTimeoutMinutes>([
-  0, 5, 15, 30, 60
-])
 
 export const DEFAULT_IDLE_POLICY: IdleDisconnectPolicy = {
   timeoutMinutes: 15,
@@ -65,10 +61,15 @@ export function normalizeIdlePolicy(
   base: IdleDisconnectPolicy = DEFAULT_IDLE_POLICY
 ): IdleDisconnectPolicy {
   if (!patch) return { ...base }
-  const timeoutMinutes =
-    patch.timeoutMinutes !== undefined && VALID_IDLE_TIMEOUTS.has(patch.timeoutMinutes)
-      ? patch.timeoutMinutes
-      : base.timeoutMinutes
+  const rawTimeout: unknown = patch.timeoutMinutes
+  const timeoutMinutes: IdleTimeoutMinutes =
+    rawTimeout === 0 || rawTimeout === 15 || rawTimeout === 30
+      ? rawTimeout
+      : rawTimeout === 5
+        ? 15
+        : rawTimeout === 60
+          ? 30
+          : base.timeoutMinutes
   const disconnectDuringTail =
     typeof patch.disconnectDuringTail === 'boolean'
       ? patch.disconnectDuringTail
@@ -76,19 +77,7 @@ export function normalizeIdlePolicy(
   return { timeoutMinutes, disconnectDuringTail }
 }
 
-export type ThemeId =
-  | 'absolutely'
-  | 'ayu'
-  | 'dracula'
-  | 'github'
-  | 'linear'
-  | 'lobster'
-  | 'material'
-  | 'notion'
-  | 'oscurange'
-  | 'raycast'
-  | 'vercel'
-  | 'xcode'
+export type ThemeId = 'slate' | 'absolutely' | 'linear'
 
 interface JumpHostProfile {
   enabled: boolean
@@ -627,7 +616,6 @@ export interface AppUpdateState {
   installMode: UpdateInstallMode
   status: UpdateCheckStatus
   latestVersion?: string
-  releaseNotes?: string
   dismissedVersion?: string
   downloadProgress?: number
   downloadedBytes?: number

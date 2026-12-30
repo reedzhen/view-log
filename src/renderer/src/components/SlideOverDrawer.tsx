@@ -112,7 +112,7 @@ export function SegmentedPicker<T extends string | number>({
   accentActive = false,
   elevatedActive = false,
   className = '',
-  buttonClassName = 'px-3 py-1 text-xs',
+  buttonClassName = 'px-3 py-1 text-vl-meta',
   options,
   onSelect
 }: {
@@ -363,9 +363,9 @@ export function SettingSwitchRow({
   return (
     <div className="flex items-center justify-between gap-4">
       <div className="min-w-0">
-        <div className="text-xs font-medium text-[var(--vl-text)]">{title}</div>
+        <div className="text-vl-body font-medium text-[var(--vl-text)]">{title}</div>
         {description && (
-          <p className="mt-0.5 text-[11.5px] text-[var(--vl-text-muted)]">{description}</p>
+          <p className="mt-0.5 text-vl-meta text-[var(--vl-text-muted)]">{description}</p>
         )}
       </div>
       <SwitchToggle checked={checked} disabled={disabled} testId={testId} onChange={onChange} />

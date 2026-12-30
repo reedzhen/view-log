@@ -845,11 +845,19 @@ describe('Responsive sidebar resizing & window bounds persistence', () => {
       disconnectDuringTail: false
     })
     expect(
-      normalizeIdlePolicy(
-        { timeoutMinutes: 999 as unknown as 15, disconnectDuringTail: undefined },
-        DEFAULT_IDLE_POLICY
-      )
-    ).toEqual(DEFAULT_IDLE_POLICY)
+      normalizeIdlePolicy({ timeoutMinutes: 5 as unknown as 15, disconnectDuringTail: true })
+    ).toEqual({ timeoutMinutes: 15, disconnectDuringTail: true })
+    expect(
+      normalizeIdlePolicy({ timeoutMinutes: 60 as unknown as 30, disconnectDuringTail: false })
+    ).toEqual({ timeoutMinutes: 30, disconnectDuringTail: false })
+    for (const bad of ['60', '5', [5], {}, 'constructor', 'toString', NaN, Infinity, -1, 999]) {
+      expect(
+        normalizeIdlePolicy(
+          { timeoutMinutes: bad as unknown as 15, disconnectDuringTail: undefined },
+          DEFAULT_IDLE_POLICY
+        )
+      ).toEqual(DEFAULT_IDLE_POLICY)
+    }
 
     // Split right inside a 3-byte Chinese UTF-8 character (`中` = E4 B8 AD): trailing 1 byte 0xAD + `abc\nnext\n`
     const full = Buffer.from('中abc\nnext\n', 'utf8')

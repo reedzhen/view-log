@@ -2,8 +2,8 @@
 
 @theme {
   --text-vl-title: 14px;
-  --text-vl-body: 12px;
-  --text-vl-meta: 11px;
+  --text-vl-body: 13px;
+  --text-vl-meta: 12px;
 }
 
 @layer base {
@@ -11,7 +11,7 @@
   :root,
   html[data-mode='dark'] {
     --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", "Ubuntu", "Noto Sans CJK SC", "WenQuanYi Micro Hei", sans-serif;
-    --font-mono: "JetBrains Mono", "SF Mono", Menlo, Monaco, Consolas, "Ubuntu Mono", "DejaVu Sans Mono", ui-monospace, monospace;
+    --font-mono: "Fira Code", "JetBrains Mono", "SF Mono", Menlo, Monaco, Consolas, "Ubuntu Mono", "DejaVu Sans Mono", ui-monospace, monospace;
 
     --vl-erro: #f87171;
     --vl-erro-bg: color-mix(in srgb, var(--vl-erro) 11%, transparent);
@@ -77,6 +77,99 @@
     --vl-focus-ring: color-mix(in srgb, var(--vl-accent) 16%, transparent);
   }
 
+  /* 0. Slate (Winc Slate / Winc Paper -- Default) */
+  html[data-theme='slate'][data-mode='dark'] {
+    /* Airy unified Winc slate panels (#252930 canvas + #22262d chrome) with steel-blue selection */
+    --vl-bg: #252930;
+    --vl-surface: #22262d;
+    --vl-surface-2: #2c313b;
+    --vl-border: #383e48;
+    --vl-border-subtle: rgba(255, 255, 255, 0.065);
+    --vl-row-divider: rgba(255, 255, 255, 0.022);
+    --vl-rim: rgba(255, 255, 255, 0.08);
+    --vl-hover: rgba(255, 255, 255, 0.05);
+    --vl-code-bg: #1e2228;
+    --vl-elevated: #2c313b;
+    --vl-dialog-shadow: 0 24px 64px rgba(0, 0, 0, 0.46), 0 0 0 1px rgba(255, 255, 255, 0.08);
+    /* Crisp luminous Winc foreground hierarchy (slot #e2e5e9 primary) */
+    --vl-text: #e2e5e9;
+    --vl-text-secondary: #c1c7d1;
+    --vl-text-muted: #98a0ae;
+    --vl-text-dim: #6f7786;
+    /* Calm Winc sky accent + signature steel-blue active/selection wash */
+    --vl-accent: #7db2f2;
+    --vl-accent-fg: #141923;
+    --vl-accent-text: #8cc0f8;
+    --vl-accent-soft: rgba(56, 85, 136, 0.46);
+    --vl-focus-ring: rgba(125, 178, 242, 0.24);
+    /* Authentic Winc winc-slate syntax & log semantics */
+    --vl-erro: #f08585;
+    --vl-warn: #e2bd70;
+    --vl-info: #78abec;
+    --vl-debu: #8a92a0;
+    --vl-ctx: #66c2a5;
+    --vl-ctx-bg: color-mix(in srgb, var(--vl-ctx) 12%, transparent);
+    --vl-trace: #cc96d4;
+    --vl-trace-muted: #b492c2;
+    --vl-path: #76bcf2;
+    --vl-tok-key: #d9b675;
+    --vl-tok-val: #93c88f;
+    /* Softer search highlight & subtle Winc scrollbars */
+    --vl-mark-bg: rgba(232, 179, 74, 0.82);
+    --vl-mark-fg: #1a1d23;
+    --vl-scroll: rgba(255, 255, 255, 0.07);
+    --vl-scroll-hover: rgba(255, 255, 255, 0.2);
+  }
+  html[data-theme='slate'][data-mode='light'] {
+    /* Airy warm alabaster paper (#f7f4ee) with gentle warm stone chrome (#f1ede5) */
+    --vl-bg: #f7f4ee;
+    --vl-surface: #f1ede5;
+    --vl-surface-2: #e6e2da;
+    --vl-border: #d5d0c7;
+    --vl-border-subtle: rgba(0, 0, 0, 0.075);
+    --vl-row-divider: rgba(0, 0, 0, 0.035);
+    --vl-rim: rgba(255, 255, 255, 0.72);
+    --vl-hover: rgba(0, 0, 0, 0.045);
+    --vl-code-bg: #f0ede7;
+    --vl-elevated: #fcfaf6;
+    --vl-dialog-shadow: 0 20px 56px rgba(42, 40, 36, 0.14), 0 0 0 1px rgba(0, 0, 0, 0.08);
+    /* Warm charcoal ink hierarchy (Winc winc-paper) */
+    --vl-text: #2a2824;
+    --vl-text-secondary: #4a463f;
+    --vl-text-muted: #5f5a52;
+    --vl-text-dim: #9c968c;
+    /* Classic cobalt ink accent + powder-blue active/selection wash */
+    --vl-accent: #2a62c8;
+    --vl-accent-fg: #ffffff;
+    --vl-accent-text: #2a62c8;
+    --vl-accent-soft: rgba(42, 98, 200, 0.12);
+    --vl-focus-ring: rgba(42, 98, 200, 0.16);
+    /* Paper-tuned Winc winc-paper syntax & log semantics */
+    --vl-erro: #bb3434;
+    --vl-warn: #935c00;
+    --vl-info: #2a62c8;
+    --vl-debu: #6a665e;
+    --vl-ctx: #157a5a;
+    --vl-trace: #8a3ca9;
+    --vl-trace-muted: #7d5394;
+    --vl-path: #12607e;
+    --vl-tok-key: #9a6510;
+    --vl-tok-val: #2c772f;
+    /* Warm paper highlighter & Winc light scrollbars */
+    --vl-mark-bg: rgba(245, 197, 66, 0.34);
+    --vl-mark-fg: #2a2824;
+    --vl-scroll: rgba(0, 0, 0, 0.08);
+    --vl-scroll-hover: rgba(0, 0, 0, 0.24);
+  }
+  html[data-theme='slate'][data-mode='dark'] ::selection {
+    background-color: #35496b;
+    color: #e2e5e9;
+  }
+  html[data-theme='slate'][data-mode='light'] ::selection {
+    background-color: #d6e0ee;
+    color: #2a2824;
+  }
+
   /* 1. Absolutely (Warm Terracotta Charcoal / Warm Alabaster) */
   html[data-theme='absolutely'][data-mode='dark'] {
     --vl-bg: #2d2d2b;
@@ -111,113 +204,7 @@
     --vl-path: #7d623b;
   }
 
-  /* 2. Ayu (Deep Ink Gold / Soft Warm Sand) */
-  html[data-theme='ayu'][data-mode='dark'] {
-    --vl-bg: #0d1017;
-    --vl-surface: #11151f;
-    --vl-surface-2: #171c28;
-    --vl-border: #232a3a;
-    --vl-code-bg: #0a0c12;
-    --vl-text: #bfbdb6;
-    --vl-text-secondary: #a1a09a;
-    --vl-text-muted: #6c7380;
-    --vl-text-dim: #4c5361;
-    --vl-accent: #e6b450;
-    --vl-accent-fg: #12151e;
-    --vl-accent-text: #f0c265;
-    --vl-erro: #f07178;
-    --vl-warn: #ffb454;
-    --vl-info: #59c2ff;
-    --vl-trace: #d2a6ff;
-    --vl-ctx: #aad94c;
-    --vl-path: #39bae6;
-  }
-  html[data-theme='ayu'][data-mode='light'] {
-    --vl-bg: #f8f7f4;
-    --vl-surface: #f1efe9;
-    --vl-surface-2: #e8e5dc;
-    --vl-border: #dcd7cb;
-    --vl-code-bg: #f0ede6;
-    --vl-text: #4c545c;
-    --vl-text-secondary: #626b75;
-    --vl-text-muted: #828c99;
-    --vl-text-dim: #a3abb5;
-    --vl-accent: #e09122;
-    --vl-accent-fg: #ffffff;
-    --vl-accent-text: #b87110;
-    --vl-ctx: #6d9a22;
-  }
-
-  /* 3. Dracula */
-  html[data-theme='dracula'][data-mode='dark'] {
-    --vl-bg: #282a36;
-    --vl-surface: #21222c;
-    --vl-surface-2: #2f3140;
-    --vl-border: #3e4156;
-    --vl-code-bg: #1e1f29;
-    --vl-text: #f8f8f2;
-    --vl-text-secondary: #d2d4df;
-    --vl-text-muted: #939bc2;
-    --vl-text-dim: #6272a4;
-    --vl-accent: #bd93f9;
-    --vl-accent-fg: #1c1d26;
-    --vl-accent-text: #cfaeff;
-    --vl-erro: #ff6e6e;
-    --vl-warn: #ffb86c;
-    --vl-info: #8be9fd;
-    --vl-trace: #bd93f9;
-    --vl-ctx: #50fa7b;
-    --vl-path: #8be9fd;
-  }
-  html[data-theme='dracula'][data-mode='light'] {
-    --vl-bg: #f5f4f9;
-    --vl-surface: #eceaf3;
-    --vl-surface-2: #e3e0ed;
-    --vl-border: #d4cfe3;
-    --vl-code-bg: #ebe8f4;
-    --vl-text: #2a2838;
-    --vl-text-secondary: #4a4760;
-    --vl-text-muted: #726e8c;
-    --vl-text-dim: #9a96b0;
-    --vl-accent: #7c4dff;
-    --vl-accent-fg: #ffffff;
-    --vl-accent-text: #6234db;
-  }
-
-  /* 4. Github */
-  html[data-theme='github'][data-mode='dark'] {
-    --vl-bg: #0d1117;
-    --vl-surface: #161b22;
-    --vl-surface-2: #1f2630;
-    --vl-border: #30363d;
-    --vl-code-bg: #090d13;
-    --vl-text: #e6edf3;
-    --vl-text-secondary: #b9c2cc;
-    --vl-text-muted: #8b949e;
-    --vl-text-dim: #656d76;
-    --vl-accent: #58a6ff;
-    --vl-accent-fg: #0b1016;
-    --vl-accent-text: #79c0ff;
-    --vl-erro: #ff7b72;
-    --vl-warn: #d29922;
-    --vl-ctx: #3fb950;
-  }
-  html[data-theme='github'][data-mode='light'] {
-    --vl-bg: #f6f8fa;
-    --vl-surface: #eef2f6;
-    --vl-surface-2: #e5ebf1;
-    --vl-border: #d0d7de;
-    --vl-code-bg: #eef2f6;
-    --vl-text: #1f2328;
-    --vl-text-secondary: #424a53;
-    --vl-text-muted: #656d76;
-    --vl-text-dim: #8c959f;
-    --vl-accent: #0969da;
-    --vl-accent-fg: #ffffff;
-    --vl-accent-text: #0969da;
-  }
-
-  /* 5. Linear */
+  /* 2. Linear (Classic Deep Obsidian Indigo / Cool Mist) */
   html[data-theme='linear'][data-mode='dark'] {
     --vl-bg: #121317;
     --vl-surface: #17181d;
@@ -245,227 +232,6 @@
     --vl-accent: #5e6ad2;
     --vl-accent-fg: #ffffff;
     --vl-accent-text: #4d58bf;
-  }
-
-  /* 6. Lobster (Coral Terracotta) */
-  html[data-theme='lobster'][data-mode='dark'] {
-    --vl-bg: #1b1515;
-    --vl-surface: #221a1a;
-    --vl-surface-2: #2b2121;
-    --vl-border: #3a2d2d;
-    --vl-code-bg: #151010;
-    --vl-text: #f5ecea;
-    --vl-text-secondary: #d4c3bf;
-    --vl-text-muted: #9e8a86;
-    --vl-text-dim: #73615d;
-    --vl-accent: #f06a4e;
-    --vl-accent-fg: #1b1210;
-    --vl-accent-text: #ff8b72;
-    --vl-trace: #f2927d;
-  }
-  html[data-theme='lobster'][data-mode='light'] {
-    --vl-bg: #fbf5f3;
-    --vl-surface: #f4eae7;
-    --vl-surface-2: #ecdfdb;
-    --vl-border: #e0cec9;
-    --vl-code-bg: #f3e9e6;
-    --vl-text: #2c1e1c;
-    --vl-text-secondary: #533e3b;
-    --vl-text-muted: #7f6662;
-    --vl-text-dim: #a68d89;
-    --vl-accent: #d94e34;
-    --vl-accent-fg: #ffffff;
-    --vl-accent-text: #bd3e26;
-  }
-
-  /* 7. Material (Oceanic Teal) */
-  html[data-theme='material'][data-mode='dark'] {
-    --vl-bg: #1e242b;
-    --vl-surface: #232a33;
-    --vl-surface-2: #2a333e;
-    --vl-border: #34404d;
-    --vl-code-bg: #181d23;
-    --vl-text: #e4ecef;
-    --vl-text-secondary: #b9c8cf;
-    --vl-text-muted: #8296a1;
-    --vl-text-dim: #5d707b;
-    --vl-accent: #80cbc4;
-    --vl-accent-fg: #142022;
-    --vl-accent-text: #8dd4cd;
-    --vl-ctx: #80cbc4;
-  }
-  html[data-theme='material'][data-mode='light'] {
-    --vl-bg: #f3f6f6;
-    --vl-surface: #e9efef;
-    --vl-surface-2: #dfe7e7;
-    --vl-border: #ccd9d9;
-    --vl-code-bg: #e9efef;
-    --vl-text: #213033;
-    --vl-text-secondary: #415559;
-    --vl-text-muted: #657b80;
-    --vl-text-dim: #8ca0a5;
-    --vl-accent: #00897b;
-    --vl-accent-fg: #ffffff;
-    --vl-accent-text: #007165;
-  }
-
-  /* 8. Notion (Minimal Warm Paper / Matte Charcoal) */
-  html[data-theme='notion'][data-mode='dark'] {
-    --vl-bg: #191919;
-    --vl-surface: #202020;
-    --vl-surface-2: #282828;
-    --vl-border: #333333;
-    --vl-hover: rgba(255, 255, 255, 0.06);
-    --vl-code-bg: #141414;
-    --vl-text: #ebebea;
-    --vl-text-secondary: #c2c2bf;
-    --vl-text-muted: #8e8e8a;
-    --vl-text-dim: #666662;
-    --vl-accent: #e0e0dc;
-    --vl-accent-fg: #191919;
-    --vl-accent-soft: rgba(255, 255, 255, 0.1);
-    --vl-accent-text: #f0f0ed;
-  }
-  html[data-theme='notion'][data-mode='light'] {
-    --vl-bg: #f9f8f6;
-    --vl-surface: #f2f0ec;
-    --vl-surface-2: #e9e6e0;
-    --vl-border: #dedad2;
-    --vl-hover: rgba(55, 53, 47, 0.06);
-    --vl-code-bg: #f1efe9;
-    --vl-text: #2f2d28;
-    --vl-text-secondary: #514e47;
-    --vl-text-muted: #78756c;
-    --vl-text-dim: #9e9a90;
-    --vl-accent: #37352f;
-    --vl-accent-fg: #ffffff;
-    --vl-accent-soft: rgba(55, 53, 47, 0.09);
-    --vl-accent-text: #262420;
-  }
-
-  /* 9. Oscurange (Obsidian Sunset Orange) */
-  html[data-theme='oscurange'][data-mode='dark'] {
-    --vl-bg: #181614;
-    --vl-surface: #1f1c19;
-    --vl-surface-2: #282420;
-    --vl-border: #36302a;
-    --vl-code-bg: #13110f;
-    --vl-text: #f4eee8;
-    --vl-text-secondary: #cfc5bb;
-    --vl-text-muted: #998e83;
-    --vl-text-dim: #6e645b;
-    --vl-accent: #ff8a3d;
-    --vl-accent-fg: #1b130d;
-    --vl-accent-text: #ffa062;
-    --vl-trace: #f6b26b;
-  }
-  html[data-theme='oscurange'][data-mode='light'] {
-    --vl-bg: #faf5f0;
-    --vl-surface: #f2ebe3;
-    --vl-surface-2: #e9dfd4;
-    --vl-border: #dcd0c3;
-    --vl-code-bg: #f1e9e0;
-    --vl-text: #2b221a;
-    --vl-text-secondary: #524336;
-    --vl-text-muted: #7d6b5c;
-    --vl-text-dim: #a39182;
-    --vl-accent: #df6519;
-    --vl-accent-fg: #ffffff;
-    --vl-accent-text: #c2520e;
-  }
-
-  /* 10. Raycast (Stealth Carbon Crimson) */
-  html[data-theme='raycast'][data-mode='dark'] {
-    --vl-bg: #161618;
-    --vl-surface: #1c1c1f;
-    --vl-surface-2: #242428;
-    --vl-border: #303036;
-    --vl-code-bg: #111113;
-    --vl-text: #f2f2f3;
-    --vl-text-secondary: #c5c5ca;
-    --vl-text-muted: #8e8e96;
-    --vl-text-dim: #63636b;
-    --vl-accent: #ff6363;
-    --vl-accent-fg: #ffffff;
-    --vl-accent-text: #ff8080;
-  }
-  html[data-theme='raycast'][data-mode='light'] {
-    --vl-bg: #f8f6f6;
-    --vl-surface: #f0eded;
-    --vl-surface-2: #e7e3e3;
-    --vl-border: #dad4d4;
-    --vl-code-bg: #efecec;
-    --vl-text: #211f20;
-    --vl-text-secondary: #484344;
-    --vl-text-muted: #756e70;
-    --vl-text-dim: #9c9597;
-    --vl-accent: #e5484d;
-    --vl-accent-fg: #ffffff;
-    --vl-accent-text: #c93439;
-  }
-
-  /* 11. Vercel (Geist Pure Minimalist Monochrome) */
-  html[data-theme='vercel'][data-mode='dark'] {
-    --vl-bg: #0b0b0c;
-    --vl-surface: #111113;
-    --vl-surface-2: #19191c;
-    --vl-border: #26262a;
-    --vl-hover: rgba(255, 255, 255, 0.06);
-    --vl-code-bg: #070708;
-    --vl-text: #ededed;
-    --vl-text-secondary: #b8b8be;
-    --vl-text-muted: #888890;
-    --vl-text-dim: #5e5e66;
-    --vl-accent: #ededed;
-    --vl-accent-fg: #0b0b0c;
-    --vl-accent-soft: rgba(255, 255, 255, 0.11);
-    --vl-accent-text: #ffffff;
-  }
-  html[data-theme='vercel'][data-mode='light'] {
-    --vl-bg: #f7f7f8;
-    --vl-surface: #f0f0f2;
-    --vl-surface-2: #e7e7ea;
-    --vl-border: #dcdce0;
-    --vl-hover: rgba(23, 23, 23, 0.06);
-    --vl-code-bg: #efefef;
-    --vl-text: #171717;
-    --vl-text-secondary: #444444;
-    --vl-text-muted: #6e6e73;
-    --vl-text-dim: #96969c;
-    --vl-accent: #171717;
-    --vl-accent-fg: #ffffff;
-    --vl-accent-soft: rgba(23, 23, 23, 0.09);
-    --vl-accent-text: #111111;
-  }
-
-  /* 12. Xcode (Apple Native) */
-  html[data-theme='xcode'][data-mode='dark'] {
-    --vl-bg: #1f1f24;
-    --vl-surface: #25252b;
-    --vl-surface-2: #2d2d35;
-    --vl-border: #383842;
-    --vl-code-bg: #1a1a1f;
-    --vl-text: #f2f2f7;
-    --vl-text-secondary: #c7c7d1;
-    --vl-text-muted: #8e8e98;
-    --vl-text-dim: #666670;
-    --vl-accent: #4da3ff;
-    --vl-accent-fg: #0f1620;
-    --vl-accent-text: #6eb5ff;
-  }
-  html[data-theme='xcode'][data-mode='light'] {
-    --vl-bg: #f5f5f7;
-    --vl-surface: #ececef;
-    --vl-surface-2: #e3e3e7;
-    --vl-border: #d5d5dc;
-    --vl-code-bg: #ebebef;
-    --vl-text: #1d1d1f;
-    --vl-text-secondary: #48484d;
-    --vl-text-muted: #6e6e73;
-    --vl-text-dim: #96969d;
-    --vl-accent: #007aff;
-    --vl-accent-fg: #ffffff;
-    --vl-accent-text: #0066d6;
   }
 
   html,

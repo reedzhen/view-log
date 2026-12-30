@@ -14,7 +14,6 @@ const AUTO_CHECK_COOLDOWN_MS = 24 * 60 * 60 * 1000
 const REQUEST_TIMEOUT_MS = 5_000
 const DOWNLOAD_IDLE_TIMEOUT_MS = 30_000
 const PROGRESS_EMIT_INTERVAL_MS = 150
-const MAX_RELEASE_NOTES_CHARS = 600
 const MAX_DOWNLOAD_REDIRECTS = 5
 const MAX_INSTALLER_BYTES = 512 * 1024 * 1024
 
@@ -38,7 +37,6 @@ interface GitHubReleaseAssetPayload {
 interface GitHubReleasePayload {
   tag_name?: unknown
   html_url?: unknown
-  body?: unknown
   published_at?: unknown
   draft?: unknown
   prerelease?: unknown
@@ -55,7 +53,6 @@ export interface InstallerAssetInfo {
 interface CachedReleaseInfo {
   version: string
   releaseUrl: string
-  releaseNotes?: string
   hasAutoMetadata?: boolean
   installerAsset?: InstallerAssetInfo
 }
@@ -294,23 +291,6 @@ export function selectMacInstallerAsset(
   )
 }
 
-export function summarizeReleaseNotes(
-  rawBody: unknown,
-  maxChars = MAX_RELEASE_NOTES_CHARS
-): string | undefined {
-  if (typeof rawBody !== 'string') return undefined
-  const normalized = rawBody
-    .replace(/\r\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-  if (!normalized) return undefined
-  if (normalized.length <= maxChars) return normalized
-  const slice = normalized.slice(0, maxChars)
-  const lastBreak = slice.lastIndexOf('\n')
-  const cut = lastBreak >= Math.floor(maxChars * 0.5) ? slice.slice(0, lastBreak) : slice
-  return `${cut.trimEnd()}\n...`
-}
-
 async function computeFileSha256(filePath: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const hash = crypto.createHash('sha256')
@@ -499,7 +479,6 @@ export class UpdateChecker {
       validCached = {
         version: normalizeVersionTag(cached.version),
         releaseUrl: cached.releaseUrl,
-        releaseNotes: typeof cached.releaseNotes === 'string' ? cached.releaseNotes : undefined,
         hasAutoMetadata: typeof cached.hasAutoMetadata === 'boolean' ? cached.hasAutoMetadata : undefined,
         installerAsset: cached.installerAsset ? validateInstallerAsset(cached.installerAsset) : undefined
       }
@@ -579,7 +558,6 @@ export class UpdateChecker {
     const cached = this.config.cachedLatest
     if (cached) {
       state.latestVersion = cached.version
-      if (cached.releaseNotes) state.releaseNotes = cached.releaseNotes
     }
     if (this.config.dismissedVersion) state.dismissedVersion = this.config.dismissedVersion
     if (this.status === 'downloading') {
@@ -712,7 +690,6 @@ export class UpdateChecker {
       return {
         version: parsed.version,
         releaseUrl: parsed.releaseUrl,
-        releaseNotes: sameCached?.releaseNotes,
         hasAutoMetadata: Boolean(sameCached?.hasAutoMetadata),
         installerAsset:
           this.baseInstallMode === 'installer' ? sameCached?.installerAsset : undefined
@@ -835,7 +812,6 @@ export class UpdateChecker {
       return this.applyCheckResult(prevStatus, {
         version: tag,
         releaseUrl,
-        releaseNotes: summarizeReleaseNotes(payload.body),
         hasAutoMetadata,
         installerAsset:
           this.baseInstallMode === 'installer'

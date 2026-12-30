@@ -470,7 +470,7 @@ export const DateFileSidebar = memo(function DateFileSidebar({
                     onClick={() => toggleGroup(section.key, defaultOpen)}
                     className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left transition ${
                       containsActive && !expanded
-                        ? 'bg-[var(--vl-surface-2)] text-[var(--vl-text)]'
+                        ? 'bg-[var(--vl-accent-soft)] text-[var(--vl-text)]'
                         : 'hover:bg-[var(--vl-hover)]'
                     }`}
                   >
@@ -515,7 +515,7 @@ export const DateFileSidebar = memo(function DateFileSidebar({
                             title={file.relativePath}
                             className={`relative flex w-full items-center justify-between gap-1.5 rounded-md py-1.5 pr-2 pl-2.5 text-left transition ${
                               active
-                                ? 'bg-[var(--vl-surface-2)] font-medium text-[var(--vl-text)] shadow-[inset_0_1px_0_var(--vl-rim)] before:absolute before:top-1.5 before:bottom-1.5 before:left-0 before:w-[2px] before:rounded-full before:bg-[var(--vl-accent)]'
+                                ? 'bg-[var(--vl-accent-soft)] font-medium text-[var(--vl-text)] shadow-[inset_0_1px_0_var(--vl-rim)] before:absolute before:top-1.5 before:bottom-1.5 before:left-0 before:w-[2px] before:rounded-full before:bg-[var(--vl-accent)]'
                                 : 'text-[var(--vl-text-secondary)] hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]'
                             }`}
                           >

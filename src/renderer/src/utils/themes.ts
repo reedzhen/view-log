@@ -11,6 +11,14 @@ interface ThemeOption {
 
 export const THEME_OPTIONS: ThemeOption[] = [
   {
+    id: 'slate',
+    name: 'Slate',
+    darkBg: '#252930',
+    darkAccent: '#7DB2F2',
+    lightBg: '#F7F4EE',
+    lightAccent: '#2A62C8'
+  },
+  {
     id: 'absolutely',
     name: 'Absolutely',
     darkBg: '#2D2D2B',
@@ -19,108 +27,31 @@ export const THEME_OPTIONS: ThemeOption[] = [
     lightAccent: '#C06A4B'
   },
   {
-    id: 'ayu',
-    name: 'Ayu',
-    darkBg: '#0D1017',
-    darkAccent: '#E6B450',
-    lightBg: '#F8F7F4',
-    lightAccent: '#E09122'
-  },
-  {
-    id: 'dracula',
-    name: 'Dracula',
-    darkBg: '#282A36',
-    darkAccent: '#BD93F9',
-    lightBg: '#F5F4F9',
-    lightAccent: '#7C4DFF'
-  },
-  {
-    id: 'github',
-    name: 'Github',
-    darkBg: '#0D1117',
-    darkAccent: '#58A6FF',
-    lightBg: '#F6F8FA',
-    lightAccent: '#0969DA'
-  },
-  {
     id: 'linear',
     name: 'Linear',
     darkBg: '#121317',
     darkAccent: '#6E7BF2',
     lightBg: '#F6F7FA',
     lightAccent: '#5E6AD2'
-  },
-  {
-    id: 'lobster',
-    name: 'Lobster',
-    darkBg: '#1B1515',
-    darkAccent: '#F06A4E',
-    lightBg: '#FBF5F3',
-    lightAccent: '#D94E34'
-  },
-  {
-    id: 'material',
-    name: 'Material',
-    darkBg: '#1E242B',
-    darkAccent: '#80CBC4',
-    lightBg: '#F3F6F6',
-    lightAccent: '#00897B'
-  },
-  {
-    id: 'notion',
-    name: 'Notion',
-    darkBg: '#191919',
-    darkAccent: '#D4D4D4',
-    lightBg: '#F9F8F6',
-    lightAccent: '#37352F'
-  },
-  {
-    id: 'oscurange',
-    name: 'Oscurange',
-    darkBg: '#181614',
-    darkAccent: '#FF8A3D',
-    lightBg: '#FAF5F0',
-    lightAccent: '#DF6519'
-  },
-  {
-    id: 'raycast',
-    name: 'Raycast',
-    darkBg: '#161618',
-    darkAccent: '#FF6363',
-    lightBg: '#F8F6F6',
-    lightAccent: '#E5484D'
-  },
-  {
-    id: 'vercel',
-    name: 'Vercel',
-    darkBg: '#0B0B0C',
-    darkAccent: '#EDEDED',
-    lightBg: '#F7F7F8',
-    lightAccent: '#171717'
-  },
-  {
-    id: 'xcode',
-    name: 'Xcode',
-    darkBg: '#1F1F24',
-    darkAccent: '#4DA3FF',
-    lightBg: '#F5F5F7',
-    lightAccent: '#007AFF'
   }
 ]
 
 const LEGACY_THEME_MAP: Record<string, ThemeId> = {
-  'one-dark': 'linear',
-  'tokyo-night': 'ayu',
-  'catppuccin-latte': 'dracula',
+  lobster: 'absolutely',
+  oscurange: 'absolutely',
   'everforest-light': 'absolutely',
-  'chatgpt-light': 'notion',
-  obsidian: 'vercel',
-  nordic: 'material',
   paper: 'absolutely',
-  sage: 'material'
+  'one-dark': 'linear',
+  ayu: 'linear',
+  dracula: 'linear',
+  raycast: 'linear',
+  vercel: 'linear',
+  obsidian: 'linear',
+  'tokyo-night': 'linear',
+  'catppuccin-latte': 'linear'
 }
 
-const DEFAULT_THEME_ID: ThemeId = 'linear'
+const DEFAULT_THEME_ID: ThemeId = 'slate'
 const DEFAULT_THEME_MODE: ThemeMode = 'dark'
 
 export function getThemeOption(id: string | null): ThemeOption {
@@ -130,6 +61,17 @@ export function getThemeOption(id: string | null): ThemeOption {
     THEME_OPTIONS.find((t) => t.id === DEFAULT_THEME_ID) ??
     THEME_OPTIONS[0]
   )
+}
+
+/**
+ * Resolve persisted theme across the v2 default-theme migration (Linear -> Slate):
+ * explicit v2 picks always win; legacy auto-written `'linear'` upgrades to Slate while
+ * any other legacy choice (e.g. `absolutely`, `dracula`, `one-dark`) maps to its surviving theme.
+ */
+export function resolveSavedThemeId(savedV2: string | null, legacy: string | null): ThemeId {
+  if (savedV2) return getThemeOption(savedV2).id
+  if (legacy && legacy !== 'linear') return getThemeOption(legacy).id
+  return DEFAULT_THEME_ID
 }
 
 export function normalizeThemeMode(val: string | null): ThemeMode {

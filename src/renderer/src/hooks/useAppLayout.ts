@@ -18,7 +18,7 @@ import {
   type ThemeId,
   type ThemeMode
 } from '../../../shared/types'
-import { getThemeOption, normalizeThemeMode } from '../utils/themes'
+import { getThemeOption, normalizeThemeMode, resolveSavedThemeId } from '../utils/themes'
 
 function loadSavedIdlePolicy(): IdleDisconnectPolicy {
   try {
@@ -35,6 +35,8 @@ function loadSavedDefaultSortOrder(): 'asc' | 'desc' {
   return localStorage.getItem('viewlog-default-sort') === 'asc' ? 'asc' : 'desc'
 }
 
+const THEME_STORAGE_KEY = 'viewlog-theme-v2'
+const LEGACY_THEME_STORAGE_KEY = 'viewlog-theme'
 const DEFAULT_DATE_RANGE_STORAGE_KEY = 'viewlog-default-date-range-v2'
 const LEGACY_DATE_RANGE_STORAGE_KEY = 'viewlog-default-date-range'
 
@@ -72,10 +74,17 @@ function loadRecentSearches(): SearchCondition[] {
 }
 
 export function useAppLayout() {
-  const [theme, setTheme] = useState<ThemeId>(() => {
-    const saved = localStorage.getItem('viewlog-theme')
-    return getThemeOption(saved).id
-  })
+  const [theme, setThemeState] = useState<ThemeId>(() =>
+    resolveSavedThemeId(
+      localStorage.getItem(THEME_STORAGE_KEY),
+      localStorage.getItem(LEGACY_THEME_STORAGE_KEY)
+    )
+  )
+  const setTheme = useCallback((next: ThemeId) => {
+    const id = getThemeOption(next).id
+    setThemeState(id)
+    localStorage.setItem(THEME_STORAGE_KEY, id)
+  }, [])
   const [themeMode, setThemeMode] = useState<ThemeMode>(() =>
     normalizeThemeMode(localStorage.getItem('viewlog-theme-mode'))
   )
@@ -176,11 +185,9 @@ export function useAppLayout() {
   }, [])
 
   useLayoutEffect(() => {
-    const opt = getThemeOption(theme)
     const root = document.documentElement
-    root.setAttribute('data-theme', opt.id)
+    root.setAttribute('data-theme', theme)
     root.setAttribute('data-mode', resolvedMode)
-    localStorage.setItem('viewlog-theme', opt.id)
     localStorage.setItem('viewlog-theme-mode', themeMode)
   }, [theme, themeMode, resolvedMode])
 
@@ -190,10 +197,10 @@ export function useAppLayout() {
       const cs = getComputedStyle(document.documentElement)
       const color =
         cs.getPropertyValue('--vl-surface').trim() ||
-        (resolvedMode === 'dark' ? '#17181d' : '#edeff5')
+        (resolvedMode === 'dark' ? '#22262d' : '#f1ede5')
       const symbolColor =
         cs.getPropertyValue('--vl-text').trim() ||
-        (resolvedMode === 'dark' ? '#eceef2' : '#1c1f29')
+        (resolvedMode === 'dark' ? '#e2e5e9' : '#2a2824')
       void window.viewLog.syncTitleBarOverlay?.({ color, symbolColor })
     })
     return () => cancelAnimationFrame(rafId)

@@ -1,6 +1,6 @@
 import { collectRegexMatchRanges } from './logEntry'
 
-export type MessageTokenKind = 'plain' | 'key' | 'val' | 'dim' | 'erro' | 'base64'
+export type MessageTokenKind = 'plain' | 'key' | 'val' | 'path' | 'dim' | 'erro' | 'base64'
 
 export interface Base64Meta {
   bytes: number
@@ -152,13 +152,16 @@ const MAX_SYNTAX_LEN = 4000
 const FAST_SKIP_RE = /[=:./-]|true|false/i
 const KV_KEY_RE = /(?:[A-Za-z_][A-Za-z0-9_.-]{0,31}|[\u4e00-\u9fa5]{1,12})=(?!=)/y
 const URL_RE = /https?:\/\/[^\s,)，。；;)\]]+/iy
+const FULL_URL_RE = /^https?:\/\/[^\s,)，。；;)\]]+$/i
 const IPV4_RE = /(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?(?![A-Za-z0-9_.])/y
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f-])/iy
 const POSIX_PATH_RE = /\/(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+/y
+const FULL_POSIX_PATH_RE = /^\/(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+$/
 const NUM_OR_BOOL_RE =
   /^(?:true|false|-?(?:0x[0-9a-f]+|\d+(?:\.\d+)?(?:\/\d+(?:\.\d+)?)*)(?:ms|us|µs|ns|s|kb|mb|gb|b|%)?|\d+x\d+(?:x\d+)?)$/i
 const DIM_VAL_RE = /^(?:-|n\/a|none|null)$/i
 const ERR_KEY_RE = /^(?:err|error)$/i
+const PROSE_KEY_RE = /^(?:msg|message)$/i
 const SAFE_ERR_VAL_RE = /^(?:-|n\/a|none|null|0|ok|false|""|'')$/i
 
 function matchSticky(re: RegExp, text: string, idx: number): string | null {
@@ -282,10 +285,13 @@ function scanInlineJson(text: string, start: number, limit: number, out: Message
   return -1
 }
 
-function classifyKvValue(key: string, value: string): MessageTokenKind {
-  if (!value || DIM_VAL_RE.test(value)) return 'dim'
+function classifyKvValue(key: string, value: string, quoted = false): MessageTokenKind {
+  const inner = quoted ? value.slice(1, -1) : value
+  if (!quoted && (!inner || DIM_VAL_RE.test(inner))) return 'dim'
   if (ERR_KEY_RE.test(key) && !SAFE_ERR_VAL_RE.test(value)) return 'erro'
-  if (NUM_OR_BOOL_RE.test(value)) return 'plain'
+  if (PROSE_KEY_RE.test(key)) return 'plain'
+  if (FULL_URL_RE.test(inner) || FULL_POSIX_PATH_RE.test(inner)) return 'path'
+  if (!quoted && NUM_OR_BOOL_RE.test(inner)) return 'plain'
   return 'val'
 }
 
@@ -330,7 +336,7 @@ function tokenizeCore(text: string): MessageToken[] {
         const urlHit = matchSticky(URL_RE, work, i)
         if (urlHit) {
           flushPlain(i)
-          pushToken(tokens, 'val', urlHit)
+          pushToken(tokens, 'path', urlHit)
           i += urlHit.length
           plainStart = i
           continue
@@ -373,9 +379,7 @@ function tokenizeCore(text: string): MessageToken[] {
             }
             if (closed) {
               const rawVal = work.slice(i, end)
-              const kind =
-                ERR_KEY_RE.test(key) && !SAFE_ERR_VAL_RE.test(rawVal) ? 'erro' : 'val'
-              pushToken(tokens, kind, rawVal)
+              pushToken(tokens, classifyKvValue(key, rawVal, true), rawVal)
               i = end
               plainStart = i
               continue
@@ -429,7 +433,7 @@ function tokenizeCore(text: string): MessageToken[] {
         const pathHit = matchSticky(POSIX_PATH_RE, work, i)
         if (pathHit) {
           flushPlain(i)
-          pushToken(tokens, 'val', pathHit)
+          pushToken(tokens, 'path', pathHit)
           i += pathHit.length
           plainStart = i
           continue

@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } f
 import {
   ArrowSquareOut,
   ArrowUpRight,
-  Check,
   HardDrives,
   PlugsConnected,
   SlidersHorizontal,
@@ -22,7 +21,7 @@ import {
 } from '../../../shared/types'
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence'
 import { useI18n, type MessageKey } from '../i18n'
-import { THEME_OPTIONS, getThemeOption } from '../utils/themes'
+import { THEME_OPTIONS } from '../utils/themes'
 import { McpSettingsPanel } from './McpSettingsPanel'
 import { SegmentedPicker, SettingSwitchRow } from './SlideOverDrawer'
 import {
@@ -63,10 +62,8 @@ const MODE_OPTIONS: { id: ThemeMode; labelKey: MessageKey }[] = [
 ]
 
 const IDLE_TIMEOUT_OPTIONS: { value: IdleTimeoutMinutes; labelKey: MessageKey }[] = [
-  { value: 5, labelKey: 'settings.idle.5m' },
   { value: 15, labelKey: 'settings.idle.15m' },
   { value: 30, labelKey: 'settings.idle.30m' },
-  { value: 60, labelKey: 'settings.idle.60m' },
   { value: 0, labelKey: 'settings.idle.never' }
 ]
 
@@ -212,7 +209,6 @@ export function SettingsModal({
   ]
 
   const activeNav = navItems.find((item) => item.id === activeTab) ?? navItems[0]
-  const currentTheme = getThemeOption(theme)
   const idleEnabled = idlePolicy.timeoutMinutes > 0
   const upd = deriveUpdateView(updateState)
   const {
@@ -291,7 +287,7 @@ export function SettingsModal({
           <div
             data-testid="settings-drag-handle-side"
             {...dragHandleProps}
-            className={`px-2.5 pt-1 pb-2 text-[11px] font-medium text-[var(--vl-text-dim)] select-none ${
+            className={`px-2.5 pt-1 pb-2 text-vl-meta font-medium text-[var(--vl-text-dim)] select-none ${
               dragging ? 'cursor-grabbing' : 'cursor-grab'
             }`}
           >
@@ -306,7 +302,7 @@ export function SettingsModal({
                   type="button"
                   data-testid={`settings-tab-${id}`}
                   onClick={() => onSelectTab(id)}
-                  className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition ${
+                  className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-vl-body transition ${
                     active
                       ? 'bg-[var(--vl-surface-2)] font-medium text-[var(--vl-text)]'
                       : 'text-[var(--vl-text-muted)] hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]'
@@ -335,7 +331,7 @@ export function SettingsModal({
                 title={`${t('settings.about.website')} · ${APP_WEBSITE_URL}`}
                 aria-label={t('settings.about.website')}
                 onClick={() => runUpdateIpc(() => window.viewLog.openWebsite(), showToast)}
-                className="group inline-flex cursor-pointer items-center gap-1 font-mono text-[11px] text-[var(--vl-text-dim)] transition hover:text-[var(--vl-text-secondary)]"
+                className="group inline-flex cursor-pointer items-center gap-1 font-mono text-vl-meta text-[var(--vl-text-dim)] transition hover:text-[var(--vl-text-secondary)]"
               >
                 <span>ViewLog v{displayVersion}</span>
                 <ArrowUpRight
@@ -361,16 +357,9 @@ export function SettingsModal({
               dragging ? 'cursor-grabbing' : 'cursor-grab'
             }`}
           >
-            <div className="flex min-w-0 items-baseline gap-2.5 pr-3">
-              <h2 className="shrink-0 text-[15px] font-semibold tracking-tight text-[var(--vl-text)]">
-                {t(activeNav.labelKey)}
-              </h2>
-              {activeTab === 'mcp' && (
-                <span className="truncate text-[12px] text-[var(--vl-text-muted)]">
-                  {t('settings.mcp.headerSubtitle')}
-                </span>
-              )}
-            </div>
+            <h2 className="shrink-0 text-vl-title font-semibold tracking-tight text-[var(--vl-text)]">
+              {t(activeNav.labelKey)}
+            </h2>
             <button
               type="button"
               onClick={onClose}
@@ -386,7 +375,7 @@ export function SettingsModal({
             {activeTab === 'general' && (
               <div className="space-y-4">
                 <div>
-                  <div className="mb-2 text-xs text-[var(--vl-text-muted)]">
+                  <div className="mb-2 text-vl-meta text-[var(--vl-text-muted)]">
                     {t('titlebar.mode')}
                   </div>
                   <div className="flex items-center gap-3.5">
@@ -411,7 +400,7 @@ export function SettingsModal({
                             <ModeThumbnail mode={id} />
                           </div>
                           <span
-                            className={`text-[11px] transition ${
+                            className={`text-vl-meta transition ${
                               active
                                 ? 'font-medium text-[var(--vl-text)]'
                                 : 'text-[var(--vl-text-muted)] group-hover:text-[var(--vl-text)]'
@@ -426,40 +415,36 @@ export function SettingsModal({
                 </div>
 
                 <div>
-                  <div className="mb-1.5 flex items-center justify-between">
-                    <span className="text-xs text-[var(--vl-text-muted)]">
-                      {t('titlebar.themePalette')}
-                    </span>
-                    <span className="text-xs font-medium text-[var(--vl-text)]">
-                      {currentTheme.name}
-                    </span>
+                  <div className="mb-2 text-vl-meta text-[var(--vl-text-muted)]">
+                    {t('titlebar.themePalette')}
                   </div>
-                  <div className="flex flex-nowrap items-center justify-between gap-1 px-1.5 py-1">
+                  <div className="grid grid-cols-3 gap-2">
                     {THEME_OPTIONS.map((opt) => {
                       const active = opt.id === theme
                       const swatchAccent = resolvedMode === 'dark' ? opt.darkAccent : opt.lightAccent
                       const swatchBg = resolvedMode === 'dark' ? opt.darkBg : opt.lightBg
-                      const checkColor =
-                        resolvedMode === 'dark' && (opt.id === 'notion' || opt.id === 'vercel')
-                          ? '#111113'
-                          : '#ffffff'
                       return (
                         <button
                           key={opt.id}
                           type="button"
-                          title={opt.name}
-                          aria-label={opt.name}
                           data-testid={`settings-theme-${opt.id}`}
                           onClick={() => onChangeTheme(opt.id)}
-                          className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-transform duration-150 hover:scale-108"
-                          style={{
-                            backgroundColor: swatchAccent,
-                            boxShadow: active
-                              ? `0 0 0 2px var(--vl-bg), 0 0 0 4px ${swatchAccent}`
-                              : `inset 0 0 0 2px ${swatchBg}40`
-                          }}
+                          className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition ${
+                            active
+                              ? 'border-[var(--vl-accent)] bg-[var(--vl-accent-soft)] text-[var(--vl-text)]'
+                              : 'border-[var(--vl-border)] bg-[var(--vl-surface)]/50 text-[var(--vl-text-secondary)] hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]'
+                          }`}
                         >
-                          {active && <Check size={13} weight="bold" style={{ color: checkColor }} />}
+                          <span
+                            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-[var(--vl-border)]"
+                            style={{ backgroundColor: swatchBg }}
+                          >
+                            <span
+                              className="h-2 w-2 rounded-full"
+                              style={{ backgroundColor: swatchAccent }}
+                            />
+                          </span>
+                          <span className="truncate text-vl-body font-medium">{opt.name}</span>
                         </button>
                       )
                     })}
@@ -468,7 +453,7 @@ export function SettingsModal({
 
                 <div className="space-y-3 border-t border-[var(--vl-border-subtle)] pt-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
-                    <span className="text-xs text-[var(--vl-text-muted)]">
+                    <span className="text-vl-body text-[var(--vl-text-secondary)]">
                       {t('settings.reading.sortTitle')}
                     </span>
                     <SegmentedPicker<'desc' | 'asc'>
@@ -491,7 +476,7 @@ export function SettingsModal({
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-3">
-                    <span className="text-xs text-[var(--vl-text-muted)]">
+                    <span className="text-vl-body text-[var(--vl-text-secondary)]">
                       {t('settings.reading.rangeTitle')}
                     </span>
                     <SegmentedPicker<DefaultDateRange>
@@ -507,7 +492,7 @@ export function SettingsModal({
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-3">
-                    <span className="text-xs text-[var(--vl-text-muted)]">
+                    <span className="text-vl-body text-[var(--vl-text-secondary)]">
                       {t('settings.language.title')}
                     </span>
                     <SegmentedPicker<Locale>
@@ -526,13 +511,13 @@ export function SettingsModal({
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-4">
                       <div className="min-w-0">
-                        <div className="text-xs font-medium text-[var(--vl-text)]">
+                        <div className="text-vl-body font-medium text-[var(--vl-text)]">
                           {t('settings.update.title')}
                         </div>
                         {updateStatusNode && (
                           <p
                             data-testid="settings-update-status"
-                            className="mt-0.5 text-[11.5px]"
+                            className="mt-0.5 text-vl-meta"
                             style={{
                               color:
                                 updateState?.error
@@ -552,7 +537,7 @@ export function SettingsModal({
                             type="button"
                             data-testid="settings-update-cancel-btn"
                             onClick={() => runUpdateIpc(() => window.viewLog.cancelUpdateDownload(), showToast)}
-                            className="rounded-md border border-[var(--vl-border)] bg-[var(--vl-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--vl-text)] transition hover:bg-[var(--vl-hover)]"
+                            className="rounded-md border border-[var(--vl-border)] bg-[var(--vl-surface)] px-2.5 py-1.5 text-vl-meta font-medium text-[var(--vl-text)] transition hover:bg-[var(--vl-hover)]"
                           >
                             {t('settings.update.cancelDownload')}
                           </button>
@@ -569,7 +554,7 @@ export function SettingsModal({
                                     ? 'settings-update-install-btn'
                                     : 'settings-update-download-btn'
                                 }
-                                className="gap-1 px-2.5 py-1.5 text-xs"
+                                className="gap-1 px-2.5 py-1.5 text-vl-meta"
                                 onClick={() => triggerUpdatePrimaryAction(upd, showToast)}
                               />
                             )}
@@ -578,7 +563,7 @@ export function SettingsModal({
                               data-testid="settings-update-check-btn"
                               disabled={checkingUpdate}
                               onClick={() => runUpdateIpc(() => window.viewLog.checkForUpdates(), showToast)}
-                              className="rounded-md border border-[var(--vl-border)] bg-[var(--vl-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--vl-text)] transition hover:bg-[var(--vl-hover)] disabled:opacity-50"
+                              className="rounded-md border border-[var(--vl-border)] bg-[var(--vl-surface)] px-2.5 py-1.5 text-vl-meta font-medium text-[var(--vl-text)] transition hover:bg-[var(--vl-hover)] disabled:opacity-50"
                             >
                               {checkingUpdate
                                 ? t('settings.update.checkingBtn')
@@ -613,16 +598,13 @@ export function SettingsModal({
             )}
 
             {activeTab === 'connection' && (
-              <div className="space-y-6">
-                <div>
-                  <div className="text-xs font-medium text-[var(--vl-text)]">
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-vl-body font-medium text-[var(--vl-text)]">
                     {t('settings.idle.title')}
-                  </div>
-                  <p className="mt-1 mb-3 text-[11.5px] text-[var(--vl-text-muted)]">
-                    {t('settings.idle.desc')}
-                  </p>
+                  </span>
                   <SegmentedPicker<IdleTimeoutMinutes>
-                    colsClass="grid-cols-5"
+                    colsClass="grid-cols-3"
                     value={idlePolicy.timeoutMinutes}
                     accentActive
                     options={IDLE_TIMEOUT_OPTIONS.map(({ value, labelKey }) => ({
@@ -635,13 +617,12 @@ export function SettingsModal({
                 </div>
 
                 <div
-                  className={`border-t border-[var(--vl-border-subtle)] pt-5 transition ${
+                  className={`border-t border-[var(--vl-border-subtle)] pt-4 transition ${
                     idleEnabled ? '' : 'opacity-45'
                   }`}
                 >
                   <SettingSwitchRow
                     title={t('settings.idle.tailTitle')}
-                    description={t('settings.idle.tailDesc')}
                     checked={idlePolicy.disconnectDuringTail}
                     disabled={!idleEnabled}
                     testId="settings-idle-tail-toggle"

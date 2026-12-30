@@ -677,13 +677,13 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
       encryptString: (s) => Buffer.from(s, 'utf8'),
       decryptString: (b) => b.toString('utf8')
     })
-    // 1 policy minute = 80ms in test (5m => 400ms) for stable CI timing
-    const manager = new SessionManager(knownHosts, profiles, { idleUnitMs: 80 })
+    // 1 policy minute = 25ms in test (15m => 375ms) for stable CI timing
+    const manager = new SessionManager(knownHosts, profiles, { idleUnitMs: 25 })
     cleanups.push(() => manager.dispose())
 
     const statusHistory: ConnectionStatus[] = []
     manager.onStatusChange((st) => statusHistory.push(st))
-    manager.setIdlePolicy({ timeoutMinutes: 5, disconnectDuringTail: true })
+    manager.setIdlePolicy({ timeoutMinutes: 15, disconnectDuringTail: true })
 
     await manager.connect({
       mode: 'ssh',
@@ -721,7 +721,7 @@ describe.skipIf(process.platform === 'win32')('SSHLogSource real SSH protocol in
     expect(chunk.entries.some((e) => e.message.includes('idle-test-line'))).toBe(true)
 
     // When disconnectDuringTail is false, active Tail suspends idle timeout until stopped
-    manager.setIdlePolicy({ timeoutMinutes: 5, disconnectDuringTail: false })
+    manager.setIdlePolicy({ timeoutMinutes: 15, disconnectDuringTail: false })
     await manager.startTail({ file: '2026-11-27.log', initialLines: 10 }, () => {})
     await new Promise((r) => setTimeout(r, 550))
     expect(manager.getStatus().idleDisconnected).toBe(false)

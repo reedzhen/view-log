@@ -86,6 +86,8 @@ function tokenColor(kind: MessageTokenKind): string | undefined {
       return 'var(--vl-tok-key)'
     case 'val':
       return 'var(--vl-tok-val)'
+    case 'path':
+      return 'var(--vl-path)'
     case 'dim':
       return 'var(--vl-text-dim)'
     case 'erro':
@@ -699,7 +701,7 @@ export const LogEntryRow = memo(function LogEntryRow({
                 ? t('row.lineRangeMulti', { start: entry.startLine, end: entry.endLine })
                 : t('row.lineRange', { start: entry.startLine })
           }
-          className="w-8 shrink-0 pt-[1px] text-right text-vl-meta tabular-nums text-[var(--vl-text-dim)] select-none"
+          className="min-w-9 shrink-0 pt-[1px] text-right text-vl-meta tabular-nums text-[var(--vl-text-dim)] select-none"
         >
           {entry.startLine > 0 ? entry.startLine : '·'}
         </span>
@@ -737,7 +739,7 @@ export const LogEntryRow = memo(function LogEntryRow({
               ? t('row.levelClickTitle', { level: entry.level })
               : undefined
           }
-          className="mt-[1px] inline-flex w-[38px] shrink-0 justify-center rounded px-1 text-vl-meta leading-[18px] font-semibold tracking-wide"
+          className="mt-[1px] inline-flex w-[42px] shrink-0 justify-center rounded px-1 text-vl-meta leading-[18px] font-semibold tracking-wide"
           interactiveClass="transition hover:opacity-80"
           style={getLevelStyle(entry.level)}
         >
@@ -901,17 +903,12 @@ export const LogEntryRow = memo(function LogEntryRow({
                   : 'right-0'
               }`}
             >
-              {hasJsonDetail && (
+              {hasJsonDetail && !jsonOpen && (
                 <button
                   type="button"
-                  onClick={() => setJsonOpen((v) => !v)}
-                  title={jsonOpen ? t('row.collapseJson') : t('row.expandJson')}
-                  className="flex h-6 items-center gap-1 rounded px-1.5 text-vl-meta whitespace-nowrap transition hover:bg-[var(--vl-surface-2)]"
-                  style={
-                    jsonOpen
-                      ? { backgroundColor: 'var(--vl-accent-soft)', color: 'var(--vl-accent-text)' }
-                      : { color: 'var(--vl-text-muted)' }
-                  }
+                  onClick={() => setJsonOpen(true)}
+                  title={t('row.expandJson')}
+                  className="flex h-6 items-center gap-1 rounded px-1.5 text-vl-meta whitespace-nowrap text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-surface-2)] hover:text-[var(--vl-text)]"
                 >
                   <BracketsCurly size={12} />
                   <span>JSON</span>

@@ -428,7 +428,7 @@ export function IssueSummaryDrawer({
           {data && data.clusters.length === 0 ? (
             <p
               data-testid="issue-zero-delight"
-              className="mt-1.5 max-w-[320px] text-vl-meta leading-relaxed text-[var(--vl-text-muted)]"
+              className="mt-1.5 whitespace-nowrap px-4 text-vl-meta text-[var(--vl-text-muted)]"
             >
               {t('issues.zeroDelightSubtitle')}
             </p>

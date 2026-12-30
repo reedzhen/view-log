@@ -28,10 +28,13 @@ import {
   parseSha256Digest,
   resolveBaseInstallMode,
   selectMacInstallerAsset,
-  summarizeReleaseNotes,
   type AutoUpdaterDriver
 } from '../src/main/updateChecker'
-import { getThemeOption, normalizeThemeMode } from '../src/renderer/src/utils/themes'
+import {
+  getThemeOption,
+  normalizeThemeMode,
+  resolveSavedThemeId
+} from '../src/renderer/src/utils/themes'
 import {
   clampFloatingDialogOffset
 } from '../src/shared/layout'
@@ -507,11 +510,22 @@ describe('version bumping and release artifact organization', () => {
     ).toBe(phpstormSh)
   })
 
-  it('defaults to Linear theme in dark mode while preserving explicit and legacy choices', () => {
-    expect(getThemeOption(null).id).toBe('linear')
-    expect(getThemeOption('non-existent').id).toBe('linear')
+  it('defaults to Slate theme in dark mode while preserving explicit and legacy choices', () => {
+    expect(getThemeOption(null).id).toBe('slate')
+    expect(getThemeOption('non-existent').id).toBe('slate')
+    expect(getThemeOption('slate').id).toBe('slate')
+    expect(getThemeOption('linear').id).toBe('linear')
     expect(getThemeOption('absolutely').id).toBe('absolutely')
     expect(getThemeOption('one-dark').id).toBe('linear')
+    expect(getThemeOption('lobster').id).toBe('absolutely')
+    expect(getThemeOption('github').id).toBe('slate')
+    expect(resolveSavedThemeId(null, null)).toBe('slate')
+    expect(resolveSavedThemeId(null, 'linear')).toBe('slate')
+    expect(resolveSavedThemeId(null, 'absolutely')).toBe('absolutely')
+    expect(resolveSavedThemeId(null, 'dracula')).toBe('linear')
+    expect(resolveSavedThemeId(null, 'one-dark')).toBe('linear')
+    expect(resolveSavedThemeId('linear', 'linear')).toBe('linear')
+    expect(resolveSavedThemeId('invalid', 'absolutely')).toBe('slate')
     expect(normalizeThemeMode(null)).toBe('dark')
     expect(normalizeThemeMode('invalid')).toBe('dark')
     expect(normalizeThemeMode('system')).toBe('system')
@@ -624,8 +638,6 @@ describe('version bumping and release artifact organization', () => {
     )
     expect(isTrustedReleaseUrl('https://evil.example/ViewLog.dmg')).toBe(false)
 
-    expect(summarizeReleaseNotes('line1\n\n\n\nline2  ', 50)).toBe('line1\n\nline2')
-
     const dir = makeTmpDir()
     const stateFile = path.join(dir, 'update-state.json')
     let nowMs = Date.parse('2026-11-29T10:00:00.000Z')
@@ -660,7 +672,6 @@ describe('version bumping and release artifact organization', () => {
     expect(fetchCalls).toBe(1)
     expect(found.status).toBe('available')
     expect(found.latestVersion).toBe('1.0.2')
-    expect(found.releaseNotes).toContain('Faster remote grep')
     expect(checker.getDownloadTargetUrl()).toBe(
       'https://github.com/reedzhen/view-log/releases/tag/v1.0.2'
     )
@@ -1135,7 +1146,6 @@ describe('version bumping and release artifact organization', () => {
     apiMode = 'rate-limit'
     const preserved = await checker.check({ manual: true })
     expect(preserved.installMode).toBe('installer')
-    expect(preserved.releaseNotes).toContain('Real release notes')
 
     // Fallback no-release -> up-to-date
     fallbackMode = 'no-release'

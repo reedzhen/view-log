@@ -636,11 +636,29 @@ describe('structured and generic log parser', () => {
       'dim:}'
     ])
 
-    // Error values highlight in error color; CJK keys and standalone IP/paths work
-    const errTokens = tokenizeLogMessage('连接失败 peer=198.51.100.23 error=timeout 状态=异常')
+    // Error values keep highest priority; paths/URLs and quoted/unquoted msg= prose stay consistent
+    const errMsg =
+      'POST /api/device/control path=/api/device path="/api/v2/info" url=https://example.com/a?x=1 url="https://example.com/b" peer=198.51.100.23 error=timeout error="https://err.example/x" 状态=异常 msg="设备正在切换 WiFi" message=连接恢复'
+    const errTokens = tokenizeLogMessage(errMsg)
+    expect(errTokens).toContainEqual({ kind: 'path', text: '/api/device/control' })
+    expect(errTokens).toContainEqual({ kind: 'path', text: '/api/device' })
+    expect(errTokens).toContainEqual({ kind: 'path', text: '"/api/v2/info"' })
+    expect(errTokens).toContainEqual({ kind: 'path', text: 'https://example.com/a?x=1' })
+    expect(errTokens).toContainEqual({ kind: 'path', text: '"https://example.com/b"' })
     expect(errTokens).toContainEqual({ kind: 'erro', text: 'timeout' })
+    expect(errTokens).toContainEqual({ kind: 'erro', text: '"https://err.example/x"' })
     expect(errTokens).toContainEqual({ kind: 'key', text: '状态' })
     expect(errTokens).toContainEqual({ kind: 'val', text: '异常' })
+    expect(errTokens).toContainEqual({ kind: 'key', text: 'msg' })
+    expect(errTokens).toContainEqual({ kind: 'plain', text: '"设备正在切换 WiFi" ' })
+    expect(errTokens).toContainEqual({ kind: 'plain', text: '连接恢复' })
+
+    const quotedRuns = overlayMessageHighlights(errTokens, errMsg, /切换 WiFi|\/api\/v2/gi)
+    expect(quotedRuns.filter((r) => r.highlighted).map((r) => r.text)).toEqual([
+      '/api/v2',
+      '切换 WiFi'
+    ])
+    expect(quotedRuns.map((r) => r.text).join('')).toBe(errMsg)
 
     // Cross-token search highlight (`cmd=syncConfig`) merges into a single highlighted run
     const runs = overlayMessageHighlights(tokenizeLogMessage(msg), msg, /cmd=syncConfig/gi)

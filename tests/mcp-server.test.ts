@@ -377,8 +377,8 @@ describe('Local Read-Only MCP Server (Stage 2)', () => {
       cleanups.push(() => new Promise<void>((resolve) => srv.close(() => resolve())))
       const sshPort = (srv.address() as net.AddressInfo).port
 
-      const { sessionManager, mcp } = createMcpHarness({ idleUnitMs: 60, bindPortOverride: 0 })
-      sessionManager.setIdlePolicy({ timeoutMinutes: 5, disconnectDuringTail: true })
+      const { sessionManager, mcp } = createMcpHarness({ idleUnitMs: 20, bindPortOverride: 0 })
+      sessionManager.setIdlePolicy({ timeoutMinutes: 15, disconnectDuringTail: true })
 
       await sessionManager.connect({
         mode: 'ssh',

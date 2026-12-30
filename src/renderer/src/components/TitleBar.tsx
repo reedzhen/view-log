@@ -272,67 +272,70 @@ export function TitleBar({
             {updatePopoverMounted && (
               <AnchoredPopoverPanel
                 visible={updatePopoverVisible}
-                widthClass="w-[312px]"
+                widthClass="w-[260px]"
                 testId="titlebar-update-popover"
-                className="bg-[var(--vl-bg)] p-3.5"
+                className="bg-[var(--vl-bg)] p-3"
               >
                 <div
                   role="dialog"
                   aria-label={t('titlebar.updatePopoverTitle', { version: latestVersion })}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-vl-body font-semibold text-[var(--vl-text)]">
-                      <ArrowCircleUp size={15} style={{ color: 'var(--vl-accent-text)' }} />
-                      <span>{t('titlebar.updatePopoverTitle', { version: latestVersion })}</span>
-                    </div>
-                    {updateState?.currentVersion && (
-                      <span className="font-mono text-vl-meta text-[var(--vl-text-dim)]">
-                        {t('titlebar.updateCurrentVersion', { version: updateState.currentVersion })}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="mt-2.5 max-h-40 overflow-y-auto rounded-lg border border-[var(--vl-border-subtle)] bg-[var(--vl-surface)] px-2.5 py-2 text-vl-meta leading-relaxed whitespace-pre-wrap text-[var(--vl-text-secondary)]">
-                    {updateState?.releaseNotes || t('titlebar.updateNotesFallback')}
-                  </div>
-
-                  {updateDownloading && (
-                    <div className="mt-2.5 space-y-1.5">
-                      <div className="flex items-center justify-between text-vl-meta text-[var(--vl-text-muted)]">
-                        <span>
-                          {t('settings.update.downloading', {
-                            latest: latestVersion,
-                            progress: downloadPercent
-                          })}
+                  {updateDownloading ? (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-vl-body font-medium text-[var(--vl-text)]">
+                          {t('titlebar.updateDownloadingTitle', { version: latestVersion })}
                         </span>
-                        {transferText && (
-                          <span className="font-mono text-vl-meta tabular-nums">{transferText}</span>
+                        <span
+                          className="font-mono text-vl-meta tabular-nums"
+                          style={{ color: 'var(--vl-accent-text)' }}
+                        >
+                          {downloadPercent}%
+                        </span>
+                      </div>
+
+                      <UpdateProgressBar percent={downloadPercent} />
+
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <span className="font-mono text-vl-meta tabular-nums text-[var(--vl-text-dim)]">
+                          {transferText ?? ''}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="titlebar-update-cancel-btn"
+                          onClick={() =>
+                            runUpdateIpc(() => window.viewLog.cancelUpdateDownload(), showToast)
+                          }
+                          className="-mr-1.5 rounded-md px-1.5 py-0.5 text-vl-meta text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+                        >
+                          {t('settings.update.cancelDownload')}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-vl-body font-semibold text-[var(--vl-text)]">
+                          <ArrowCircleUp size={14} style={{ color: 'var(--vl-accent-text)' }} />
+                          <span>
+                            {t(
+                              updateDownloaded
+                                ? 'titlebar.updateReadyTitle'
+                                : 'titlebar.updatePopoverTitle',
+                              { version: latestVersion }
+                            )}
+                          </span>
+                        </div>
+                        {updateState?.currentVersion && (
+                          <span className="font-mono text-vl-meta text-[var(--vl-text-dim)]">
+                            {t('titlebar.updateCurrentVersion', {
+                              version: updateState.currentVersion
+                            })}
+                          </span>
                         )}
                       </div>
-                      <UpdateProgressBar percent={downloadPercent} />
-                    </div>
-                  )}
 
-                  {updateDownloaded && (
-                    <p className="mt-2.5 text-vl-meta leading-relaxed text-[var(--vl-accent-text)]">
-                      {updateMode === 'auto'
-                        ? t('settings.update.downloadedAuto', { latest: latestVersion })
-                        : t('settings.update.downloadedInstaller', { latest: latestVersion })}
-                    </p>
-                  )}
-
-                  <div className="mt-3 flex items-center justify-between gap-2">
-                    {updateDownloading ? (
-                      <button
-                        type="button"
-                        data-testid="titlebar-update-cancel-btn"
-                        onClick={() => runUpdateIpc(() => window.viewLog.cancelUpdateDownload(), showToast)}
-                        className="rounded-md px-2 py-1 text-vl-meta text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
-                      >
-                        {t('settings.update.cancelDownload')}
-                      </button>
-                    ) : (
-                      <>
+                      <div className="flex items-center justify-between gap-2">
                         <button
                           type="button"
                           data-testid={
@@ -346,9 +349,11 @@ export function TitleBar({
                             }
                             setUpdatePopoverOpen(false)
                           }}
-                          className="rounded-md px-2 py-1 text-vl-meta text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
+                          className="-ml-1.5 rounded-md px-1.5 py-1 text-vl-meta text-[var(--vl-text-muted)] transition hover:bg-[var(--vl-hover)] hover:text-[var(--vl-text)]"
                         >
-                          {updateDownloaded ? t('titlebar.updateLater') : t('titlebar.updateDismiss')}
+                          {updateDownloaded
+                            ? t('titlebar.updateLater')
+                            : t('titlebar.updateDismiss')}
                         </button>
                         <UpdatePrimaryButton
                           downloaded={updateDownloaded}
@@ -358,7 +363,7 @@ export function TitleBar({
                               ? 'titlebar-update-install-btn'
                               : 'titlebar-update-download-btn'
                           }
-                          className="gap-1.5 px-3 py-1.5 text-vl-meta"
+                          className="gap-1.5 px-2.5 py-1 text-vl-meta"
                           onClick={() =>
                             triggerUpdatePrimaryAction(upd, showToast, {
                               onClosePopover: () => setUpdatePopoverOpen(false),
@@ -366,9 +371,9 @@ export function TitleBar({
                             })
                           }
                         />
-                      </>
-                    )}
-                  </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </AnchoredPopoverPanel>
             )}
